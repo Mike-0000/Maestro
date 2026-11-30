@@ -11,6 +11,7 @@ import { DEFAULT_CONDUCTOR_SETTINGS, MODEL_TURN_CALL } from '../../api/contract'
 import { chatName, createTaskAgentPort } from './agent-port';
 import { createTaskBrowserPort } from './browser-port';
 import { DecisionDesk } from './decision-desk';
+import { createTaskFilePort } from './file-port';
 import type { FrontConductor, FrontConductorSource } from './front';
 import { ChatConductorSession, type ChatConductorPorts, type LegacyThread } from './session';
 
@@ -347,6 +348,7 @@ export class ChatConductorManager implements FrontConductorSource {
       },
       agent: createTaskAgentPort(this.canvas, taskId),
       browsers: createTaskBrowserPort(this.canvas, taskId),
+      files: createTaskFilePort(this.canvas, taskId),
       chatOnScreen: () => this.chatOnScreen(taskId),
       ready: () => this.ready,
       defaultAutonomy: () =>

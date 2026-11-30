@@ -42,22 +42,23 @@ function resolveTaskFileRef(
  * and possibly-relative paths (chat links, command palette). Pure resolution +
  * open: no existence precheck — a link to a missing file opens a tab showing
  * the store's not-found placeholder, which auto-recovers once the file is
- * created.
+ * created. True only when a tab was opened: false when the task has no
+ * workspace or pane layout, or the path cannot be resolved.
  */
 export async function openFileInTaskEditor(
   projectId: string,
   taskId: string,
   filePath: string,
   options: { target?: 'active' | 'right'; line?: number } = {}
-): Promise<void> {
+): Promise<boolean> {
   const provisioned = asProvisioned(getTaskStore(projectId, taskId));
-  if (!provisioned) return;
+  if (!provisioned) return false;
   const workspace = workspaceRegistry.get(provisioned.workspaceId);
-  if (!workspace) return;
+  if (!workspace) return false;
   const ref = resolveTaskFileRef(workspace.path, workspace.sshConnectionId, filePath);
   if (ref === null) {
     log.warn('[openFileInTaskEditor] Unresolvable file path:', filePath);
-    return;
+    return false;
   }
 
   const opened = openFile(ref, {
@@ -65,7 +66,8 @@ export async function openFileInTaskEditor(
     target: options.target ?? 'active',
     reveal: true,
   });
-  if (!opened || options.line === undefined) return;
+  if (!opened) return false;
+  if (options.line === undefined) return true;
 
   const resource = getTaskComposition(
     projectId,
@@ -76,6 +78,7 @@ export async function openFileInTaskEditor(
     startColumn: 1,
     endColumn: 1,
   });
+  return true;
 }
 
 /**
@@ -90,7 +93,7 @@ export async function openFileInAdjacentPane(
   filePath: string,
   options: { line?: number } = {}
 ): Promise<void> {
-  return openFileInTaskEditor(projectId, taskId, filePath, { ...options, target: 'right' });
+  await openFileInTaskEditor(projectId, taskId, filePath, { ...options, target: 'right' });
 }
 
 /**

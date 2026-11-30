@@ -10,6 +10,7 @@ import {
   defineDerivedSqliteStore,
   fingerprintDerivedSchema,
 } from '@emdash/core/primitives/sqlite-store/node';
+import { isSecretFilePath } from '../api/secret-files';
 
 const BUFFER_STALE_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
 
@@ -71,6 +72,9 @@ export class EditorBufferService {
   constructor(private readonly deps: EditorBufferServiceDeps) {}
 
   async saveBuffer(uri: ResourceUri, content: string): Promise<void> {
+    // Secret files (`.env*`) never get a recovery copy, whatever the renderer sends: what a
+    // developer types into one must not sit in the database. Drop any copy kept before.
+    if (isSecretFilePath(uri)) return this.clearBuffer(uri);
     this.deps.handle.connection.run(
       `INSERT INTO editor_buffers (uri, content, updated_at) VALUES (?, ?, ?)
        ON CONFLICT (uri) DO UPDATE SET content = excluded.content, updated_at = excluded.updated_at`,
@@ -91,6 +95,10 @@ export class EditorBufferService {
    * any workspace root.
    */
   async listBuffers(root?: ResourceUri): Promise<EditorBufferEntry[]> {
+    return this.withoutSecretFiles(this.selectBuffers(root));
+  }
+
+  private selectBuffers(root: ResourceUri | undefined): EditorBufferEntry[] {
     if (root === undefined) {
       return this.deps.handle.connection.all<EditorBufferEntry>(
         `SELECT uri, content FROM editor_buffers`
@@ -104,6 +112,19 @@ export class EditorBufferService {
       `SELECT uri, content FROM editor_buffers WHERE substr(uri, 1, ?) = ?`,
       [prefix.length, prefix]
     );
+  }
+
+  /** Never hands back a secret file's copy, and deletes any saved before they were refused. */
+  private withoutSecretFiles(entries: EditorBufferEntry[]): EditorBufferEntry[] {
+    const kept: EditorBufferEntry[] = [];
+    for (const entry of entries) {
+      if (!isSecretFilePath(entry.uri)) {
+        kept.push(entry);
+        continue;
+      }
+      this.deps.handle.connection.run(`DELETE FROM editor_buffers WHERE uri = ?`, [entry.uri]);
+    }
+    return kept;
   }
 
   async pruneStale(): Promise<void> {

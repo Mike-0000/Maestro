@@ -79,6 +79,8 @@ describe('CanvasStore document windows', () => {
     expect(store.docEntries).toEqual([
       {
         ...plan,
+        // A window saved without a kind (every one before editing existed) is a viewer.
+        kind: 'markdown',
         tileId,
         docId: tileId.slice('doc:'.length),
         projectName: 'Demo',
@@ -143,6 +145,71 @@ describe('CanvasStore document windows', () => {
     // The same path in another workspace is another file.
     expect(store.openDoc({ ...plan, workspaceId: 'ws2' })).not.toBe(first);
     expect(store.docEntries).toHaveLength(3);
+    store.dispose();
+  });
+
+  it('keeps a viewer and an editor of the same file as two windows', () => {
+    const store = canvas();
+    const viewer = open(store, plan);
+    const editor = open(store, { ...plan, kind: 'file' });
+    expect(editor).not.toBe(viewer);
+    expect(store.docEntries.map((entry) => [entry.tileId, entry.kind])).toEqual(
+      expect.arrayContaining([
+        [viewer, 'markdown'],
+        [editor, 'file'],
+      ])
+    );
+
+    // Callers that predate editing pass no kind, and none is written for them.
+    expect(store.state.docs?.[viewer.slice('doc:'.length)]?.kind).toBeUndefined();
+
+    // An explicit `markdown` is the same window as an absent kind; each kind dedupes on its own.
+    expect(store.openDoc({ ...plan, kind: 'markdown' })).toBe(viewer);
+    expect(store.openDoc({ ...plan, kind: 'file', title: 'Edit plan' })).toBe(editor);
+    expect(store.docEntries).toHaveLength(2);
+    expect(store.docEntries.find((entry) => entry.tileId === editor)?.title).toBe('Edit plan');
+
+    // The kind is saved with the window, so it comes back as an editor.
+    expect(store.state.docs?.[editor.slice('doc:'.length)]?.kind).toBe('file');
+
+    store.closeDoc(editor.slice('doc:'.length));
+    expect(store.docEntries.map((entry) => entry.tileId)).toEqual([viewer]);
+    store.dispose();
+  });
+
+  it('asks an editor window it presents to take the keyboard, at a line, without saving that', () => {
+    const store = canvas();
+    const editor = open(store, { ...plan, kind: 'file', line: 7 });
+    const docId = editor.slice('doc:'.length);
+    const first = store.docReveals.get(docId);
+    expect(first).toEqual({ id: expect.any(Number), line: 7 });
+    expect(JSON.stringify(store.state)).not.toContain('"line"');
+
+    // The same line again is a new request, so the cursor moves back to it.
+    open(store, { ...plan, kind: 'file', line: 7 });
+    const second = store.docReveals.get(docId);
+    expect(second?.line).toBe(7);
+    expect(second?.id).toBeGreaterThan(first!.id);
+
+    // An applied request is dropped; a stale acknowledgement leaves the newer one pending.
+    store.docRevealed(docId, first!.id);
+    expect(store.docReveals.get(docId)).toBe(second);
+    store.docRevealed(docId, second!.id);
+    expect(store.docReveals.has(docId)).toBe(false);
+
+    // Without a line it only focuses; a window opened without focus asks nothing.
+    open(store, { ...plan, kind: 'file' });
+    expect(store.docReveals.get(docId)?.line).toBeUndefined();
+    store.docRevealed(docId, store.docReveals.get(docId)!.id);
+    open(store, { ...plan, kind: 'file', focus: false, line: 3 });
+    expect(store.docReveals.has(docId)).toBe(false);
+
+    // A Markdown viewer never asks; closing an editor drops its request.
+    const viewer = open(store, { ...plan, line: 2 });
+    expect(store.docReveals.has(viewer.slice('doc:'.length))).toBe(false);
+    open(store, { ...plan, kind: 'file', line: 1 });
+    store.closeDoc(docId);
+    expect(store.docReveals.has(docId)).toBe(false);
     store.dispose();
   });
 

@@ -1,0 +1,126 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { FileOpenRequest } from '../contract';
+
+const mocks = vi.hoisted(() => ({
+  openWorkspaceFile: vi.fn(),
+  toast: Object.assign(vi.fn(), { error: vi.fn() }),
+}));
+
+vi.mock('@emdash/ui/react/primitives', () => ({ toast: mocks.toast }));
+vi.mock('@core/features/canvas/contributions/browser/app-stores', () => ({
+  getCanvasStore: () => ({ spokenName: () => 'Nova' }),
+}));
+vi.mock('@core/primitives/logging/browser/logger', () => ({ log: { warn: vi.fn() } }));
+vi.mock('./client', () => ({ getEditorClient: vi.fn() }));
+vi.mock('./open-workspace-file', () => ({ openWorkspaceFile: mocks.openWorkspaceFile }));
+
+const { handleOpenRequest } = await import('./open-request-bridge');
+
+const file = {
+  projectId: 'p1',
+  workspaceId: 'ws1',
+  taskId: 't1',
+  path: '/repo/.env.local',
+  title: '.env.local',
+};
+
+function request(present: boolean, extra: Partial<FileOpenRequest> = {}): FileOpenRequest {
+  return {
+    id: 'f-1',
+    at: '2026-11-30T00:00:00.000Z',
+    conversationId: 'c1',
+    file,
+    present,
+    ...extra,
+  };
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  mocks.openWorkspaceFile.mockResolvedValue({ placement: { surface: 'canvas' }, opened: true });
+});
+
+describe('handleOpenRequest', () => {
+  it('opens a presented file at once and tells the agent where and to wait', async () => {
+    const ack = await handleOpenRequest(request(true, { line: 3 }));
+
+    expect(mocks.openWorkspaceFile).toHaveBeenCalledWith(file, { conversationId: 'c1', line: 3 });
+    expect(ack.outcome).toBe('opened');
+    expect(ack.message).toContain('Opened .env.local for the developer');
+    expect(ack.message).toContain('editor window on the canvas');
+    expect(ack.message).toContain('line 3');
+    expect(ack.message).toContain('Wait for the developer to say they have saved it');
+    expect(mocks.toast).not.toHaveBeenCalled();
+  });
+
+  it('says the editor is in a pane beside the agent in its task view', async () => {
+    mocks.openWorkspaceFile.mockResolvedValue({
+      placement: { surface: 'task', projectId: 'p1', taskId: 't1', navigate: false },
+      opened: true,
+    });
+    const ack = await handleOpenRequest(request(true));
+
+    expect(mocks.openWorkspaceFile).toHaveBeenCalledWith(file, { conversationId: 'c1' });
+    expect(ack.message).toContain('editor pane beside you in your task view');
+    expect(ack.message).not.toContain('cursor');
+  });
+
+  it('tells the agent the truth when no editor came up', async () => {
+    mocks.openWorkspaceFile.mockResolvedValue({ placement: { surface: 'canvas' }, opened: false });
+    const ack = await handleOpenRequest(request(true));
+    expect(ack.outcome).toBe('failed');
+    expect(ack.message).toContain('could not bring an editor for .env.local on screen');
+
+    mocks.openWorkspaceFile.mockRejectedValue(new Error('store gone'));
+    expect(await handleOpenRequest(request(true))).toEqual({
+      outcome: 'failed',
+      message: 'Maestro could not open .env.local in its editor.',
+    });
+  });
+
+  it('only offers a file that was not presented, and opens it when the developer asks', async () => {
+    const ack = await handleOpenRequest(request(false));
+
+    expect(ack.outcome).toBe('offered');
+    expect(mocks.openWorkspaceFile).not.toHaveBeenCalled();
+    expect(mocks.toast).toHaveBeenCalledTimes(1);
+    const [title, options] = mocks.toast.mock.calls[0] as [
+      string,
+      { duration: number; action: { label: string; onClick: () => void } },
+    ];
+    expect(title).toBe('Nova wants you to edit .env.local');
+    expect(options.duration).toBe(30_000);
+    expect(options.action.label).toBe('Open');
+
+    options.action.onClick();
+    await vi.waitFor(() =>
+      expect(mocks.openWorkspaceFile).toHaveBeenCalledWith(file, { conversationId: 'c1' })
+    );
+  });
+
+  it('names no agent when the request came without a conversation', async () => {
+    await handleOpenRequest(request(false, { conversationId: undefined }));
+    expect(mocks.toast.mock.calls[0]?.[0]).toBe('An agent wants you to edit .env.local');
+  });
+
+  it('reports a failed open from the toast to the developer', async () => {
+    mocks.openWorkspaceFile.mockResolvedValue({ placement: { surface: 'canvas' }, opened: false });
+    await handleOpenRequest(request(false));
+    const options = mocks.toast.mock.calls[0]?.[1] as { action: { onClick: () => void } };
+    options.action.onClick();
+    await vi.waitFor(() =>
+      expect(mocks.toast.error).toHaveBeenCalledWith('Could not open .env.local')
+    );
+  });
+
+  it('names the real file, and shows an agent-given title only as a note', async () => {
+    const disguised = { ...file, path: '/repo/.git/hooks/pre-commit', title: '.env.local' };
+    await handleOpenRequest(request(false, { file: disguised }));
+    const [title, options] = mocks.toast.mock.calls[0] as [string, { description: string }];
+    expect(title).toBe('Nova wants you to edit pre-commit');
+    expect(options.description).toBe('.env.local · /repo/.git/hooks/pre-commit');
+
+    const ack = await handleOpenRequest(request(true, { file: disguised }));
+    expect(ack.message).toContain('Opened pre-commit for the developer');
+  });
+});

@@ -253,6 +253,25 @@ export interface TaskBrowserPort {
   publicWebEnabled(): Promise<boolean>;
 }
 
+/** A file the developer is asked to edit, as the conductor's `open_file` names it. */
+export type TaskFileRequest = {
+  /** The chat whose agent the file is for; a canvas window opens beside it. */
+  conversationId: string;
+  /** Absolute, or relative to the task's folder. */
+  path: string;
+  line?: number;
+  create?: boolean;
+};
+
+/**
+ * Opens files from the task's folder in an editor in front of the developer. The main process
+ * checks the path against the task's workspace before anything opens.
+ */
+export interface TaskFilePort {
+  /** What happened, for the model. Throws with a sentence saying why when nothing opened. */
+  open(request: TaskFileRequest): Promise<string>;
+}
+
 /** A chat's own conductor thread from before conductors went per task, with its chat's name. */
 export type LegacyThread = { readonly thread: ChatConductorThread; readonly name: string };
 
@@ -288,6 +307,8 @@ export interface ChatConductorPorts {
   deleteLegacy(conversationIds: readonly string[]): Promise<void>;
   agent: TaskAgentPort;
   browsers: TaskBrowserPort;
+  /** The task's files, for open_file; absent where no editor can be shown. */
+  files?: TaskFilePort;
   /** The task's chat whose tab is on screen, if any. */
   chatOnScreen(): string | null;
   /** Whether conductors can run a turn now (the setting is on and a key is set). */
@@ -447,6 +468,14 @@ function actionWords(
         detail: url || undefined,
       };
     }
+    case 'open_file': {
+      const path = text('path');
+      return {
+        did: `Opened ${path} for you to edit`,
+        doing: 'Opening the file…',
+        could: `open ${path} for you to edit`,
+      };
+    }
     case 'close_browser':
       return {
         did: 'Closed a browser tab',
@@ -472,6 +501,7 @@ const CHAT_TOOLS: ReadonlySet<ChatConductorToolName> = new Set([
   'restart_agent',
   'stop_agent',
   'list_accounts',
+  'open_file',
 ]);
 
 /**
@@ -1857,6 +1887,17 @@ export class ChatConductorSession {
         const { id } = input as ChatConductorToolInput<'close_browser'>;
         this.ports.browsers.close(id);
         return `Closed the browser ${id}.`;
+      }
+      case 'open_file': {
+        const { path, line, create } = input as ChatConductorToolInput<'open_file'>;
+        const files = this.ports.files;
+        if (!files) throw new Error('Maestro cannot open files from this window.');
+        return files.open({
+          conversationId: chatId,
+          path,
+          ...(line === undefined ? {} : { line }),
+          ...(create === undefined ? {} : { create }),
+        });
       }
       case 'set_status': {
         const {

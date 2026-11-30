@@ -238,7 +238,8 @@ export const desktopNodeControllers = {
       createDevPerfWireController(devPerfOperations, logger),
   },
   editor: {
-    create: ({ editorBuffer }) => createEditorWireController({ editorBuffer }),
+    create: ({ editorBuffer, workspaceIdentity }) =>
+      createEditorWireController({ editorBuffer, workspaceIdentity }),
   },
   files: {
     create: ({ runtimes }) => createFilesWireController({ runtimes }),

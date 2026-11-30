@@ -5,6 +5,7 @@ import { observer } from 'mobx-react-lite';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { AgentTileEntry } from '@core/features/canvas/api/browser/stores/canvas-store';
 import { getConversationsClient } from '@core/features/conversations/api/browser/client';
+import { WorkspaceFileEditor } from '@core/features/editor/contributions/browser/workspace-file-editor/workspace-file-editor';
 import { MarkdownDocView } from '@core/features/markdown-viewer/contributions/browser/markdown-doc-view';
 import { log } from '@core/primitives/logging/browser/logger';
 import { cn } from '@core/primitives/styling/browser/cn';
@@ -30,7 +31,7 @@ export const StagePaneContent = observer(function StagePaneContent({
     case 'browser':
       return <StageBrowserPane tileId={tileId} placement={placement} />;
     case 'doc':
-      return <StageDocPane tileId={tileId} />;
+      return <StageDocPane tileId={tileId} active={active} />;
     case 'note':
       return <StageNotePane tileId={tileId} />;
     default:
@@ -190,9 +191,30 @@ const StageBrowserPane = observer(function StageBrowserPane({
   );
 });
 
-const StageDocPane = observer(function StageDocPane({ tileId }: { tileId: string }) {
-  const doc = getCanvasStore().docEntries.find((entry) => entry.tileId === tileId);
+const StageDocPane = observer(function StageDocPane({
+  tileId,
+  active,
+}: {
+  tileId: string;
+  active: boolean;
+}) {
+  const store = getCanvasStore();
+  const doc = store.docEntries.find((entry) => entry.tileId === tileId);
   if (!doc) return <TerminalPlaceholder label="This document is closed." />;
+  if (doc.kind === 'file') {
+    return (
+      <WorkspaceFileEditor
+        key={`${doc.workspaceId}:${doc.path}`}
+        projectId={doc.projectId}
+        workspaceId={doc.workspaceId}
+        taskId={doc.taskId}
+        path={doc.path}
+        autoFocus={active}
+        reveal={store.docReveals.get(doc.docId)}
+        onRevealed={(id) => store.docRevealed(doc.docId, id)}
+      />
+    );
+  }
   return <MarkdownDocView key={`${doc.workspaceId}:${doc.path}`} doc={doc} />;
 });
 

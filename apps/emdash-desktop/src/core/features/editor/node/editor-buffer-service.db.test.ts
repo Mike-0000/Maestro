@@ -147,4 +147,52 @@ describe('EditorBufferService', () => {
     await service.saveBuffer(uri, 'fresh start');
     await expect(service.listBuffers()).resolves.toEqual([{ uri, content: 'fresh start' }]);
   });
+
+  it('never keeps a recovery copy of a secret file', async () => {
+    const secret = uriFor('/repo/.env.local');
+    const upper = uriFor('/repo/config/.ENV');
+    const plain = uriFor('/repo/env.ts');
+    await service.saveBuffer(secret, 'API_KEY=sk-123');
+    await service.saveBuffer(upper, 'TOKEN=abc');
+    await service.saveBuffer(plain, 'export {};');
+
+    await expect(service.listBuffers()).resolves.toEqual([{ uri: plain, content: 'export {};' }]);
+  });
+
+  it('sweeps secret-file copies saved before they were refused', async () => {
+    const secret = uriFor('/repo/.env');
+    const plain = uriFor('/repo/src/index.ts');
+    await service.saveBuffer(plain, 'dirty');
+    const legacy = editorBufferSqliteStore.open(databasePath);
+    legacy.connection.run(
+      `INSERT INTO editor_buffers (uri, content, updated_at) VALUES (?, ?, ?)`,
+      [secret, 'SECRET=1', Date.now()]
+    );
+    legacy.close();
+
+    await expect(service.listBuffers(uriFor('/repo'))).resolves.toEqual([
+      { uri: plain, content: 'dirty' },
+    ]);
+    const check = editorBufferSqliteStore.open(databasePath);
+    expect(
+      check.connection.all<{ uri: string }>(`SELECT uri FROM editor_buffers WHERE uri = ?`, [
+        secret,
+      ])
+    ).toEqual([]);
+    check.close();
+  });
+
+  it('deletes an existing copy when a secret file is saved again', async () => {
+    const secret = uriFor('/repo/.env.production');
+    const legacy = editorBufferSqliteStore.open(databasePath);
+    legacy.connection.run(
+      `INSERT INTO editor_buffers (uri, content, updated_at) VALUES (?, ?, ?)`,
+      [secret, 'OLD=1', Date.now()]
+    );
+    legacy.close();
+    await service.saveBuffer(secret, 'NEW=2');
+    const check = editorBufferSqliteStore.open(databasePath);
+    expect(check.connection.all(`SELECT uri FROM editor_buffers`)).toEqual([]);
+    check.close();
+  });
 });

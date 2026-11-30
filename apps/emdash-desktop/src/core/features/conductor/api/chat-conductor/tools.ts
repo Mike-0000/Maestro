@@ -202,6 +202,28 @@ export const chatConductorToolSchemas = {
       .optional()
       .describe('How many matches to show, the newest ones first. Omit it for 20.'),
   }),
+  open_file: z.object({
+    chat: chatRef,
+    path: z
+      .string()
+      .min(1)
+      .max(4_096)
+      .describe(
+        "The file: an absolute path, or one relative to the task's folder (the agents' working directory), such as .env.local."
+      ),
+    line: z
+      .number()
+      .int()
+      .min(1)
+      .optional()
+      .describe('The line to put the cursor on, counting from 1. Omit it for the top.'),
+    create: z
+      .boolean()
+      .optional()
+      .describe(
+        'true creates the file empty when there is none, such as a new .env.local. Its folder must already exist.'
+      ),
+  }),
 } as const;
 
 export type ChatConductorToolName = keyof typeof chatConductorToolSchemas;
@@ -238,6 +260,8 @@ const descriptions: Record<ChatConductorToolName, string> = {
     "List the task's browser tabs, the developer's and yours: each one's id, address, and page title.",
   close_browser:
     "Close one of the task's browser tabs, by its id from list_browsers. Close only a tab you opened, or one the developer asked you to close.",
+  open_file:
+    "Open a text file from the task's folder in Maestro's editor in front of the developer, so they can type values into it themselves and save it: API keys and other secrets in .env.local or .env, or config values. It opens beside the chat's agent: a window on the canvas, or a pane in the task's view. Use it when an agent says the developer has to fill in such a file, and when the developer asks to edit one. Only text files inside the task's folder or its project open; create makes a missing one first. The result says whether it opened, or why not. The tool never shows you the file's contents.",
   list_accounts:
     "List the Claude accounts connected to Maestro: each one's name, whether it is signed in, how much of its 5-hour and weekly usage is spent, which one the chat's agent runs on, and which one new agents get.",
   post_digest:
@@ -280,4 +304,5 @@ export const CHAT_ACTING_TOOLS: ReadonlySet<ChatConductorToolName> = new Set([
   'open_browser',
   'navigate_browser',
   'close_browser',
+  'open_file',
 ]);

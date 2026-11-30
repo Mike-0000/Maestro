@@ -73,6 +73,7 @@ describe('chat conductor tools', () => {
       'close_browser',
       'post_digest',
       'search_chat',
+      'open_file',
     ]);
     for (const tool of tools) {
       expect(tool.input_schema.type).toBe('object');
@@ -131,6 +132,7 @@ describe('chat conductor tools', () => {
       'interrupt_agent',
       'navigate_browser',
       'open_browser',
+      'open_file',
       'restart_agent',
       'send_to_agent',
       'start_chat',

@@ -60,7 +60,7 @@ describe('task file opening', () => {
   });
 
   it('resolves a task-relative path and opens it through the openFile seam with reveal', async () => {
-    await openFileInTaskEditor('project-1', 'task-1', 'src/chat-link.ts');
+    expect(await openFileInTaskEditor('project-1', 'task-1', 'src/chat-link.ts')).toBe(true);
 
     expect(mocks.openFile).toHaveBeenCalledWith(
       hostFileRefFromNativePath('/repo/src/chat-link.ts'),
@@ -155,8 +155,27 @@ describe('task file opening', () => {
     expect(mocks.openPath).not.toHaveBeenCalled();
   });
 
+  it('reports a tab opened, with or without a line', async () => {
+    expect(
+      await openFileInTaskEditor('project-1', 'task-1', 'src/a.ts', { target: 'right', line: 3 })
+    ).toBe(true);
+    expect(mocks.requestSelection).toHaveBeenCalled();
+  });
+
+  it('reports false when nothing opened', async () => {
+    mocks.openFile.mockReturnValue(false);
+    expect(await openFileInTaskEditor('project-1', 'task-1', 'src/a.ts', { line: 3 })).toBe(false);
+
+    mocks.openFile.mockReturnValue(true);
+    mocks.getWorkspace.mockReturnValue(undefined);
+    expect(await openFileInTaskEditor('project-1', 'task-1', 'src/a.ts')).toBe(false);
+
+    mocks.getTaskStore.mockReturnValue(undefined);
+    expect(await openFileInTaskEditor('project-1', 'task-1', 'src/a.ts')).toBe(false);
+  });
+
   it('does nothing for spellings that cannot form a path', async () => {
-    await openFileInTaskEditor('project-1', 'task-1', 'src/\u0000bad.ts');
+    expect(await openFileInTaskEditor('project-1', 'task-1', 'src/\u0000bad.ts')).toBe(false);
 
     expect(mocks.openFile).not.toHaveBeenCalled();
     expect(mocks.openPath).not.toHaveBeenCalled();

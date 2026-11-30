@@ -695,6 +695,32 @@ describe('OpenFileStore', () => {
     });
   });
 
+  describe('secret-bearing files', () => {
+    it('never persists unsaved text of a .env file to the recovery store', async () => {
+      const h = start();
+      const { entry } = await openReady(h, '/repo/.env.local', 'API_KEY=');
+
+      bufferHandle(entry).setText('API_KEY=sk-secret');
+      await waitFor(() => entry.dirty);
+      h.clock.advance(BUFFER_AUTOSAVE_DEBOUNCE_MS * 2);
+      await new Promise((resolve) => setTimeout(resolve, 5));
+
+      expect(entry.dirty).toBe(true);
+      expect(h.saveBufferCalls).toHaveLength(0);
+    });
+
+    it('drops a stale recovery row for a .env file instead of restoring it', async () => {
+      const h = start();
+      const { ref, entry } = await openReady(h, '/repo/.ENV', 'TOKEN=');
+
+      h.store.hydrateBuffer(ref, 'TOKEN=old-secret');
+
+      expect(bufferHandle(entry).getText()).toBe('TOKEN=');
+      expect(entry.dirty).toBe(false);
+      await waitFor(() => h.clearBufferCalls.includes(entry.uri));
+    });
+  });
+
   describe('rename re-key', () => {
     it('re-keys an entry preserving buffer text and dirty state and transfers the recovery row', async () => {
       const h = start();

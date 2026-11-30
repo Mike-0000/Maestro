@@ -12,6 +12,7 @@ import { systemClock, type Clock, type TimerHandle } from '@emdash/shared/schedu
 import { observe, remote, snapshot, type RemoteModel, type Snapshot } from '@emdash/wire/state';
 import { makeObservable, observable, runInAction } from 'mobx';
 import { getEditorClient } from '@core/features/editor/api/browser/client';
+import { isSecretFilePath } from '@core/features/editor/api/secret-files';
 import { filesWireContract } from '@core/features/files/api';
 import { getFilesClient } from '@core/features/files/api/browser/client';
 import type { GitRef } from '@core/primitives/git/api';
@@ -290,6 +291,14 @@ export class OpenFileStore {
    * alone — their rows apply when a tab opens them.
    */
   hydrateBuffer(ref: HostFileRef, content: string): void {
+    const uri = encodeResourceUri(ref);
+    if (isSecretFilePath(uri)) {
+      // No recovery for secrets: a row from before this rule existed is dropped, not restored.
+      void getEditorClient()
+        .then((client) => client.clearBuffer({ uri }))
+        .catch(() => undefined);
+      return;
+    }
     const entry = this.entries.get(resourceKeyFromFileRef(ref));
     if (!entry || entry.dirty) return;
     const slot = entry.slots.get(BUFFER_SLOT);
@@ -417,7 +426,7 @@ export class OpenFileStore {
 
     if (dirtyText !== undefined) {
       const client = await getEditorClient();
-      await client.saveBuffer({ uri: newUri, content: dirtyText });
+      if (!isSecretFilePath(newUri)) await client.saveBuffer({ uri: newUri, content: dirtyText });
       await client.clearBuffer({ uri: oldUri });
     }
     if (this.entries.get(oldKey) !== entry) return;
@@ -869,6 +878,11 @@ export class OpenFileStore {
     this.reconcileDirty(entry);
 
     entry.autosaveTimer?.dispose();
+    // Secret-bearing files (.env, .env.local) keep their unsaved text in memory only.
+    if (isSecretFilePath(entry.uri)) {
+      entry.autosaveTimer = null;
+      return;
+    }
     entry.autosaveTimer = this.clock.schedule(BUFFER_AUTOSAVE_DEBOUNCE_MS, () => {
       entry.autosaveTimer = null;
       if (!entry.dirty) return;

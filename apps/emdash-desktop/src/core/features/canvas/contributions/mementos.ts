@@ -160,9 +160,14 @@ const canvasDocSchema = z.object({
   /** The workspace the file was checked against: the folder of the agent that showed it. */
   workspaceId: z.string(),
   taskId: z.string(),
-  /** Absolute path of the Markdown file; the viewer has it checked again on every read. */
+  /** Absolute path of the file; the Markdown viewer has it checked again on every read. */
   path: z.string(),
   title: z.string(),
+  /**
+   * What the window does with the file: `markdown` renders it read-only, `file` opens it in an
+   * editable text editor. Absent (every window saved before editing existed) means `markdown`.
+   */
+  kind: z.enum(['markdown', 'file']).optional(),
 });
 
 const canvasBoardV5Schema = canvasBoardV4Schema.extend({

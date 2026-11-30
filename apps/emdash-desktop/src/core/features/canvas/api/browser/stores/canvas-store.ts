@@ -207,8 +207,27 @@ export type BrowserTileEntry = {
   readonly control: CanvasBrowserState['control'];
 };
 
-/** A Markdown file shown as a window, with the task whose agent it came from. */
-export type DocTileEntry = CanvasDocState & {
+/** What a document window does with its file; an absent kind is a Markdown viewer. */
+export type CanvasDocKind = NonNullable<CanvasDocState['kind']>;
+
+/** The kind a saved document window is, with the pre-editing default applied. */
+export function docKindOf(doc: Pick<CanvasDocState, 'kind'>): CanvasDocKind {
+  return doc.kind ?? 'markdown';
+}
+
+/**
+ * A one-off request to bring an editor window to the developer: focus the editor and, with `line`,
+ * move the cursor there. `id` grows with each request, so asking for the same line again still
+ * moves the cursor. Transient: never saved with the board.
+ */
+export type DocRevealRequest = { readonly id: number; readonly line?: number };
+
+/**
+ * A file shown as a window (rendered Markdown, or an editor for a text file), with the task whose
+ * agent it came from.
+ */
+export type DocTileEntry = Omit<CanvasDocState, 'kind'> & {
+  readonly kind: CanvasDocKind;
   readonly tileId: string;
   readonly docId: string;
   readonly projectName: string;
@@ -534,6 +553,12 @@ export class CanvasStore {
   /** Region names reserved for agents about to be created (a plan's agents arrive together). */
   private readonly pendingRegions = new Map<string, string>();
   private commandSeq = 0;
+  /**
+   * Editor windows' pending reveal requests by doc id, until the editor applies them (a window
+   * mounts again whenever it scrolls into view, and must not jump back to the line then).
+   */
+  readonly docReveals = observable.map<string, DocRevealRequest>({}, { deep: false });
+  private revealSeq = 0;
   private readonly disposers: (() => void)[] = [];
   private disposed = false;
 
@@ -685,6 +710,7 @@ export class CanvasStore {
       visibleDocEntries: computed,
       openDoc: action,
       closeDoc: action,
+      docRevealed: action,
       setBrowserUrl: action,
       setBrowserControl: action,
       setOpenOnLaunch: action,
@@ -898,6 +924,7 @@ export class CanvasStore {
       if (!project || !task || !isCanvasTask(task)) continue;
       entries.push({
         ...doc,
+        kind: docKindOf(doc),
         tileId: docTileId(docId),
         docId,
         projectName: project.name ?? 'Project',
@@ -1779,21 +1806,28 @@ export class CanvasStore {
   // ── Documents ──────────────────────────────────────────────────────────────
 
   /**
-   * Opens a Markdown file as a document window, or brings the window already showing it back.
+   * Opens a file as a document window (a Markdown viewer, or an editor when `kind` is `file`), or
+   * brings the window already showing that file the same way back: a file can be open once as a
+   * viewer and once as an editor.
    * A new window is placed beside the agent that sent it (else beside its task's agents) and
    * joins the sub-canvas or desk the developer is in, else a region like any new window. Unless
    * `focus` is off the window is then shown: a project filter or a collapsed region that hides
    * it is lifted, and on the stage it joins what is staged. Returns the tile id, or null when
    * the file's task is not on the board, so it cannot be a window here.
    */
-  openDoc(input: CanvasDocState & { conversationId?: string; focus?: boolean }): string | null {
-    const { conversationId, focus, ...doc } = input;
+  openDoc(
+    input: CanvasDocState & { conversationId?: string; focus?: boolean; line?: number }
+  ): string | null {
+    const { conversationId, focus, line, ...doc } = input;
     const project = this.projectManager.projects.get(doc.projectId);
     const task = asAvailableProject(project)?.get(taskManagerStoreToken).tasks.get(doc.taskId);
     if (!project || !task || !isCanvasTask(task)) return null;
 
     const open = Object.entries(this.state.docs ?? {}).find(
-      ([, existing]) => existing.workspaceId === doc.workspaceId && existing.path === doc.path
+      ([, existing]) =>
+        existing.workspaceId === doc.workspaceId &&
+        existing.path === doc.path &&
+        docKindOf(existing) === docKindOf(doc)
     );
     const docId = open?.[0] ?? crypto.randomUUID();
     const tileId = docTileId(docId);
@@ -1829,8 +1863,19 @@ export class CanvasStore {
         [tileId]
       );
     }
-    if (focus !== false) this.presentDoc(tileId, doc.projectId);
+    if (focus !== false) {
+      this.presentDoc(tileId, doc.projectId);
+      // An editor shown to the developer takes the keyboard, at the line asked for if any.
+      if (docKindOf(doc) === 'file') {
+        this.docReveals.set(docId, { id: ++this.revealSeq, ...(line ? { line } : {}) });
+      }
+    }
     return tileId;
+  }
+
+  /** The editor applied a reveal request; a newer one stays pending. */
+  docRevealed(docId: string, id: number): void {
+    if (this.docReveals.get(docId)?.id === id) this.docReveals.delete(docId);
   }
 
   /** True when a document window is drawn where the developer is looking. */
@@ -1862,6 +1907,7 @@ export class CanvasStore {
         hiddenTiles: current.hiddenTiles.filter((id) => id !== tileId),
       };
     });
+    this.docReveals.delete(docId);
     if (this.focusedTileId === tileId) this.focusedTileId = null;
   }
 

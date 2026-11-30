@@ -21,6 +21,7 @@ import {
   type ChatTurnResult,
   type LegacyThread,
   type TaskBrowser,
+  type TaskFileRequest,
 } from './session';
 
 type Message = Anthropic.Beta.BetaMessageParam;
@@ -158,6 +159,12 @@ function harness(
     devServerOrigins: () => browsers.devOrigins,
     publicWebEnabled: async () => browsers.publicWeb,
   };
+  const files = {
+    open: vi.fn(
+      async (request: TaskFileRequest) =>
+        `Opened ${request.path} for the developer in an editor window on the canvas.`
+    ),
+  };
   const ports: ChatConductorPorts = {
     runTurn: async (messages, turn) => {
       // The session keeps appending to its array: keep what this call was given.
@@ -177,6 +184,7 @@ function harness(
     deleteLegacy: vi.fn(async (_ids: readonly string[]) => {}),
     agent,
     browsers,
+    files,
     chatOnScreen: () => onScreen,
     ready: () => ready,
     defaultAutonomy: () => options.autonomy ?? true,
@@ -198,6 +206,7 @@ function harness(
     ports,
     agent,
     browsers,
+    files,
     announce,
     resolved: () =>
       vi.mocked(ports.resolveDecision).mock.calls.map(([holdId, conversationId, decision]) => ({
@@ -2042,5 +2051,103 @@ describe('ChatConductorSession observer', () => {
     await h.session.observeWorking();
     expect(h.session.observation('conv-1')?.actions).toBe(5);
     expect(h.session.observation('conv-1')?.signals).toEqual([]);
+  });
+});
+
+describe('open_file in a chat conductor session', () => {
+  const twoChats: Chat[] = [
+    { id: 'conv-1', name: 'Zeus', providerId: 'claude' },
+    { id: 'conv-2', name: 'Hera', providerId: 'codex' },
+  ];
+
+  async function task() {
+    const h = harness({ chats: twoChats.map((chat) => ({ ...chat })) });
+    h.replies.push(says(text('Caught up.')));
+    await h.session.attach();
+    await h.idle();
+    h.calls.length = 0;
+    return h;
+  }
+
+  function results(h: ReturnType<typeof harness>): Anthropic.Beta.BetaToolResultBlockParam[] {
+    return h.calls.at(-1)!.at(-1)!.content as Anthropic.Beta.BetaToolResultBlockParam[];
+  }
+
+  it("opens a file beside the named chat's agent and reports where", async () => {
+    const h = await task();
+    h.replies.push(
+      says(tool('open_file', { chat: 'hera', path: '.env.local', line: 2, create: true })),
+      says(text('Opened .env.local for you.'))
+    );
+    h.session.send('Open the env file for Hera so I can add the key.');
+    await h.idle();
+
+    expect(h.files.open).toHaveBeenCalledWith({
+      conversationId: 'conv-2',
+      path: '.env.local',
+      line: 2,
+      create: true,
+    });
+    const [result] = results(h);
+    expect(result!.is_error).toBeFalsy();
+    expect(String(result!.content)).toContain('Opened .env.local for the developer');
+    expect(h.session.entries.filter((entry) => entry.kind === 'action')).toMatchObject([
+      { tool: 'open_file', status: 'done', summary: 'Opened .env.local for you to edit' },
+    ]);
+  });
+
+  it('opens beside the chat on screen when none is named', async () => {
+    const h = await task();
+    h.replies.push(says(tool('open_file', { path: '/work/app/.env' })), says(text('Open.')));
+    h.session.send('Let me edit the .env.');
+    await h.idle();
+    expect(h.files.open).toHaveBeenCalledWith({ conversationId: 'conv-1', path: '/work/app/.env' });
+  });
+
+  it("gives the model Maestro's reason when the path is refused", async () => {
+    const h = await task();
+    h.files.open.mockRejectedValueOnce(
+      new Error("That file is outside the agent's working directory and its project folder.")
+    );
+    h.replies.push(
+      says(tool('open_file', { path: '/etc/passwd' })),
+      says(text('Maestro would not open it.'))
+    );
+    h.session.send('Open /etc/passwd.');
+    await h.idle();
+
+    const [result] = results(h);
+    expect(result!.is_error).toBe(true);
+    expect(String(result!.content)).toContain("outside the agent's working directory");
+    expect(h.session.entries.filter((entry) => entry.kind === 'action')).toMatchObject([
+      { tool: 'open_file', status: 'failed' },
+    ]);
+  });
+
+  it('refuses an unknown chat without opening anything', async () => {
+    const h = await task();
+    h.replies.push(
+      says(tool('open_file', { chat: 'Apollo', path: '.env.local' })),
+      says(text('Which chat?'))
+    );
+    h.session.send('Open the env for Apollo.');
+    await h.idle();
+
+    expect(h.files.open).not.toHaveBeenCalled();
+    const [result] = results(h);
+    expect(result!.is_error).toBe(true);
+    expect(String(result!.content)).toContain('No chat in this task is called "Apollo"');
+  });
+
+  it('does not open a file on an event turn while autonomy is off', async () => {
+    const h = harness({ autonomy: false });
+    h.replies.push(says(text('Caught up.')));
+    await h.session.attach();
+    await h.idle();
+    h.replies.push(says(tool('open_file', { path: '.env.local' })), says(text(CHAT_NOTHING_NEW)));
+    h.agentIs(finished('Put your OpenAI key in .env.local.'));
+    await h.idle();
+
+    expect(h.files.open).not.toHaveBeenCalled();
   });
 });

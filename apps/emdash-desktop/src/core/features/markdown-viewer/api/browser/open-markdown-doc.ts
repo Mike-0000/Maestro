@@ -35,7 +35,8 @@ export type MarkdownOpenResult = {
   readonly opened: boolean;
 };
 
-function viewOnScreen(): ViewOnScreen {
+/** The view the developer is looking at, as the placement rules see it. */
+export function viewOnScreen(): ViewOnScreen {
   const ref = getNavigation().currentRef;
   if (ref.viewId === canvasViewDef.id) return { kind: 'canvas' };
   const { projectId, taskId } = ref.params as { projectId?: string; taskId?: string };

@@ -13,7 +13,10 @@ describe('createEditorWireController', () => {
       clearBuffer: vi.fn(async () => undefined),
       listBuffers: vi.fn(async () => [{ uri, content: 'recovered' }]),
     };
-    const controller = createEditorWireController({ editorBuffer: editorBuffer as never });
+    const controller = createEditorWireController({
+      editorBuffer: editorBuffer as never,
+      workspaceIdentity,
+    });
 
     await controller.call('saveBuffer', { uri, content: 'draft' });
     expect(editorBuffer.saveBuffer).toHaveBeenCalledWith(uri, 'draft');
@@ -29,7 +32,28 @@ describe('createEditorWireController', () => {
     await controller.call('listBuffers', {});
     expect(editorBuffer.listBuffers).toHaveBeenLastCalledWith(undefined);
   });
+
+  it('checks files against the workspace and reports late acknowledgements', async () => {
+    const controller = createEditorWireController({
+      editorBuffer: {} as never,
+      workspaceIdentity,
+    });
+    await expect(
+      controller.call('checkFile', { projectId: 'p1', workspaceId: 'nope', path: '.env' })
+    ).resolves.toMatchObject({ success: false, error: { code: 'unknown-workspace' } });
+    await expect(
+      controller.call('acknowledgeOpenRequest', {
+        id: 'f-missing',
+        ack: { outcome: 'opened', message: 'Opened.' },
+      })
+    ).resolves.toEqual({ delivered: false });
+  });
 });
+
+const workspaceIdentity = {
+  resolve: async () => null,
+  resolveProject: async () => null,
+};
 
 function resourceUri(path: string) {
   const parsed = parseAbsolute(path, { profile: { style: 'posix' } });

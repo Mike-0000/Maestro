@@ -98,4 +98,22 @@ describe('post_digest tool', () => {
   it('is not an acting tool, so autonomy never refuses it', () => {
     expect(CHAT_ACTING_TOOLS.has('post_digest')).toBe(false);
   });
+
+  it('opens files for the developer to type secrets into, and never asks for the values', () => {
+    expect(CHAT_CONDUCTOR_SYSTEM_PROMPT).toContain('With open_file you can open a text file');
+    expect(CHAT_CONDUCTOR_SYSTEM_PROMPT).toContain(
+      'Never ask the developer to type, dictate or paste a secret value to you or to an agent'
+    );
+    expect(CHAT_ACTING_TOOLS.has('open_file')).toBe(true);
+    const tool = chatConductorToolDefinitions().find(
+      (definition) => definition.name === 'open_file'
+    );
+    expect(tool?.input_schema.properties).toMatchObject({
+      chat: { type: 'string' },
+      path: { type: 'string' },
+      line: { type: 'integer' },
+      create: { type: 'boolean' },
+    });
+    expect(tool?.input_schema.required).toEqual(['path']);
+  });
 });

@@ -45,4 +45,11 @@ describe('CONDUCTOR_SYSTEM_PROMPT', () => {
     );
     expect(CONDUCTOR_REPLY_RULES).toContain('never your reasoning about what they said');
   });
+
+  it('never asks for secrets: agents open the file for the developer with open_file', () => {
+    expect(CONDUCTOR_RULES).toContain(
+      'Never ask the developer to say, dictate or paste a secret (API key, password, token).'
+    );
+    expect(CONDUCTOR_RULES).toContain('with its own open_file tool');
+  });
 });
