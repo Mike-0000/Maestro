@@ -1,5 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AgentTileEntry } from '@core/features/canvas/api/browser/stores/canvas-store';
+import {
+  developerPromptedSince,
+  noteConductorSubmit,
+  noteDeveloperInput,
+  noteUnsentMessage,
+  onDeveloperPrompt,
+  resetDeveloperTyping,
+} from '@core/features/terminals/api/browser/pty/developer-typing';
 import type {
   AgentRequest,
   AgentRequestAck,
@@ -125,9 +133,12 @@ function setup(options: { free?: boolean; canDecide?: boolean; showLater?: boole
       if (state.sendFails) throw new Error(state.sendFails);
       sent.push({ to, text });
     },
+    developerWroteSince: (conversationId, since) => developerPromptedSince(conversationId, since),
     record: vi.fn(),
   };
   const desk = new AgentRequestDesk(host, () => state.now);
+  // As the conductor wires it: the developer's own prompt to an agent answers its questions.
+  stopListening.push(onDeveloperPrompt((conversationId) => desk.noteDeveloperSend(conversationId)));
   const acks: AgentRequestAck[] = [];
   const receive = async (incoming: AgentRequest, delivered = true) => {
     let own: AgentRequestAck | undefined;
@@ -163,10 +174,16 @@ function setup(options: { free?: boolean; canDecide?: boolean; showLater?: boole
   };
 }
 
+const stopListening: (() => void)[] = [];
+
 beforeEach(() => {
   sequence = 0;
+  resetDeveloperTyping();
 });
-afterEach(() => vi.useRealTimers());
+afterEach(() => {
+  vi.useRealTimers();
+  for (const stop of stopListening.splice(0)) stop();
+});
 
 describe('accepting or refusing a request', () => {
   it('refuses everything while the developer has agent requests turned off', async () => {
@@ -341,6 +358,56 @@ describe('ask_developer', () => {
     expect(desk.awaitingDeveloper).toBe(false);
     expect(sent).toEqual([]);
     expect(await say('approve', 'yes')).toBeNull();
+  });
+
+  it('counts the developer typing an answer into the agent’s terminal as the answer', async () => {
+    vi.useFakeTimers();
+    const { receive, sent, desk, state } = setup();
+    await receive(question());
+    noteDeveloperInput('proj-atlas:task-atlas:atlas', 'keep the look', state.now + 60_000);
+    expect(desk.awaitingDeveloper).toBe(true);
+    noteDeveloperInput('proj-atlas:task-atlas:atlas', '\r', state.now + 61_000);
+    expect(desk.awaitingDeveloper).toBe(false);
+    await vi.advanceTimersByTimeAsync(DEVELOPER_ANSWER_MS + 1);
+    expect(sent).toEqual([]);
+    expect(desk.takeMissed()).toBeNull();
+  });
+
+  it('is not answered by what Maestro itself types into the agent', async () => {
+    const { receive, desk } = setup();
+    await receive(question());
+    noteUnsentMessage('atlas');
+    noteConductorSubmit('atlas');
+    // Keys the developer pressed in another agent's terminal are not an answer either.
+    noteDeveloperInput('proj-bravo:task-bravo:bravo', 'use postgres\r');
+    // Nor a bare Enter or a keypress in Atlas's own.
+    noteDeveloperInput('proj-atlas:task-atlas:atlas', '\r1\r');
+    expect(desk.awaitingDeveloper).toBe(true);
+  });
+
+  it('closes quietly at its expiry when the developer wrote to the agent since it asked', async () => {
+    vi.useFakeTimers();
+    const { desk, sent, state } = setup();
+    // The prompt is seen only in the record, as when its signal went unheard.
+    for (const stop of stopListening.splice(0)) stop();
+    await desk.receive(question(), async () => true);
+    noteDeveloperInput('proj-atlas:task-atlas:atlas', 'keep the look\r', state.now + 120_000);
+    expect(desk.awaitingDeveloper).toBe(true);
+    await vi.advanceTimersByTimeAsync(DEVELOPER_ANSWER_MS + 1);
+    expect(desk.awaitingDeveloper).toBe(false);
+    expect(sent).toEqual([]);
+    expect(desk.takeMissed()).toBeNull();
+  });
+
+  it('still tells the agent no answer came when the developer wrote to it only before it asked', async () => {
+    vi.useFakeTimers();
+    const { desk, sent, state } = setup();
+    noteDeveloperInput('proj-atlas:task-atlas:atlas', 'start on the pod\r', state.now - 5_000);
+    await desk.receive(question(), async () => true);
+    await vi.advanceTimersByTimeAsync(DEVELOPER_ANSWER_MS + 1);
+    expect(sent).toHaveLength(1);
+    expect(sent[0]!.text).toContain('did not respond in time');
+    expect(desk.takeMissed()).not.toBeNull();
   });
 
   it('tells the agent to carry on when the developer never answers', async () => {

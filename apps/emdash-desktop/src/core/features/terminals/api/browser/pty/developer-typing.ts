@@ -72,6 +72,9 @@ interface TypingState {
 
 const records = new Map<string, TypingState>();
 
+/** Told of each of the developer's prompts as it is submitted (see `onDeveloperPrompt`). */
+const promptListeners = new Set<(conversationId: string, prompt: DeveloperSubmission) => void>();
+
 type Key =
   | { kind: 'insert'; text: string }
   | { kind: 'submit' }
@@ -261,18 +264,36 @@ function lostTrack(record: TypingState): void {
   record.unsentMessage = false;
 }
 
+/**
+ * Whether a submission carried the developer's own words: not a bare Enter, a pick in a menu, a
+ * keypress answer ("1", "y") or input the keys lost track of.
+ */
+export function isDeveloperPrompt(submission: DeveloperSubmission): boolean {
+  return submission.text !== null && submission.text.length >= DRAFT_MIN_CHARS;
+}
+
+function recordSubmission(
+  conversationId: string,
+  record: TypingState,
+  submission: DeveloperSubmission
+): void {
+  record.submissions.push(submission);
+  if (record.submissions.length > SUBMISSIONS_KEPT) record.submissions.shift();
+  if (!isDeveloperPrompt(submission)) return;
+  for (const listener of promptListeners) listener(conversationId, submission);
+}
+
 /** The input, holding the developer's words, was submitted: their prompt, when there was one. */
-function noteSubmission(record: TypingState, now: number): void {
+function noteSubmission(conversationId: string, record: TypingState, now: number): void {
   const draft = record.draft;
   // An empty input (Enter on a menu, or a bare Enter) submits no prompt of theirs.
   if (draft !== null && !draft.trim() && !record.dictated) return;
   // A pasted line break arrives as a carriage return.
   const text = draft !== null && draft.trim() ? draft.replace(/\r\n?/g, '\n').trim() : null;
-  record.submissions.push({ at: now, text });
-  if (record.submissions.length > SUBMISSIONS_KEPT) record.submissions.shift();
+  recordSubmission(conversationId, record, { at: now, text });
 }
 
-function applyKey(record: TypingState, key: Key, now: number): void {
+function applyKey(conversationId: string, record: TypingState, key: Key, now: number): void {
   switch (key.kind) {
     case 'insert':
       if (record.draft !== null) record.draft += key.text;
@@ -291,7 +312,7 @@ function applyKey(record: TypingState, key: Key, now: number): void {
       break;
     case 'submit':
       record.lastSubmitAt = now;
-      noteSubmission(record, now);
+      noteSubmission(conversationId, record, now);
       emptied(record);
       break;
     case 'clear':
@@ -334,7 +355,7 @@ export function noteDeveloperInput(sessionId: string, data: string, now = Date.n
   const keys = keysOf(data, existing?.inPaste ?? false);
   if (keys.length === 0) return;
   const record = existing ?? recordFor(conversationId);
-  for (const key of keys) applyKey(record, key, now);
+  for (const key of keys) applyKey(conversationId, record, key, now);
   record.lastKeystrokeAt = now;
   record.lastKeyWasSubmit = keys.at(-1)?.kind === 'submit';
 }
@@ -378,8 +399,36 @@ export function clearUnsentMark(conversationId: string): void {
 export function noteConductorSubmit(conversationId: string, now = Date.now()): void {
   const record = records.get(conversationId);
   if (!record) return;
-  if (record.dictated) noteSubmission(record, now);
+  if (record.dictated) noteSubmission(conversationId, record, now);
   emptied(record);
+}
+
+/**
+ * The developer sent a prompt from a chat (ACP) agent's own input. Maestro's sends to chat agents
+ * go straight to the session and never come through here. Not a keystroke.
+ */
+export function noteDeveloperChatPrompt(
+  conversationId: string,
+  text: string,
+  now = Date.now()
+): void {
+  const words = text.replace(/\r\n?/g, '\n').trim();
+  if (!words) return;
+  recordSubmission(conversationId, recordFor(conversationId), { at: now, text: words });
+}
+
+/**
+ * Calls `listener` each time the developer submits a prompt of their own words to an agent (see
+ * `isDeveloperPrompt`): with their keys in its terminal, by dictation's send, or from a chat
+ * agent's input. What Maestro types or sends itself never calls it. Returns the unsubscribe.
+ */
+export function onDeveloperPrompt(
+  listener: (conversationId: string, prompt: DeveloperSubmission) => void
+): () => void {
+  promptListeners.add(listener);
+  return () => {
+    promptListeners.delete(listener);
+  };
 }
 
 /** What the developer has typed into this conversation's terminal; null when nothing yet. */
@@ -425,6 +474,11 @@ export function developerSubmissionsSince(
   return (records.get(conversationId)?.submissions ?? []).filter(
     (submission) => submission.at > since
   );
+}
+
+/** Whether the developer submitted a prompt of their own words to this agent after `since`. */
+export function developerPromptedSince(conversationId: string, since: number): boolean {
+  return developerSubmissionsSince(conversationId, since).some(isDeveloperPrompt);
 }
 
 /** Forgets a conversation's record (its session ended, so its input is gone). */

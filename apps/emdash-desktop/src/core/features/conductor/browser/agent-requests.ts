@@ -88,6 +88,11 @@ export interface AgentRequestHost {
   say(text: string, about?: RequestSayContext, options?: RequestSayOptions): void;
   /** Types text into a running agent's terminal, once that is safe. */
   send(conversationId: string, text: string): Promise<void>;
+  /**
+   * Whether the developer wrote to this agent themselves after `since` (epoch ms): a prompt of
+   * their own words, typed in its terminal or chat input. Never what Maestro sent it.
+   */
+  developerWroteSince(conversationId: string, since: number): boolean;
   /** Writes one line of what happened to the conductor's turn log, with what was asked. */
   record(entry: {
     said: string;
@@ -863,8 +868,17 @@ export class AgentRequestDesk {
         this.arm(open);
         return;
       }
+      const from = open.valid.request.from.conversationId;
+      // The developer wrote to the agent since it asked, and that went unnoticed: they answered
+      // it there. Closed quietly: no reply that they did not answer, nothing told as missed.
+      if (
+        open.valid.spec.decidedBy === 'developer' &&
+        this.host.developerWroteSince(from, open.at)
+      ) {
+        this.close(open);
+        return;
+      }
       if (open.asked) {
-        const from = open.valid.request.from.conversationId;
         // Re-inserted so the newest question is told last.
         this.missed.delete(from);
         this.missed.set(from, { sentence: open.asked.sentence, at: this.now() });

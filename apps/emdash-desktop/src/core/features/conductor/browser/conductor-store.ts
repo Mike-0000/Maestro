@@ -30,6 +30,10 @@ import {
   getTaskStore,
 } from '@core/features/tasks/api/browser/task-state/task-selectors';
 import {
+  developerPromptedSince,
+  onDeveloperPrompt,
+} from '@core/features/terminals/api/browser/pty/developer-typing';
+import {
   buildCompletionReport,
   redactReply,
   terminalTailReport,
@@ -714,6 +718,7 @@ export class ConductorStore {
         }),
       say: (text, about, options) => this.sayForRequest(text, about, options),
       send: (conversationId, text) => this.sendWhenSafe(conversationId, text),
+      developerWroteSince: (conversationId, since) => developerPromptedSince(conversationId, since),
       record: ({ said, tool, outcome, reply, request }) =>
         this.log({
           route: 'grammar',
@@ -907,6 +912,11 @@ export class ConductorStore {
       captureFront: false,
       listeningFor: observable.ref,
     });
+    // The developer wrote to an agent themselves, in its terminal or chat input: that answers
+    // what it asked them, so it is not told later that nobody did.
+    this.disposers.push(
+      onDeveloperPrompt((conversationId) => this.requests.noteDeveloperSend(conversationId))
+    );
     // Every delivery's holds and submits, traced under the send that started it.
     this.disposers.push(
       onAgentDelivery((event) => {

@@ -42,6 +42,7 @@ import {
 import { conversationSubject } from '@core/features/conversations/contributions/subject';
 import type { ProjectHostAccess } from '@core/features/projects/api/browser/stores/project-context';
 import { getProjectSshConnectionId } from '@core/features/projects/api/browser/stores/project-selectors';
+import { noteDeveloperChatPrompt } from '@core/features/terminals/api/browser/pty/developer-typing';
 import { getHostClient } from '@core/primitives/desktop-host/browser/host-client';
 import { log } from '@core/primitives/logging/browser/logger';
 import {
@@ -485,8 +486,14 @@ export class AcpChatStore {
       this.chatState.scroll.set(pinMode);
     }
 
+    const submittedAt = Date.now();
     void this._submitPrompt(promptId, text, promptAttachments, hiddenContext).then((outcome) => {
-      if (outcome !== 'rejected') return;
+      // The developer's own prompt from this chat's input (Maestro's sends do not come here):
+      // it answers what the agent asked them through the conductor.
+      if (outcome !== 'rejected') {
+        noteDeveloperChatPrompt(this.conversationId, text, submittedAt);
+        return;
+      }
       runInAction(() => {
         if (this._disposed || submissionSequence !== this._submissionSequence) return;
         if (optimisticId && this.chatState.session.state.pendingPrompt?.id === optimisticId) {
