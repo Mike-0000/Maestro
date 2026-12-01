@@ -1,7 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import { CHAT_CONDUCTOR_SYSTEM_PROMPT, CHAT_NOTHING_NEW } from './prompt';
 import { CHAT_ACTING_TOOLS, chatConductorToolDefinitions } from './tools';
-import { CHAT_DIRECTION_KINDS, CHAT_VOICE_FORMS, CHAT_VOICE_LENGTH } from './voice';
+import {
+  CHAT_DIRECTION_KINDS,
+  CHAT_OPEN_PROMPTS,
+  CHAT_VOICE_FORMS,
+  CHAT_VOICE_LENGTH,
+} from './voice';
+import { CHAT_YOLO_RULES } from './yolo';
 
 describe('chat conductor voice', () => {
   it('puts both forms, the length rule and the kinds of direction in the system prompt', () => {
@@ -67,6 +73,34 @@ describe('chat conductor voice', () => {
     expect(read?.description).toContain('there is no limit');
     const search = tools.find((tool) => tool.name === 'search_chat');
     expect(search?.description).toContain('The numbers are the ones read_chat uses');
+  });
+
+  it('leaves the investigation and the plan to the agents', () => {
+    const prompt = CHAT_CONDUCTOR_SYSTEM_PROMPT;
+    expect(prompt).toContain(CHAT_OPEN_PROMPTS);
+    expect(prompt.indexOf(CHAT_OPEN_PROMPTS)).toBeGreaterThan(prompt.indexOf(CHAT_DIRECTION_KINDS));
+    expect(prompt.indexOf(CHAT_OPEN_PROMPTS)).toBeLessThan(prompt.indexOf('How much to steer\n'));
+    expect(prompt).not.toContain('work out what the agents should do next and tell them');
+    expect(CHAT_OPEN_PROMPTS).toContain('Leave the investigation and the plan to the agents.');
+    expect(CHAT_OPEN_PROMPTS).toContain('Leave out whatever is only your inference');
+    expect(CHAT_OPEN_PROMPTS).toContain('Ask open questions, not ones that carry their answer');
+    expect(CHAT_OPEN_PROMPTS).toContain('pass it on as they asked it');
+    expect(CHAT_OPEN_PROMPTS).toContain('its conclusions marked as claims to check');
+    expect(CHAT_OPEN_PROMPTS).toContain("not the first agent's conclusions or yours");
+    expect(CHAT_OPEN_PROMPTS).toContain('say it is theirs');
+    expect(CHAT_DIRECTION_KINDS).toContain(
+      'Nor does it add a diagnosis, an approach or an expected answer'
+    );
+    expect(CHAT_YOLO_RULES).toContain(
+      'answer what was asked and leave the investigating and planning to them'
+    );
+    const tools = chatConductorToolDefinitions();
+    const send = tools.find((tool) => tool.name === 'send_to_agent');
+    expect(JSON.stringify(send?.input_schema)).toContain(
+      'Leave the diagnosis and the approach to the agent'
+    );
+    const start = tools.find((tool) => tool.name === 'start_chat');
+    expect(JSON.stringify(start?.input_schema)).toContain('it investigates and plans for itself');
   });
 
   it('holds no date or per-user value, so the prompt stays byte-stable', () => {
