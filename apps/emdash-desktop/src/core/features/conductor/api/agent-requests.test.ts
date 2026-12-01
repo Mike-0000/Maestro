@@ -366,6 +366,7 @@ describe('what the conductor reads and writes', () => {
     expect(action).toContain('Approve when it is a sensible next step');
     expect(action).toContain('computer use to a Codex agent');
     expect(asked).toContain('Use decision "answer" with message as your answer');
+    expect(asked).toContain('without adding a diagnosis or plan of your own');
     expect(asked).not.toContain('Approve when');
   });
 

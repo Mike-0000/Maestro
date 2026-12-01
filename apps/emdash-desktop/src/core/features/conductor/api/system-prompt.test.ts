@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { CONDUCTOR_REPLY_RULES, CONDUCTOR_RULES, CONDUCTOR_SYSTEM_PROMPT } from './system-prompt';
+import { conductorToolDefinitions } from './tools';
 
 describe('CONDUCTOR_SYSTEM_PROMPT', () => {
   it('stays byte-stable: no timestamps, dates or per-user values', () => {
@@ -44,6 +45,19 @@ describe('CONDUCTOR_SYSTEM_PROMPT', () => {
       'Do not turn an action they asked for into a report on it either'
     );
     expect(CONDUCTOR_REPLY_RULES).toContain('never your reasoning about what they said');
+  });
+
+  it('leaves investigation to the agent: no guesses, leads or leading questions in a brief', () => {
+    expect(CONDUCTOR_RULES).toContain(
+      'The agent does the investigating and the planning, so a brief or message carries none of your own'
+    );
+    expect(CONDUCTOR_RULES).toContain(
+      'Ask open questions ("find out why the login page is blank")'
+    );
+    expect(CONDUCTOR_RULES).toContain('A lookup is for you');
+    expect(CONDUCTOR_RULES).not.toContain('as places to start');
+    const investigate = conductorToolDefinitions().find((tool) => tool.name === 'investigate');
+    expect(investigate?.description).toContain("they are not material for an agent's brief");
   });
 
   it('never asks for secrets: agents open the file for the developer with open_file', () => {

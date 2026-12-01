@@ -57,7 +57,7 @@ export const chatConductorToolSchemas = {
       .string()
       .min(1)
       .describe(
-        'The prompt, exactly as the agent should receive it. It knows only what you write.'
+        "The prompt, exactly as the agent should receive it. It knows only what you write: the goal or question, the developer's words and the facts it cannot get itself. Leave the diagnosis and the approach to the agent, and ask open questions, not ones that suggest their answer."
       ),
     include_images: z
       .boolean()
@@ -86,7 +86,9 @@ export const chatConductorToolSchemas = {
     prompt: z
       .string()
       .min(1)
-      .describe('The whole brief: the new agent starts with nothing but this.'),
+      .describe(
+        "The whole brief: the new agent starts with nothing but this. Give the goal, the developer's words and the facts it needs, not your guess at the cause or the fix: it investigates and plans for itself. A reviewer gets the work to look at, not another agent's conclusions about it."
+      ),
     claude_account: z
       .string()
       .min(1)
