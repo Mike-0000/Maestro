@@ -1,13 +1,17 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import {
+  developerPromptedSince,
   developerSubmissionsSince,
   developerTypedSince,
   developerTyping,
   forgetDeveloperTyping,
   lastDeveloperKeystroke,
   noteConductorSubmit,
+  noteDeveloperChatPrompt,
   noteDeveloperInput,
   noteDictatedText,
+  noteUnsentMessage,
+  onDeveloperPrompt,
   resetDeveloperTyping,
 } from './developer-typing';
 
@@ -232,5 +236,62 @@ describe('what the developer submitted', () => {
     noteDeveloperInput(SESSION, 'half typed', 3_000);
     noteConductorSubmit('conv');
     expect(developerSubmissionsSince('conv', 0)).toEqual([]);
+  });
+});
+
+describe('the developer prompting an agent', () => {
+  const heard = () => {
+    const prompts: { conversationId: string; text: string | null }[] = [];
+    const stop = onDeveloperPrompt((conversationId, prompt) =>
+      prompts.push({ conversationId, text: prompt.text })
+    );
+    return { prompts, stop };
+  };
+
+  it('tells listeners when their own words are submitted in the terminal', () => {
+    const { prompts, stop } = heard();
+    noteDeveloperInput(SESSION, 'use postgres', 1_000);
+    expect(prompts).toEqual([]);
+    noteDeveloperInput(SESSION, '\r', 1_100);
+    expect(prompts).toEqual([{ conversationId: 'conv', text: 'use postgres' }]);
+    expect(developerPromptedSince('conv', 1_000)).toBe(true);
+    expect(developerPromptedSince('conv', 1_100)).toBe(false);
+    stop();
+    noteDeveloperInput(SESSION, 'again\r', 1_200);
+    expect(prompts).toHaveLength(1);
+  });
+
+  it('does not count a bare Enter, a keypress answer, a recalled line or terminal reports', () => {
+    const { prompts, stop } = heard();
+    noteDeveloperInput(SESSION, '\r', 1_000);
+    noteDeveloperInput(SESSION, '1\r', 1_100);
+    noteDeveloperInput(SESSION, '\x1b[A\r', 1_200);
+    noteDeveloperInput(SESSION, '\x1b[I\x1b[?62;22c\x1b[12;40R', 1_300);
+    expect(prompts).toEqual([]);
+    expect(developerPromptedSince('conv', 0)).toBe(false);
+    stop();
+  });
+
+  it('does not count what Maestro types or submits into the agent', () => {
+    const { prompts, stop } = heard();
+    // The conductor's relays and replies reach the PTY without the developer's keys: all that
+    // is seen of them is its submit and, when the agent did not take one, the unsent mark.
+    noteUnsentMessage('conv');
+    noteConductorSubmit('conv', 1_000);
+    noteConductorSubmit('other', 1_100);
+    expect(prompts).toEqual([]);
+    expect(developerPromptedSince('conv', 0)).toBe(false);
+    stop();
+  });
+
+  it('counts a prompt sent from a chat agent’s own input', () => {
+    const { prompts, stop } = heard();
+    noteDeveloperChatPrompt('chat', '   ', 1_000);
+    expect(prompts).toEqual([]);
+    noteDeveloperChatPrompt('chat', ' go with option B \r\n', 1_100);
+    expect(prompts).toEqual([{ conversationId: 'chat', text: 'go with option B' }]);
+    expect(developerPromptedSince('chat', 1_000)).toBe(true);
+    expect(developerTyping('chat')?.unsentText).toBe(false);
+    stop();
   });
 });
