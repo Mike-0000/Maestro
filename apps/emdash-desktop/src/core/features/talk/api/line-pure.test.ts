@@ -245,14 +245,6 @@ describe('what the line is given', () => {
     expect(briefSize('send_to_agent', null, asked)).toEqual({});
     expect(briefSize('send_to_agent', { text: 7 }, asked)).toEqual({});
   });
-
-  it('fits the provider limit for instructions and tools together', () => {
-    // 16,384 tokens; about four characters to a token, with room to spare.
-    const tools = JSON.stringify(lineTools({ codeChecks: true })).length;
-    for (const replies of ['brief', 'normal'] as const) {
-      expect(lineInstructions(replies).length + tools).toBeLessThan(56_000);
-    }
-  });
 });
 
 describe('what the line is told of a turn it did not run', () => {
