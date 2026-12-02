@@ -94,17 +94,46 @@ export async function openRouterChat(
   }
 }
 
-async function openRouterChatOnce(
+export type OpenRouterTranscription = {
+  /** The transcript; the one field the endpoint always returns. */
+  text?: string;
+  error?: { message?: string; code?: number };
+};
+
+/**
+ * One OpenRouter speech-to-text request (`POST /audio/transcriptions`) for transcription-only
+ * models, which the chat endpoint refuses. The body is JSON: `model`, and `input_audio` with
+ * base64 `data` (raw bytes, not a data URI) and a `format`; the answer's `text` is the transcript.
+ * Errors are reported as `openRouterChat`'s are.
+ */
+export async function openRouterTranscribe(
+  key: Secret<string>,
+  body: Record<string, unknown>,
+  options: { signal?: AbortSignal; timeoutMs?: number } = {}
+): Promise<OpenRouterTranscription> {
+  return openRouterPost<OpenRouterTranscription>('/audio/transcriptions', key, body, options);
+}
+
+function openRouterChatOnce(
   key: Secret<string>,
   body: Record<string, unknown>,
   options: { signal?: AbortSignal; timeoutMs?: number }
 ): Promise<OpenRouterResponse> {
+  return openRouterPost<OpenRouterResponse>('/chat/completions', key, body, options);
+}
+
+async function openRouterPost<T extends { error?: { message?: string } }>(
+  path: string,
+  key: Secret<string>,
+  body: Record<string, unknown>,
+  options: { signal?: AbortSignal; timeoutMs?: number }
+): Promise<T> {
   const base = (process.env.OPENROUTER_BASE_URL ?? DEFAULT_BASE_URL).replace(/\/+$/, '');
   const timeout = AbortSignal.timeout(options.timeoutMs ?? 90_000);
   const signal = options.signal ? AbortSignal.any([options.signal, timeout]) : timeout;
   let response: Response;
   try {
-    response = await fetch(`${base}/chat/completions`, {
+    response = await fetch(`${base}${path}`, {
       method: 'POST',
       headers: {
         authorization: `Bearer ${key.expose()}`,
@@ -128,9 +157,9 @@ async function openRouterChatOnce(
     );
   }
   const text = await response.text();
-  let parsed: OpenRouterResponse = {};
+  let parsed = {} as T;
   try {
-    parsed = text ? (JSON.parse(text) as OpenRouterResponse) : {};
+    parsed = text ? (JSON.parse(text) as T) : parsed;
   } catch {
     // Non-JSON error bodies are reported by status below.
   }
