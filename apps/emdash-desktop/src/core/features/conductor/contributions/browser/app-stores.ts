@@ -13,6 +13,7 @@ import { startAgentRequestBridge } from '../../browser/agent-request-bridge';
 import { ChatConductorManager } from '../../browser/chat-conductor/manager';
 import { ConductorStore } from '../../browser/conductor-store';
 import { startRemoteVoiceBridge } from '../../browser/remote-voice-bridge';
+import { startCanvasRestartStallWatcher } from '../../browser/restart-stall';
 import { seedWorkbenchView } from '../../browser/roster';
 import { readWorkbenchView } from '../../browser/workbench-view';
 
@@ -23,6 +24,7 @@ export const chatConductorManagerToken = scopedStoreToken<ChatConductorManager>(
 
 let stopRemoteVoiceBridge: (() => void) | undefined;
 let stopAgentRequestBridge: (() => void) | undefined;
+let stopRestartStallWatcher: (() => void) | undefined;
 
 // Resolves the canvas and voice stores at create time; register after both.
 export const conductorAppStoreContributions: readonly AppScopedStoreContribution[] = [
@@ -41,6 +43,10 @@ export const conductorAppStoreContributions: readonly AppScopedStoreContribution
       // Agents on the canvas reach this conductor through their session's MCP tool.
       stopAgentRequestBridge?.();
       stopAgentRequestBridge = startAgentRequestBridge(conductor.requests);
+      // Claude sessions a restart left idle on "didn't finish before the previous session
+      // ended" are told to continue.
+      stopRestartStallWatcher?.();
+      stopRestartStallWatcher = startCanvasRestartStallWatcher(canvas);
       return conductor;
     },
     activate: (store) => store.activate(),
@@ -49,6 +55,8 @@ export const conductorAppStoreContributions: readonly AppScopedStoreContribution
       stopRemoteVoiceBridge = undefined;
       stopAgentRequestBridge?.();
       stopAgentRequestBridge = undefined;
+      stopRestartStallWatcher?.();
+      stopRestartStallWatcher = undefined;
       store.dispose();
     },
   }),

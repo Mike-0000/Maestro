@@ -1,4 +1,5 @@
 import { formatHostRef, LOCAL_HOST_REF } from '@emdash/core/primitives/host/api';
+import type { TuiSessionList, TuiSessionState } from '@emdash/core/runtimes/tui-agents/api';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ConversationManagerStore } from '@core/features/conversations/api/browser/conversation-manager';
 import type { Conversation, ConversationEvent } from '@core/primitives/conversations/api';
@@ -246,6 +247,33 @@ describe('conversation membership and task attention', () => {
     await loading;
     expect(manager.conversations.has('conversation-2')).toBe(false);
     expect(manager.sessions.has('conversation-2')).toBe(false);
+  });
+
+  it('tells a resumed terminal session from a fresh start or a fallback', async () => {
+    const manager = await createManager();
+    const session = (resume: TuiSessionState['resume']): TuiSessionState => ({
+      conversationId: 'conversation-1',
+      sessionId: 's1',
+      status: 'running',
+      cols: 80,
+      rows: 24,
+      resume,
+      startedAt: 1,
+    });
+    const list = (resume: TuiSessionState['resume']) =>
+      (
+        manager as unknown as { handleTuiSessionListChanged(list: TuiSessionList): void }
+      ).handleTuiSessionListChanged({ 'conversation-1': session(resume) });
+
+    list({ requested: true, outcome: 'resumed' });
+    expect(manager.isTuiSessionResumed('conversation-1')).toBe(true);
+    list({ requested: true, outcome: 'pending' });
+    expect(manager.isTuiSessionResumed('conversation-1')).toBe(true);
+    list({ requested: true, outcome: 'fresh-fallback' });
+    expect(manager.isTuiSessionResumed('conversation-1')).toBe(false);
+    list(null);
+    expect(manager.isTuiSessionResumed('conversation-1')).toBe(false);
+    expect(manager.isTuiSessionResumed('conversation-2')).toBe(false);
   });
 });
 

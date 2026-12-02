@@ -343,6 +343,15 @@ export class ConversationManagerStore implements Disposable {
     );
   }
 
+  /**
+   * Whether the host started the conversation's current terminal session by resuming the
+   * provider's session (not a fresh start, nor a resume that fell back to one).
+   */
+  isTuiSessionResumed(conversationId: string): boolean {
+    const resume = this.lastTuiList[conversationId]?.resume;
+    return resume?.requested === true && resume.outcome !== 'fresh-fallback';
+  }
+
   isSessionActive(conversationId: string): boolean {
     return (
       this.activeTuiSessionIds.has(conversationId) || this.activeAcpSessionIds.has(conversationId)
