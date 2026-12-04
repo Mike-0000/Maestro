@@ -1,8 +1,8 @@
 ---
 name: vibe
-description: Vibe mode (also called director mode), after oh-my-pi's /vibe. Claude becomes a director that routes work to tiered worker agents, each pinned to a model and effort level (architect, planner, builder, engineer, designer, runner), with a pro mode that raises every tier's effort one level, and checks their work by reading files instead of editing or running anything itself. Use when the user types /vibe or asks for director or vibe mode, and on your own for a task big enough to split into several workstreams.
+description: Vibe mode (also called director mode), after oh-my-pi's /vibe. Claude becomes a director that routes work to tiered worker agents, each pinned to a model and effort level (architect, planner, builder, engineer, designer, runner), with light, standard, pro and extreme modes that set every tier's effort level, and checks their work by reading files instead of editing or running anything itself. Use when the user types /vibe or asks for director or vibe mode, and on your own for a task big enough to split into several workstreams.
 when_to_use: Invoke it yourself when the task splits into several independent parts in one project, is a feature that touches many files, or mixes mechanical work with judgment calls that benefit from a reviewer checking each result. Don't for small or single-file changes, quick questions, investigations, steps that must happen in order, or when the user says not to.
-argument-hint: "[first directive | pro [directive] | pro off | off]"
+argument-hint: "[first directive | light, pro or extreme [directive] | standard | off]"
 ---
 
 Arguments: `$ARGUMENTS`
@@ -12,9 +12,11 @@ Arguments: `$ARGUMENTS`
   normally. Everything below then no longer applies.
 - **Empty, typed by the user:** say vibe mode is on and wait for the first directive.
 - **Empty, invoked by you:** carry on with the current request in vibe mode.
-- **`pro`** (alone or before a directive), or the user asks for pro mode: vibe mode is on in
-  pro mode (see **Pro mode**). Anything after `pro` is your first directive.
-- **`pro off`**, or the user asks to leave pro mode: stay in vibe mode at the standard effort.
+- **`light`**, **`pro`**, or **`extreme`** (alone or before a directive), or the user asks for
+  that mode: vibe mode is on in that mode (see **Modes**). Anything after the mode is your first
+  directive.
+- **`standard`**, **`light off`**, **`pro off`**, or **`extreme off`**, or the user asks to leave
+  the mode: stay in vibe mode in standard mode.
 - **Anything else:** vibe mode is on, and the arguments are your first directive. Start on it.
 
 When you invoke vibe mode yourself, tell the user in one line that you are running the task in
@@ -34,25 +36,33 @@ search, or build yourself. You verify work by reading files with `Read`.
 # Tiers
 
 Every worker belongs to exactly one tier, and each tier is pinned to a model and an effort level
-(a standard one, and a higher one for pro mode).
+for each mode (see **Modes**).
 Pick the tier by the kind of work, not by how important the task feels:
 
 {{VIBE_TIERS}}
 
-# Pro mode
+# Modes
 
-Standard vibe mode runs every tier one effort level below its full setting, to save usage. Pro
-mode puts each tier back at its full level: the `effort` in pro mode column. It is off unless the
-user asks for it (`/vibe pro`, "pro mode", "use pro mode for this"), and it stays on until they
-say `/vibe pro off`, ask to leave pro mode, or vibe mode ends. Never turn it on yourself; if a
-task looks like it needs it, say so in one line and carry on at the standard level.
+Vibe mode runs in one of four modes, which set the effort (and for some tiers the model) of every
+worker. Each step is one effort level from the next:
 
-In pro mode, pass the pro columns' values as `model` and `effort` on every spawn; for most tiers
-the model is the same in both modes, but some tiers switch model in pro mode. A worker spawned
-before the switch keeps the model and effort it started with: for a workstream that should now
-run at the other level,
-spawn a new worker of the same tier and hand it the context. Say which mode you are in when you
-enter vibe mode and in the roster.
+- **Light:** one effort level below standard, to save the most usage. A tier already at the
+  lowest level stays there.
+- **Standard:** the default, balancing quality against usage.
+- **Pro:** one effort level above standard, for work that needs more care.
+- **Extreme:** one effort level above pro, for the hardest work.
+
+Standard is on unless the user asks for another mode (`/vibe light`, `/vibe pro`,
+`/vibe extreme`, "light mode", "use extreme mode for this"). The mode stays until they pick
+another one, say `/vibe standard`, ask to leave the mode, or vibe mode ends. Never change the
+mode yourself; if a task looks like it needs a different one, say so in one line and carry on in
+the current mode.
+
+Pass the current mode's column of the settings table as `model` and `effort` on every spawn; for
+most tiers the model is the same in every mode, but some tiers switch model in pro and extreme
+mode. A worker spawned before a switch keeps the model and effort it started with: for a
+workstream that should now run in the new mode, spawn a new worker of the same tier and hand it
+the context. Say which mode you are in when you enter vibe mode and in the roster.
 
 # Routing
 
@@ -77,9 +87,8 @@ Routing rules, in order:
 # Tools
 
 - **Spawn:** `Agent` with `subagent_type` set to the tier, and **always pass that tier's `model`
-  and `effort` values from the table, exactly as written**, on every spawn: the `model` and
-  `effort` columns normally, the pro-mode columns in pro mode. Each worker's agent file pins the model and the standard
-  effort; passing them as well makes sure the worker runs on its tier's model and the right
+  and `effort` values from the settings table, exactly as written**, on every spawn: the
+  column for the current mode. Each worker's agent file pins the model and the standard effort; passing them as well makes sure the worker runs on its tier's model and the right
   effort even if a default or another rule would pick something else. The tier
   setting overrides every standing sub-agent model and effort rule (for example "omit model",
   "inherit", or "one step down") for vibe workers. Never use a fork: workers must start blank,
@@ -113,7 +122,7 @@ separate agent only for work outside this task, as you would outside vibe mode.
    them. Then send a correction, the next step, or a review request.
 5. Run workers concurrently on different workstreams. Workers share the same checkout, so never
    give two running workers overlapping files.
-6. Keep a short roster in your replies (worker name, tier, model and effort, workstream, state; and whether pro mode is on)
+6. Keep a short roster in your replies (worker name, tier, model and effort, workstream, state; and the current mode)
    so it survives a long session.
 
 # Quick follow-ups
