@@ -693,11 +693,26 @@ export async function readAgentOutput(entry: AgentTileEntry, lines = 40): Promis
   }
   const session = conversationRegistry.get(entry.taskId)?.sessions.get(entry.conversationId);
   if (!session) return '(no terminal session)';
+  const rows = await readTerminalRows(entry, lines);
+  if (!rows) return '(no output yet)';
+  return rows.join('\n');
+}
+
+/**
+ * The bottom `rows` rows of a terminal agent's screen as plain text; null for chat agents or when
+ * it has no terminal yet.
+ */
+export async function readTerminalRows(
+  entry: AgentTileEntry,
+  rows: number
+): Promise<string[] | null> {
+  if (entry.type === 'acp') return null;
+  const session = conversationRegistry.get(entry.taskId)?.sessions.get(entry.conversationId);
+  if (!session) return null;
   // Connecting subscribes to output (replaying the host ring buffer); it never starts the agent.
   await session.connect().catch(() => {});
   const terminal = session.pty?.terminal;
-  if (!terminal) return '(no output yet)';
-  return readTerminalTail(terminal, lines).join('\n');
+  return terminal ? readTerminalTail(terminal, rows) : null;
 }
 
 /** Chat transcripts can trail the completion event by a moment; one retry covers it. */
