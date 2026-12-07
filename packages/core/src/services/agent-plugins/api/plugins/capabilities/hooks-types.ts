@@ -67,6 +67,10 @@ export type ReportedSubAgent = {
  *   foreground ones that run within a turn and background ones). It never changes the agent's
  *   own status. A stop may carry `running`, the other sub-agents the provider still lists as in
  *   flight, to fill in what a start did not say (a description).
+ * - kind: 'prompt' — a blocking prompt (a permission or a question for the user) was shown or
+ *   answered, as the provider reports it the moment it happens. Providers that report shown
+ *   prompts this way also send a later `notification` for the same prompt; the runtime drops one
+ *   that arrives after the prompt was answered.
  * - kind: 'session' — carries a provider session id to persist on the conversation
  * - kind: 'ignore'  — event should be silently dropped
  */
@@ -88,6 +92,12 @@ export type CanonicalHookEvent =
       type: 'start' | 'stop';
       subAgent: ReportedSubAgent;
       running?: ReportedSubAgent[];
+    }
+  | {
+      kind: 'prompt';
+      type: 'shown' | 'answered';
+      notificationType: 'permission_prompt' | 'elicitation_dialog';
+      message?: string;
     }
   | { kind: 'session'; providerSessionId: string }
   | { kind: 'ignore' };

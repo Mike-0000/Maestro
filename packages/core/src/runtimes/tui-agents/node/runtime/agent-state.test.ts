@@ -770,6 +770,117 @@ describe('TuiAgentStates', () => {
     });
   });
 
+  describe('answered prompts', () => {
+    const claude = {
+      hooks: {
+        kind: 'config',
+        scope: 'global',
+        supportedEvents: ['start', 'notification', 'stop'],
+      },
+    } as const;
+    const start = { kind: 'status', type: 'start' } as const;
+    const prompt = (notificationType: 'permission_prompt' | 'elicitation_dialog') =>
+      ({ kind: 'status', type: 'notification', notificationType }) as const;
+
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    function setup() {
+      vi.useFakeTimers();
+      const created = createTracker(undefined, () => Date.now());
+      const state = () => peek(created.agentStates.states.list)['conv-1'];
+      const drawFor = (ms: number) => {
+        for (let elapsed = 0; elapsed < ms; elapsed += 100) {
+          created.tracker.markOutput('conv-1');
+          vi.advanceTimersByTime(100);
+        }
+      };
+      return { ...created, state, drawFor };
+    }
+
+    it('goes back to working once Enter answers a permission prompt', () => {
+      const { tracker, state, drawFor } = setup();
+      tracker.applyCanonicalEvent('conv-1', 'claude', start);
+      tracker.applyCanonicalEvent('conv-1', 'claude', prompt('permission_prompt'));
+      expect(state()?.status).toBe('awaiting-input');
+
+      tracker.markInputSubmitted('conv-1', claude, '\r');
+      expect(state()).toMatchObject({ status: 'working', source: 'input' });
+
+      // The approved command runs for a while, then the turn ends.
+      drawFor(15_000);
+      expect(state()?.status).toBe('working');
+      tracker.applyCanonicalEvent('conv-1', 'claude', { kind: 'status', type: 'stop' });
+      expect(state()?.status).toBe('completed');
+    });
+
+    it('goes idle when the answer was a refusal that ended the turn', () => {
+      const { tracker, state, drawFor } = setup();
+      tracker.applyCanonicalEvent('conv-1', 'claude', start);
+      tracker.applyCanonicalEvent('conv-1', 'claude', prompt('permission_prompt'));
+
+      tracker.markInputSubmitted('conv-1', claude, '\r');
+      drawFor(300);
+      vi.advanceTimersByTime(3_000);
+
+      expect(state()).toMatchObject({ status: 'idle', source: 'input' });
+    });
+
+    it('returns to waiting on background work when a sub-agent prompt is answered', () => {
+      const { tracker, state } = setup();
+      tracker.applyCanonicalEvent('conv-1', 'claude', start);
+      tracker.applyCanonicalEvent('conv-1', 'claude', {
+        kind: 'status',
+        type: 'stop',
+        backgroundWork: [{ id: 'task:a1', kind: 'agent' }],
+      });
+      tracker.applyCanonicalEvent('conv-1', 'claude', prompt('permission_prompt'));
+
+      tracker.markInputSubmitted('conv-1', claude, '\r');
+      vi.advanceTimersByTime(10_000);
+
+      expect(state()).toMatchObject({
+        status: 'working',
+        awaitingBackgroundWork: true,
+        backgroundAgents: 1,
+      });
+    });
+
+    it('waits for the question hook, not Enter, to clear a question', () => {
+      const { tracker, state } = setup();
+      tracker.applyCanonicalEvent('conv-1', 'claude', start);
+      tracker.applyCanonicalEvent('conv-1', 'claude', prompt('elicitation_dialog'));
+
+      // Enter may only move on to the next of several questions.
+      tracker.markInputSubmitted('conv-1', claude, '\r');
+      expect(state()?.status).toBe('awaiting-input');
+
+      tracker.applyCanonicalEvent('conv-1', 'claude', {
+        kind: 'prompt',
+        type: 'answered',
+        notificationType: 'elicitation_dialog',
+      });
+      expect(state()).toMatchObject({ status: 'working', source: 'hook' });
+    });
+
+    it('ignores Enter and answer hooks when no prompt is showing', () => {
+      const { tracker, state } = setup();
+      tracker.applyCanonicalEvent('conv-1', 'claude', start);
+      tracker.applyCanonicalEvent('conv-1', 'claude', { kind: 'status', type: 'stop' });
+
+      tracker.markInputSubmitted('conv-1', claude, '\r');
+      tracker.applyCanonicalEvent('conv-1', 'claude', {
+        kind: 'prompt',
+        type: 'answered',
+        notificationType: 'elicitation_dialog',
+      });
+      vi.advanceTimersByTime(10_000);
+
+      expect(state()?.status).toBe('completed');
+    });
+  });
+
   it('marks input submitted as working only when the provider lacks a start hook', () => {
     const { tracker, agentStates } = createTracker();
 

@@ -127,6 +127,10 @@ export class TuiAgentStates {
       if (changed) this.scheduleSubAgentsPublish(conversationId);
       return;
     }
+    if (event.kind === 'prompt') {
+      if (event.type === 'answered') this.answerPrompt(conversationId, 'hook');
+      return;
+    }
 
     if (event.providerSessionId) {
       this.setProviderSessionId(conversationId, event.providerSessionId);
@@ -237,6 +241,16 @@ export class TuiAgentStates {
       }
     }
     if (!data.includes('\r')) return;
+    // Enter confirms the option a permission prompt has selected, and the prompt raises no hook
+    // when answered. Questions are left to their own hook: one can ask several in a row.
+    if (
+      reportsStop(provider) &&
+      blockedOn(this.current(conversationId)) === 'permission_prompt' &&
+      this.answerPrompt(conversationId, 'input')
+    ) {
+      // A refusal ends the turn without a hook: the same quiet check as an interrupt.
+      this.checkTurnEnded(conversationId);
+    }
     if (provider?.hooks.kind !== 'none' && provider?.hooks.supportedEvents.includes('start')) {
       this.submittedAt.set(conversationId, this.now());
       return;
@@ -253,11 +267,25 @@ export class TuiAgentStates {
   private inTurn(conversationId: string): boolean {
     const state = this.current(conversationId);
     if (state?.status === 'working') return !this.awaitsBackgroundWork(conversationId);
-    return (
-      state?.status === 'awaiting-input' &&
-      (state.notificationType === 'permission_prompt' ||
-        state.notificationType === 'elicitation_dialog')
-    );
+    return blockedOn(state) !== undefined;
+  }
+
+  /**
+   * The developer answered the prompt the agent was blocked on: it goes on working, or back to
+   * waiting on its background work. Returns false when no prompt was showing.
+   */
+  private answerPrompt(conversationId: string, source: 'hook' | 'input'): boolean {
+    const state = this.current(conversationId);
+    if (blockedOn(state) === undefined) return false;
+    const awaiting = this.awaitsBackgroundWork(conversationId);
+    this.setStatus(conversationId, {
+      providerId: state?.providerId,
+      source,
+      status: 'working',
+      awaitingBackgroundWork: awaiting || undefined,
+      backgroundAgents: this.awaitedAgentCount(conversationId),
+    });
+    return true;
   }
 
   /**
@@ -553,6 +581,15 @@ export class TuiAgentStates {
     });
     if (changedState) this.onAgentStateChanged?.(conversationId, changedState);
   }
+}
+
+/** The prompt a state shows the agent blocked on, if any. */
+function blockedOn(
+  state: TuiAgentState | undefined
+): 'permission_prompt' | 'elicitation_dialog' | undefined {
+  if (state?.status !== 'awaiting-input') return undefined;
+  const type = state.notificationType;
+  return type === 'permission_prompt' || type === 'elicitation_dialog' ? type : undefined;
 }
 
 /** True for an agent whose hooks report the end of each turn. */

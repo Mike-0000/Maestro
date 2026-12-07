@@ -34,6 +34,8 @@ export const CLAUDE_SETTINGS_PATH = 'settings.json';
  *   `last_assistant_message` holds the error text shown in the conversation.
  * - `SubagentStart` / `SubagentStop` report each sub-agent the session runs (see
  *   `parseClaudeSubagentEvent`).
+ * - `PostToolUse` for `AskUserQuestion` (the only tool its matcher names) fires once the user
+ *   has answered the question, the only sign the session stopped waiting on them.
  */
 function parseClaudeHookEvent(
   eventType: string,
@@ -41,6 +43,9 @@ function parseClaudeHookEvent(
 ): CanonicalHookEvent {
   if (eventType === 'subagent-start' || eventType === 'subagent-stop') {
     return parseClaudeSubagentEvent(eventType, body);
+  }
+  if (eventType === 'question-answered') {
+    return { kind: 'prompt', type: 'answered', notificationType: 'elicitation_dialog' };
   }
   const event = parseClaudeStatusEvent(eventType, body);
   if (event.kind !== 'status') return event;
@@ -265,6 +270,12 @@ export function buildClaudeHookConfig() {
       // before these were installed has none: Claude reads its hooks when it starts.
       { hookKey: 'SubagentStart', command: makeStdinHookCommand('subagent-start') },
       { hookKey: 'SubagentStop', command: makeStdinHookCommand('subagent-stop') },
+      // Limited to the question tool: a hook on every tool call would start a process per call.
+      {
+        hookKey: 'PostToolUse',
+        matcher: 'AskUserQuestion',
+        command: makeStdinHookCommand('question-answered'),
+      },
     ]),
     resolveConfigRoots: configRoots(envConfigRoot('CLAUDE_CONFIG_DIR', '.claude')),
     parseHookEvent: parseClaudeHookEvent,
