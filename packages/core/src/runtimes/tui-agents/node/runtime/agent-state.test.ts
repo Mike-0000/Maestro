@@ -8,8 +8,13 @@ import {
   createTuiSessionsListModel,
   produceCell,
 } from '#runtimes/tui-agents/node/state/live-models';
-import type { BackgroundWork } from '#services/agent-plugins/api/plugins';
+import type { BackgroundWork, ResolvedTuiProvider } from '#services/agent-plugins/api/plugins';
 import { SUB_AGENT_PUBLISH_DELAY_MS, TuiAgentStates } from './agent-state';
+
+/** A provider whose hooks report prompts, starts and stops, as Claude does. */
+const CLAUDE: Pick<ResolvedTuiProvider, 'hooks'> = {
+  hooks: { kind: 'config', scope: 'global', supportedEvents: ['start', 'notification', 'stop'] },
+};
 
 function createTracker(logger?: Logger, now: () => number = () => 1_000) {
   const sessionsLiveModel = createTuiSessionsLiveModel();
@@ -668,13 +673,7 @@ describe('TuiAgentStates', () => {
   });
 
   describe('interrupted turns', () => {
-    const claude = {
-      hooks: {
-        kind: 'config',
-        scope: 'global',
-        supportedEvents: ['start', 'notification', 'stop'],
-      },
-    } as const;
+    const claude = CLAUDE;
     const start = { kind: 'status', type: 'start' } as const;
 
     afterEach(() => {
@@ -771,13 +770,7 @@ describe('TuiAgentStates', () => {
   });
 
   describe('answered prompts', () => {
-    const claude = {
-      hooks: {
-        kind: 'config',
-        scope: 'global',
-        supportedEvents: ['start', 'notification', 'stop'],
-      },
-    } as const;
+    const claude = CLAUDE;
     const start = { kind: 'status', type: 'start' } as const;
     const prompt = (notificationType: 'permission_prompt' | 'elicitation_dialog') =>
       ({ kind: 'status', type: 'notification', notificationType }) as const;
