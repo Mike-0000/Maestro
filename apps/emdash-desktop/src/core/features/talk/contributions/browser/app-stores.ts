@@ -1,4 +1,5 @@
 import { conductorStoreToken } from '@core/features/conductor/contributions/browser/app-stores';
+import { brainRole, whenBrain } from '@core/features/viewers/api/browser/brain-role';
 import { getAudioDevices } from '@core/features/voice/api/browser/audio-devices';
 import { openLiveMicrophoneTrack } from '@core/features/voice/api/browser/live-microphone';
 import { voiceStoreToken } from '@core/features/voice/contributions/browser/app-stores';
@@ -14,6 +15,8 @@ import { createLineAudio } from '../../browser/line-audio';
 import { TalkStore } from '../../browser/talk-store';
 
 export const talkStoreToken = scopedStoreToken<TalkStore>('talk');
+
+let stopLineWork: (() => void) | undefined;
 
 let player: HTMLAudioElement | null = null;
 
@@ -74,9 +77,22 @@ export const talkAppStoreContributions: readonly AppScopedStoreContribution[] = 
           }),
         microphone,
         play,
+        // The line is the conductor while it is open, so it runs only on the brain.
+        place: {
+          here: () => brainRole.isBrain,
+          elsewhere: () => brainRole.holderViewer?.name ?? null,
+        },
       }),
-    activate: (store) => store.activate(),
-    dispose: (store) => store.dispose(),
+    activate: (store) => {
+      store.activate();
+      stopLineWork?.();
+      stopLineWork = whenBrain(() => store.activateLine());
+    },
+    dispose: (store) => {
+      stopLineWork?.();
+      stopLineWork = undefined;
+      store.dispose();
+    },
   }),
 ];
 

@@ -452,6 +452,37 @@ describe('opening the line', () => {
   });
 });
 
+describe('with several viewers', () => {
+  it('stays shut on a view and names the device the line runs on', async () => {
+    const h = harness();
+    const place = observable({ here: false, elsewhere: 'Studio Mac' as string | null });
+    const store = new TalkStore({
+      ...h.store['deps'],
+      place: { here: () => place.here, elsewhere: () => place.elsewhere },
+    });
+    store.activate();
+    await settle();
+    expect(h.sessions).toEqual([]);
+    expect(store.line).toBe('off');
+    expect(store.runsElsewhere).toBe('Studio Mac');
+
+    // Promoted: the line opens here, through the brain work.
+    runInAction(() => {
+      place.here = true;
+      place.elsewhere = null;
+    });
+    const stop = store.activateLine();
+    await settle();
+    expect(store.runsElsewhere).toBeNull();
+    expect(store.line).toBe('open');
+    expect(h.sessions).toHaveLength(1);
+    // Demoted: the line shuts.
+    stop();
+    expect(store.line).toBe('off');
+    store.dispose();
+  });
+});
+
 describe('holding the talk key', () => {
   it('hears the developer itself and has the conductor answer the moment they let go', async () => {
     const { store, open, capture, conductor, track } = harness();

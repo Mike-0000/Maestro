@@ -112,6 +112,15 @@ export type TalkDeps = {
   /** Plays the provider's voice; null stops playing. */
   play(stream: MediaStream | null, muted: boolean): void;
   now?: () => number;
+  /**
+   * Where the line may run when several viewers share the host: only on the brain, the page
+   * that runs the conductor (`here()`, observable). Elsewhere it stays closed and says which
+   * device has it (`elsewhere()`: the brain's name). Absent: this page is the only one.
+   */
+  place?: {
+    here(): boolean;
+    elsewhere(): string | null;
+  };
 };
 
 /** off: not wanted. connecting, open: as they say. down: wanted, but not working right now. */
@@ -317,6 +326,8 @@ export class TalkStore {
   private instructed: string | null = null;
   private carry: string | null = null;
   private disposers: (() => void)[] = [];
+  /** The line's own reactions, while it may run on this page (`activateLine`). */
+  private lineDisposers: (() => void)[] = [];
   private readonly now: () => number;
 
   /** What the conductor sees of the line. */
@@ -401,6 +412,7 @@ export class TalkStore {
       | 'instructed'
       | 'carry'
       | 'disposers'
+      | 'lineDisposers'
       | 'now'
       | 'port'
       | 'capture'
@@ -454,6 +466,7 @@ export class TalkStore {
       instructed: false,
       carry: false,
       disposers: false,
+      lineDisposers: false,
       now: false,
       port: false,
       capture: false,
@@ -474,10 +487,26 @@ export class TalkStore {
     return this.status?.settings.enabled === true && this.status.overBudget;
   }
 
+  /**
+   * Reads the line's status. On the only page it also starts the line's work; with several
+   * viewers that waits for this page to be the brain (`activateLine`).
+   */
   activate(): void {
+    if (!this.deps.place) {
+      this.activateLine();
+      return;
+    }
+    void this.refreshStatus();
+  }
+
+  /**
+   * The line's work on this page: it opens when wanted and follows the voice and the conductor.
+   * Returns how to stop it (it closes).
+   */
+  activateLine(): () => void {
     void this.refreshStatus().then(() => this.reconcile());
     const { voice, conductor } = this.deps;
-    this.disposers.push(
+    this.lineDisposers.push(
       // The developer took the microphone, or a local voice started: nothing of the line's plays
       // into what they say, and the open microphone never hears a read-back.
       reaction(
@@ -517,10 +546,25 @@ export class TalkStore {
         }
       )
     );
+    return () => {
+      for (const dispose of this.lineDisposers.splice(0)) dispose();
+      this.shut('off');
+    };
+  }
+
+  /**
+   * With several viewers, the device the talk line runs on when it is not this page (the line
+   * is wanted and runs on the brain only); null otherwise.
+   */
+  get runsElsewhere(): string | null {
+    const place = this.deps.place;
+    if (!place || place.here() || this.status?.settings.enabled !== true) return null;
+    return place.elsewhere() ?? 'another device';
   }
 
   dispose(): void {
     for (const dispose of this.disposers.splice(0)) dispose();
+    for (const dispose of this.lineDisposers.splice(0)) dispose();
     if (this.retryTimer) clearTimeout(this.retryTimer);
     this.retryTimer = null;
     if (this.budgetTimer) clearTimeout(this.budgetTimer);
@@ -570,6 +614,11 @@ export class TalkStore {
 
   /** Opens or closes the line to match what the settings ask for. */
   private reconcile(): void {
+    // Not this page's line: it runs on the brain.
+    if (this.deps.place && !this.deps.place.here()) {
+      if (this.line !== 'off') this.shut('off');
+      return;
+    }
     const status = this.status;
     const wanted =
       status?.settings.enabled === true && status.hasKey && !status.overBudget && !this.asleep;
