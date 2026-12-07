@@ -667,6 +667,109 @@ describe('TuiAgentStates', () => {
     });
   });
 
+  describe('interrupted turns', () => {
+    const claude = {
+      hooks: {
+        kind: 'config',
+        scope: 'global',
+        supportedEvents: ['start', 'notification', 'stop'],
+      },
+    } as const;
+    const start = { kind: 'status', type: 'start' } as const;
+
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    function setup() {
+      vi.useFakeTimers();
+      const created = createTracker(undefined, () => Date.now());
+      const state = () => peek(created.agentStates.states.list)['conv-1'];
+      // The agent redraws its spinner while it works.
+      const drawFor = (ms: number) => {
+        for (let elapsed = 0; elapsed < ms; elapsed += 100) {
+          created.tracker.markOutput('conv-1');
+          vi.advanceTimersByTime(100);
+        }
+      };
+      return { ...created, state, drawFor };
+    }
+
+    it('goes idle when Esc cuts a turn short and the agent reports nothing', () => {
+      const { tracker, state, drawFor } = setup();
+      tracker.applyCanonicalEvent('conv-1', 'claude', start);
+      drawFor(3_000);
+
+      tracker.markInputSubmitted('conv-1', claude, '\x1b');
+      drawFor(300); // it redraws once more, to show "Interrupted"
+      expect(state()?.status).toBe('working');
+
+      vi.advanceTimersByTime(3_000);
+      expect(state()).toMatchObject({ status: 'idle', source: 'input' });
+
+      // Its idle reminder later asks for nothing: the developer is at the prompt.
+      tracker.applyCanonicalEvent('conv-1', 'claude', {
+        kind: 'status',
+        type: 'notification',
+        notificationType: 'idle_prompt',
+      });
+      expect(state()?.status).toBe('idle');
+    });
+
+    it('keeps working when the agent goes on after Esc, as when Esc only closed a menu', () => {
+      const { tracker, state, drawFor, onAgentStateChanged } = setup();
+      tracker.applyCanonicalEvent('conv-1', 'claude', start);
+
+      tracker.markInputSubmitted('conv-1', claude, '\x1b');
+      drawFor(10_000);
+      tracker.applyCanonicalEvent('conv-1', 'claude', { kind: 'status', type: 'stop' });
+      vi.advanceTimersByTime(10_000);
+
+      expect(state()?.status).toBe('completed');
+      expect(onAgentStateChanged.mock.calls.map(([, s]) => s.status)).not.toContain('idle');
+    });
+
+    it('lets any hook after Esc cancel the check, even with a quiet terminal', () => {
+      const { tracker, state } = setup();
+      tracker.applyCanonicalEvent('conv-1', 'claude', start);
+
+      tracker.markInputSubmitted('conv-1', claude, '\x03');
+      tracker.applyCanonicalEvent('conv-1', 'claude', {
+        kind: 'subagent',
+        type: 'start',
+        subAgent: { agentId: 'a1' },
+      });
+      vi.advanceTimersByTime(10_000);
+
+      expect(state()?.status).toBe('working');
+    });
+
+    it('ignores Esc while the agent only waits on background work', () => {
+      const { tracker, state } = setup();
+      tracker.applyCanonicalEvent('conv-1', 'claude', start);
+      tracker.applyCanonicalEvent('conv-1', 'claude', {
+        kind: 'status',
+        type: 'stop',
+        backgroundWork: [{ id: 'task:a1', kind: 'agent' }],
+      });
+
+      tracker.markInputSubmitted('conv-1', claude, '\x1b');
+      vi.advanceTimersByTime(10_000);
+
+      expect(state()).toMatchObject({ status: 'working', awaitingBackgroundWork: true });
+    });
+
+    it('leaves agents without a stop hook alone', () => {
+      const { tracker, state } = setup();
+      tracker.markInputSubmitted('conv-1', { hooks: { kind: 'none' } }, '\r');
+
+      tracker.markInputSubmitted('conv-1', { hooks: { kind: 'none' } }, '\x1b');
+      vi.advanceTimersByTime(10_000);
+
+      expect(state()?.status).toBe('working');
+    });
+  });
+
   it('marks input submitted as working only when the provider lacks a start hook', () => {
     const { tracker, agentStates } = createTracker();
 

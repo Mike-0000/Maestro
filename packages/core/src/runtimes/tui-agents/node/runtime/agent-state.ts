@@ -28,6 +28,16 @@ export const SUB_AGENT_PUBLISH_DELAY_MS = 100;
 /** Esc or Ctrl+C on its own: the agent's turn is cut short. */
 const INTERRUPT_INPUT = /^(?:\x1b+|\x03+)$/;
 
+/**
+ * An interrupted turn reports nothing (Claude sends no Stop after Esc). Its end is read from the
+ * terminal instead: no hook since the key, and no output for this long. A working agent redraws
+ * its spinner several times a second, so a quiet terminal means it is back at its prompt.
+ */
+export const TURN_END_QUIET_MS = 2_500;
+const TURN_END_POLL_MS = 500;
+/** An agent still drawing this long after the key kept working: its own hooks will report. */
+const TURN_END_GIVE_UP_MS = 60_000;
+
 const ATTENTION_NOTIFICATION_TYPES = new Set([
   'permission_prompt',
   'idle_prompt',
@@ -68,6 +78,15 @@ export class TuiAgentStates {
   /** Sub-agent changes waiting to be published, per conversation. */
   private readonly subAgentPublishes = new Map<string, ReturnType<typeof setTimeout>>();
 
+  /** When each agent's terminal last printed anything. */
+  private readonly lastOutputAt = new Map<string, number>();
+
+  /** Counts each conversation's hook events, so a pending check can tell the agent spoke. */
+  private readonly hookCounts = new Map<string, number>();
+
+  /** Turns that input may have ended, waiting for the terminal to go quiet. */
+  private readonly turnEndChecks = new Map<string, ReturnType<typeof setTimeout>>();
+
   constructor(
     private readonly sessions: TuiSessionsListModel,
     private readonly agentStates: TuiAgentStatesListModel,
@@ -94,6 +113,7 @@ export class TuiAgentStates {
     event: CanonicalHookEvent
   ): void {
     if (event.kind === 'ignore') return;
+    this.hookCounts.set(conversationId, (this.hookCounts.get(conversationId) ?? 0) + 1);
     if (event.kind === 'session') {
       this.setProviderSessionId(conversationId, event.providerSessionId);
       return;
@@ -208,8 +228,13 @@ export class TuiAgentStates {
     provider: Pick<ResolvedTuiProvider, 'hooks'> | null,
     data: string
   ): void {
-    if (INTERRUPT_INPUT.test(data) && this.subAgents.get(conversationId)?.interrupted()) {
-      this.scheduleSubAgentsPublish(conversationId);
+    if (INTERRUPT_INPUT.test(data)) {
+      if (this.subAgents.get(conversationId)?.interrupted()) {
+        this.scheduleSubAgentsPublish(conversationId);
+      }
+      if (reportsStop(provider) && this.inTurn(conversationId)) {
+        this.checkTurnEnded(conversationId);
+      }
     }
     if (!data.includes('\r')) return;
     if (provider?.hooks.kind !== 'none' && provider?.hooks.supportedEvents.includes('start')) {
@@ -217,6 +242,61 @@ export class TuiAgentStates {
       return;
     }
     this.setStatus(conversationId, { status: 'working', source: 'input' });
+  }
+
+  /** Records that the agent's terminal printed something. */
+  markOutput(conversationId: string): void {
+    this.lastOutputAt.set(conversationId, this.now());
+  }
+
+  /** True while a turn runs or blocks on a prompt, rather than waiting on background work. */
+  private inTurn(conversationId: string): boolean {
+    const state = this.current(conversationId);
+    if (state?.status === 'working') return !this.awaitsBackgroundWork(conversationId);
+    return (
+      state?.status === 'awaiting-input' &&
+      (state.notificationType === 'permission_prompt' ||
+        state.notificationType === 'elicitation_dialog')
+    );
+  }
+
+  /**
+   * Input may have ended the turn without a hook (an interrupt). Once the terminal stays quiet
+   * and no hook came, the agent is back at its prompt: idle, not finished, since nobody waits
+   * on a turn the developer cut short. Any hook in the meantime means the agent went on.
+   */
+  private checkTurnEnded(conversationId: string): void {
+    this.cancelTurnEndCheck(conversationId);
+    const armedAt = this.now();
+    const hooks = this.hookCounts.get(conversationId) ?? 0;
+    const poll = () => {
+      this.turnEndChecks.delete(conversationId);
+      if ((this.hookCounts.get(conversationId) ?? 0) !== hooks) return;
+      if (!this.inTurn(conversationId)) return;
+      const now = this.now();
+      const lastOutput = Math.max(this.lastOutputAt.get(conversationId) ?? armedAt, armedAt);
+      if (now - lastOutput >= TURN_END_QUIET_MS) {
+        this.subAgents.get(conversationId)?.interrupted();
+        this.setStatus(conversationId, { status: 'idle', source: 'input' });
+        return;
+      }
+      if (now - armedAt >= TURN_END_GIVE_UP_MS) return;
+      this.scheduleTurnEndPoll(conversationId, poll);
+    };
+    this.scheduleTurnEndPoll(conversationId, poll);
+  }
+
+  private scheduleTurnEndPoll(conversationId: string, poll: () => void): void {
+    const timer = setTimeout(poll, TURN_END_POLL_MS);
+    timer.unref?.();
+    this.turnEndChecks.set(conversationId, timer);
+  }
+
+  private cancelTurnEndCheck(conversationId: string): void {
+    const timer = this.turnEndChecks.get(conversationId);
+    if (timer === undefined) return;
+    clearTimeout(timer);
+    this.turnEndChecks.delete(conversationId);
   }
 
   /**
@@ -262,12 +342,14 @@ export class TuiAgentStates {
   resetToIdle(conversationId: string): void {
     this.backgroundWork.delete(conversationId);
     this.dropSubAgents(conversationId);
+    this.forgetTerminal(conversationId);
     this.setStatus(conversationId, { status: 'idle' });
   }
 
   clear(conversationId: string): void {
     this.backgroundWork.delete(conversationId);
     this.dropSubAgents(conversationId);
+    this.forgetTerminal(conversationId);
     produceCell(this.agentStates.states.list, (draft) => {
       delete draft[conversationId];
     });
@@ -283,6 +365,12 @@ export class TuiAgentStates {
     produceCell(this.agentStates.states.list, (draft) => {
       draft[state.conversationId] = restored;
     });
+  }
+
+  private forgetTerminal(conversationId: string): void {
+    this.cancelTurnEndCheck(conversationId);
+    this.lastOutputAt.delete(conversationId);
+    this.hookCounts.delete(conversationId);
   }
 
   private subAgentSet(conversationId: string): SubAgentSet {
@@ -398,9 +486,13 @@ export class TuiAgentStates {
     return countAgents(work.inFlight.filter((item) => !work.acknowledged.has(item.id)));
   }
 
-  /** True when the agent's last turn finished without asking the developer anything. */
+  /**
+   * True when the agent's last turn finished without asking the developer anything, or was cut
+   * short by the developer, who is at its prompt already.
+   */
   private repeatsFinishedTurn(conversationId: string): boolean {
     const state = this.current(conversationId);
+    if (state?.status === 'idle' && state.source === 'input') return true;
     return state?.status === 'completed' && !endsInQuestion(state.lastAssistantMessage ?? '');
   }
 
@@ -461,6 +553,13 @@ export class TuiAgentStates {
     });
     if (changedState) this.onAgentStateChanged?.(conversationId, changedState);
   }
+}
+
+/** True for an agent whose hooks report the end of each turn. */
+function reportsStop(provider: Pick<ResolvedTuiProvider, 'hooks'> | null): boolean {
+  return (
+    provider?.hooks.kind !== 'none' && provider?.hooks.supportedEvents.includes('stop') === true
+  );
 }
 
 function idsByKind(work: readonly BackgroundWork[]): Record<string, string[]> {
