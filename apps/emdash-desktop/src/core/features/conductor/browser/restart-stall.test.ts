@@ -1,11 +1,14 @@
 import { observable, runInAction } from 'mobx';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { BrainRole } from '@core/features/viewers/api/browser/brain-role';
+import { EMPTY_VIEWERS_STATE } from '@core/features/viewers/api/schemas';
 import {
   RESTART_STALL_CHECKS_MS,
   RESTART_STALL_PROMPT,
   showsRestartStall,
   startRestartStallWatcher,
 } from './restart-stall';
+import { startWhenBrain } from './view/brain-work';
 
 vi.mock('./agent-io', () => ({
   readTerminalRows: vi.fn(async () => null),
@@ -17,7 +20,7 @@ vi.mock('@core/features/conversations/api/browser/stores/conversation-registry',
 }));
 
 vi.mock('@core/primitives/logging/browser/logger', () => ({
-  log: { info: vi.fn(), warn: vi.fn() },
+  log: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
 }));
 
 const RULE = '─'.repeat(60);
@@ -253,5 +256,46 @@ describe('startRestartStallWatcher', () => {
     stop = undefined;
     await vi.advanceTimersByTimeAsync(RESTART_STALL_CHECKS_MS.at(-1)!);
     expect(send).not.toHaveBeenCalled();
+  });
+});
+
+describe('with several viewers', () => {
+  afterEach(() => vi.useRealTimers());
+
+  it('is not started on a view, and starts once when the page becomes the brain', async () => {
+    vi.useFakeTimers();
+    const send = vi.fn(async () => {});
+    const entries = observable.array<Entry>(
+      [
+        {
+          conversationId: 'c1',
+          providerId: 'claude',
+          type: 'pty',
+          sessionActive: true,
+          status: 'working',
+        },
+      ],
+      { deep: false }
+    );
+    const role = new BrainRole({ viewerId: 'me', released: async () => {}, reload: vi.fn() });
+    const start = vi.fn(() =>
+      startRestartStallWatcher<Entry>({
+        entries: () => entries,
+        readScreen: async () => STALLED,
+        send,
+      })
+    );
+    const unregister = startWhenBrain((work) => role.whenBrain(work), [start]);
+    role.applyState({ ...EMPTY_VIEWERS_STATE, epoch: 1, holder: 'other' });
+    await vi.advanceTimersByTimeAsync(RESTART_STALL_CHECKS_MS.at(-1)!);
+    expect(start).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
+
+    role.applyState({ ...EMPTY_VIEWERS_STATE, epoch: 2, holder: 'me' });
+    role.applyState({ ...EMPTY_VIEWERS_STATE, epoch: 2, holder: 'me' });
+    await vi.advanceTimersByTimeAsync(RESTART_STALL_CHECKS_MS.at(-1)!);
+    expect(start).toHaveBeenCalledTimes(1);
+    expect(send).toHaveBeenCalledTimes(1);
+    unregister();
   });
 });

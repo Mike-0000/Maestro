@@ -81,14 +81,18 @@ export class DecisionDesk {
       );
   }
 
-  dispose(): void {
+  /**
+   * Stops deciding. On a real shutdown everything goes back to main's rules (`claim([])`). On a
+   * handover (`handover: true`, this page stops being the brain) nothing is given back: the new
+   * brain's claim replaces the set, and holds still open are re-read by its desk (`open()`).
+   */
+  dispose({ handover = false }: { handover?: boolean } = {}): void {
+    if (this.disposed) return;
     this.disposed = true;
     for (const dispose of this.disposers.splice(0)) dispose();
-    // Everything goes back to main's rules.
-    if (this.claimed.length > 0) {
-      this.claimed = [];
-      void this.deps.claim([]).catch(() => {});
-    }
+    const claimed = this.claimed.length > 0;
+    this.claimed = [];
+    if (claimed && !handover) void this.deps.claim([]).catch(() => {});
   }
 
   private claim(): void {

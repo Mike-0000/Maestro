@@ -1,7 +1,15 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { CanvasStore } from '@core/features/canvas/api/browser/stores/canvas-store';
+import { getRemoteAccessClient } from '@core/features/remote-access/api/browser/client';
+import { BrainRole } from '@core/features/viewers/api/browser/brain-role';
+import { EMPTY_VIEWERS_STATE } from '@core/features/viewers/api/schemas';
 import type { ConductorStore } from './conductor-store';
-import { conductorSnapshot, runRemoteConductorCommand } from './remote-voice-bridge';
+import {
+  conductorSnapshot,
+  runRemoteConductorCommand,
+  startRemoteVoiceBridge,
+} from './remote-voice-bridge';
+import { startWhenBrain } from './view/brain-work';
 
 vi.mock('./roster', () => ({
   buildRoster: () => [
@@ -11,6 +19,9 @@ vi.mock('./roster', () => ({
 }));
 vi.mock('@core/features/remote-access/api/browser/client', () => ({
   getRemoteAccessClient: vi.fn(),
+}));
+vi.mock('@core/primitives/logging/browser/logger', () => ({
+  log: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
 }));
 
 function conductor(overrides: Partial<ConductorStore> = {}): ConductorStore {
@@ -111,5 +122,30 @@ describe('runRemoteConductorCommand', () => {
       ['yes', 'typed'],
       ['no', 'typed'],
     ]);
+  });
+});
+
+describe('with several viewers', () => {
+  it('is not started on a view, and starts once when the page becomes the brain', async () => {
+    const client = {
+      publishConductorState: vi.fn(async () => {}),
+      conductorCommands: { subscribe: vi.fn(async () => () => {}) },
+    };
+    vi.mocked(getRemoteAccessClient).mockResolvedValue(
+      client as unknown as Awaited<ReturnType<typeof getRemoteAccessClient>>
+    );
+    const role = new BrainRole({ viewerId: 'me', released: async () => {}, reload: vi.fn() });
+    const unregister = startWhenBrain(
+      (work) => role.whenBrain(work),
+      [() => startRemoteVoiceBridge(conductor(), canvas)]
+    );
+    role.applyState({ ...EMPTY_VIEWERS_STATE, epoch: 1, holder: 'other' });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(getRemoteAccessClient).not.toHaveBeenCalled();
+
+    role.applyState({ ...EMPTY_VIEWERS_STATE, epoch: 2, holder: 'me' });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(client.conductorCommands.subscribe).toHaveBeenCalledTimes(1);
+    unregister();
   });
 });

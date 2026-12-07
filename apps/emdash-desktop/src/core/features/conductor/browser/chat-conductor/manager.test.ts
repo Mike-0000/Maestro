@@ -2,17 +2,28 @@ import { observable, runInAction } from 'mobx';
 import { describe, expect, it, vi } from 'vitest';
 import type { CanvasStore } from '@core/features/canvas/api/browser/stores/canvas-store';
 import type { ConductorStatus } from '../../api/contract';
+import { CHAT_DISPLAY_CHANNEL, CHAT_INDEX_CHANNEL } from '../../api/view-relay';
+import { fakeViewerHub } from '../view/testing';
 import { ChatConductorManager } from './manager';
 
 // Which conductor is in front, and which of its task's chats is on screen.
 
-const client = vi.hoisted(() => ({ runChatTurn: vi.fn(async () => ({ success: true })) }));
+const client = vi.hoisted(() => ({
+  runChatTurn: vi.fn(async () => ({ success: true })),
+  listTaskThreads: vi.fn(async (): Promise<string[]> => []),
+  claimDecisions: vi.fn(async (_input: { conversationIds: string[] }) => ({ ttlMs: 45_000 })),
+  openDecisions: vi.fn(async () => []),
+  subscribeDecisions: vi.fn(async () => () => {}),
+}));
 vi.mock('../../api/browser/client', () => ({
   getConductorClient: async () => ({
     runChatTurn: client.runChatTurn,
     readTaskThread: async () => null,
-    listTaskThreads: async () => [],
+    listTaskThreads: client.listTaskThreads,
     listChatThreads: async () => [],
+    claimDecisions: client.claimDecisions,
+    openDecisions: client.openDecisions,
+    decisions: { subscribe: client.subscribeDecisions },
   }),
 }));
 vi.mock('./agent-port', () => ({
@@ -229,5 +240,99 @@ describe("a task conductor's model call", () => {
       { timeoutMs: 120_000 }
     );
     manager.dispose();
+  });
+});
+
+describe('with several viewers', () => {
+  function viewer(hub: ReturnType<typeof fakeViewerHub>, viewerId: string) {
+    const conductor = observable(
+      {
+        status: {
+          chatConductorReady: true,
+          settings: { conductorDecidesAttention: true },
+        } as unknown as ConductorStatus | null,
+      },
+      { status: observable.ref }
+    );
+    const canvas = { agentEntries: ENTRIES, spokenName: () => 'Agent' } as unknown as CanvasStore;
+    const manager = new ChatConductorManager(canvas, conductor, hub.link(viewerId));
+    manager.activate();
+    return manager;
+  }
+
+  async function settle(): Promise<void> {
+    for (let round = 0; round < 20; round++) await Promise.resolve();
+  }
+
+  it('a view follows no saved threads, claims no decisions, and shows the brain’s sessions', async () => {
+    client.listTaskThreads.mockClear();
+    client.claimDecisions.mockClear();
+    client.subscribeDecisions.mockClear();
+    const hub = fakeViewerHub();
+    const view = viewer(hub, 'view');
+    await settle();
+    expect(client.listTaskThreads).not.toHaveBeenCalled();
+    expect(client.subscribeDecisions).not.toHaveBeenCalled();
+
+    const brain = viewer(hub, 'brain');
+    hub.grant('brain');
+    const stop = brain.activateBrain();
+    await settle();
+    expect(client.listTaskThreads).toHaveBeenCalledTimes(1);
+    expect(client.subscribeDecisions).toHaveBeenCalledTimes(1);
+
+    const real = brain.session('task-login');
+    await real.attach();
+    real.setYolo(true);
+    await settle();
+    expect(hub.published(CHAT_INDEX_CHANNEL, '')).toEqual(['task-login']);
+    expect(hub.published(CHAT_DISPLAY_CHANNEL, 'task-login')).toMatchObject({
+      attached: true,
+      yolo: true,
+      loaded: true,
+    });
+
+    // The view made a copy of it from the index, and it shows the brain's session.
+    const copy = view.peek('task-login');
+    expect(copy?.mirrored).toBe(true);
+    expect(copy?.yolo).toBe(true);
+    expect(copy?.loaded).toBe(true);
+    expect(copy?.chatIds).toEqual(['conv-atlas', 'conv-bravo']);
+    expect(view.decidingChats).toEqual([]);
+    const claimsBefore = client.claimDecisions.mock.calls.length;
+
+    // What the developer does in the view reaches the brain's session.
+    copy?.send('why did the build fail?');
+    await settle();
+    expect(hub.sent.at(-1)?.payload).toMatchObject({
+      type: 'chat',
+      taskId: 'task-login',
+      action: 'send',
+      text: 'why did the build fail?',
+    });
+    expect(client.claimDecisions.mock.calls.length).toBe(claimsBefore);
+    stop();
+    view.dispose();
+    brain.dispose();
+  });
+
+  it('promotion swaps the copies for real sessions, once', async () => {
+    const hub = fakeViewerHub();
+    const view = viewer(hub, 'view');
+    const copy = view.session('task-docs');
+    expect(copy.mirrored).toBe(true);
+    const dispose = vi.spyOn(copy, 'dispose');
+    hub.grant('view');
+    const stop = view.activateBrain();
+    const again = view.activateBrain();
+    const real = view.peek('task-docs');
+    expect(dispose).toHaveBeenCalled();
+    expect(real).toBeDefined();
+    expect(real).not.toBe(copy);
+    expect(real?.mirrored).toBe(false);
+    expect(view.session('task-login').mirrored).toBe(false);
+    again();
+    stop();
+    view.dispose();
   });
 });

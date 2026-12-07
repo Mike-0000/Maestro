@@ -1,4 +1,6 @@
+import type { CanvasStore } from '@core/features/canvas/api/browser/stores/canvas-store';
 import { canvasStoreToken } from '@core/features/canvas/contributions/browser/app-stores';
+import { whenBrain } from '@core/features/viewers/api/browser/brain-role';
 import {
   dictationStoreToken,
   voiceStoreToken,
@@ -9,12 +11,16 @@ import {
   scopedStoreToken,
   type AppScopedStoreContribution,
 } from '@core/primitives/scoped-stores/browser';
+import { CONDUCTOR_COMMAND_CHANNEL } from '../../api/view-relay';
 import { startAgentRequestBridge } from '../../browser/agent-request-bridge';
 import { ChatConductorManager } from '../../browser/chat-conductor/manager';
 import { ConductorStore } from '../../browser/conductor-store';
 import { startRemoteVoiceBridge } from '../../browser/remote-voice-bridge';
 import { startCanvasRestartStallWatcher } from '../../browser/restart-stall';
 import { seedWorkbenchView } from '../../browser/roster';
+import { startWhenBrain } from '../../browser/view/brain-work';
+import { createConductorCommandHandler } from '../../browser/view/view-commands';
+import { createConductorViewLink } from '../../browser/view/view-link';
 import { readWorkbenchView } from '../../browser/workbench-view';
 
 export const conductorStoreToken = scopedStoreToken<ConductorStore>('conductor');
@@ -22,11 +28,19 @@ export const chatConductorManagerToken = scopedStoreToken<ChatConductorManager>(
   'conductor.chat-conductors'
 );
 
-let stopRemoteVoiceBridge: (() => void) | undefined;
-let stopAgentRequestBridge: (() => void) | undefined;
-let stopRestartStallWatcher: (() => void) | undefined;
+/** One link for both stores: this page's brain role and the viewers relay. */
+const viewLink = createConductorViewLink();
 
-// Resolves the canvas and voice stores at create time; register after both.
+let stopConductorBrain: (() => void) | undefined;
+let stopChatsBrain: (() => void) | undefined;
+/** The canvas each conductor store was made with, for its brain work. */
+const canvasOf = new WeakMap<ConductorStore, CanvasStore>();
+/** The conductor store each manager was made with, for the views' commands. */
+const conductorOf = new WeakMap<ChatConductorManager, ConductorStore>();
+
+// Resolves the canvas and voice stores at create time; register after both. Everything
+// autonomous starts only on the brain (the one page that runs the conductor), through
+// `whenBrain`; every other page shows the brain's conductor and sends it the developer's input.
 export const conductorAppStoreContributions: readonly AppScopedStoreContribution[] = [
   contributeScopedStore({
     token: conductorStoreToken,
@@ -34,29 +48,32 @@ export const conductorAppStoreContributions: readonly AppScopedStoreContribution
       const canvas = stores.get(canvasStoreToken);
       // Focus follows the view on screen (canvas, task view, or neither), not the canvas alone.
       seedWorkbenchView(readWorkbenchView);
-      const conductor = new ConductorStore(canvas, stores.get(voiceStoreToken));
-      // Finished dictation goes straight to the agent in front.
+      const conductor = new ConductorStore(canvas, stores.get(voiceStoreToken), viewLink);
+      canvasOf.set(conductor, canvas);
+      // Finished dictation goes straight to the agent in front, on whichever page dictated.
       stores.get(dictationStoreToken).setSender((text) => conductor.sendDictation(text));
-      // Paired devices drive this conductor too; the bridge lives as long as the store.
-      stopRemoteVoiceBridge?.();
-      stopRemoteVoiceBridge = startRemoteVoiceBridge(conductor, canvas);
-      // Agents on the canvas reach this conductor through their session's MCP tool.
-      stopAgentRequestBridge?.();
-      stopAgentRequestBridge = startAgentRequestBridge(conductor.requests);
-      // Claude sessions a restart left idle on "didn't finish before the previous session
-      // ended" are told to continue.
-      stopRestartStallWatcher?.();
-      stopRestartStallWatcher = startCanvasRestartStallWatcher(canvas);
       return conductor;
     },
-    activate: (store) => store.activate(),
+    activate: (store) => {
+      store.activate();
+      const canvas = canvasOf.get(store);
+      if (!canvas) return;
+      stopConductorBrain?.();
+      stopConductorBrain = startWhenBrain(whenBrain, [
+        // Attention pipeline, finished-turn relay, calls, and publishing the display.
+        () => store.activateBrain(),
+        // Paired devices drive the brain's conductor.
+        () => startRemoteVoiceBridge(store, canvas),
+        // Agents on the canvas reach the brain's conductor through their session's MCP tool.
+        () => startAgentRequestBridge(store.requests),
+        // Claude sessions a restart left idle on "didn't finish before the previous session
+        // ended" are told to continue.
+        () => startCanvasRestartStallWatcher(canvas),
+      ]);
+    },
     dispose: (store) => {
-      stopRemoteVoiceBridge?.();
-      stopRemoteVoiceBridge = undefined;
-      stopAgentRequestBridge?.();
-      stopAgentRequestBridge = undefined;
-      stopRestartStallWatcher?.();
-      stopRestartStallWatcher = undefined;
+      stopConductorBrain?.();
+      stopConductorBrain = undefined;
       store.dispose();
     },
   }),
@@ -65,13 +82,35 @@ export const conductorAppStoreContributions: readonly AppScopedStoreContribution
     token: chatConductorManagerToken,
     create: (_context, stores) => {
       const conductor = stores.get(conductorStoreToken);
-      const manager = new ChatConductorManager(stores.get(canvasStoreToken), conductor);
+      const manager = new ChatConductorManager(stores.get(canvasStoreToken), conductor, viewLink);
       // The chat conductor in front takes the typed box and voice commands instead of Maestro.
       conductor.setChatConductors(manager);
+      conductorOf.set(manager, conductor);
       return manager;
     },
-    activate: (manager) => manager.activate(),
-    dispose: (manager) => manager.dispose(),
+    activate: (manager) => {
+      manager.activate();
+      const conductor = conductorOf.get(manager);
+      if (!conductor) return;
+      stopChatsBrain?.();
+      stopChatsBrain = startWhenBrain(whenBrain, [
+        // Saved threads, the decision desk, and publishing each conductor for the views.
+        () => manager.activateBrain(),
+        // The views' input, run on this page's stores; registered once both run here.
+        () =>
+          viewLink.onCommand(
+            CONDUCTOR_COMMAND_CHANNEL,
+            createConductorCommandHandler({ conductor, chats: manager })
+          ),
+      ]);
+    },
+    dispose: (manager) => {
+      // A real shutdown first, so held decisions go back to main's rules; then the brain work
+      // is unregistered (its handover stop has nothing left to do).
+      manager.dispose();
+      stopChatsBrain?.();
+      stopChatsBrain = undefined;
+    },
   }),
 ];
 

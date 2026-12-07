@@ -1,5 +1,5 @@
 import type Anthropic from '@anthropic-ai/sdk';
-import { comparer, makeAutoObservable, observable, reaction, runInAction } from 'mobx';
+import { comparer, makeAutoObservable, observable, reaction, runInAction, toJS } from 'mobx';
 import type {
   AgentTileEntry,
   CanvasStore,
@@ -33,6 +33,7 @@ import {
   developerPromptedSince,
   onDeveloperPrompt,
 } from '@core/features/terminals/api/browser/pty/developer-typing';
+import type { ViewerNotice } from '@core/features/viewers/api/schemas';
 import {
   buildCompletionReport,
   redactReply,
@@ -202,6 +203,14 @@ import {
   type ToolOutcome,
 } from '../api/tools';
 import {
+  CONDUCTOR_COMMAND_CHANNEL,
+  CONDUCTOR_DISPLAY_CHANNEL,
+  conductorDisplaySchema,
+  type ConductorDisplay,
+  type ConductorViewCommand,
+  type ViewScreen,
+} from '../api/view-relay';
+import {
   isLineInstantTool,
   LINE_TOOL_MAX_CHARS,
   briefSize,
@@ -270,8 +279,11 @@ import {
   endedTurn,
   reportFromEntry,
   forgetInstalledProviders,
+  localScreen,
   screenFocus,
+  seedRemoteScreen,
   setCallFocus,
+  type RemoteScreen,
   spawnPeers,
   vocabulary,
   workingStatus,
@@ -286,6 +298,7 @@ import {
   startAgentSession,
   type SpawnResult,
 } from './spawn';
+import type { ConductorViewLink } from './view/view-link';
 
 /** The developer opened the microphone, or closed it without anything to hand on. */
 export type ConductorCaptureEvent =
@@ -369,6 +382,16 @@ export type InvestigationView = {
 };
 
 type ActionRecord = ConductorTurnRecord['actions'][number];
+
+/** Words a view sent the brain: who sent them, whether they were spoken, and its screen. */
+type RemoteOrigin = {
+  readonly viewerId: string;
+  readonly speak: boolean;
+  readonly screen: ViewScreen | null;
+};
+
+/** Whose words the reply on the HUD answers, when they came from a view. */
+export type ReplyOrigin = { readonly viewerId: string; readonly speak: boolean };
 
 /** How a send went: typed, waiting for the agent to start, or held for the developer. */
 type Delivery = 'sent' | 'starting' | DeliveryHold;
@@ -499,6 +522,8 @@ export class ConductorStore {
   lastRoute: ConductorTurnRecord['route'] | null = null;
   reply = '';
   replyAt = 0;
+  /** The view whose words the reply answers; null for this page's own words or news. */
+  replyOrigin: ReplyOrigin | null = null;
   /** The conductor's last answer to something the developer said, and when. */
   private lastAnswer: { readonly text: string; readonly at: number } | null = null;
   error: ConductorErrorState | null = null;
@@ -681,13 +706,43 @@ export class ConductorStore {
   private readonly captureFront = new Map<string, FrontConductor | null>();
   /** The chat conductor the capture in progress goes to, for the HUD; null when Maestro. */
   listeningFor: FrontConductor | null = null;
+  /** The brain's work runs on this page (always, without a view link). */
+  private brainOn = false;
+  private readonly brainDisposers: (() => void)[] = [];
+  /** Words views sent, by interaction, until their turn is over. */
+  private readonly remoteOrigins = new Map<string, RemoteOrigin>();
+  /** The view whose words the running turn answers; null for this page's own. */
+  private turnRemote: RemoteOrigin | null = null;
+  /** The view whose words are being parsed right now, before their turn starts. */
+  private parsingRemote: RemoteOrigin | null = null;
+  /** A view's copy of the brain's display; disposed on promotion. */
+  private displayMirror: { readonly value: ConductorDisplay | null; dispose(): void } | null = null;
+  /** On a view: the brain had a clarifying question open. */
+  private mirroredClarifying = false;
+  /** On a view: another page was the brain, so this one takes over from it when promoted. */
+  private sawOtherBrain = false;
+  /** On a view: the brain's times last applied and the same moments on this page's clock. */
+  private readonly mirrorStamps = new Map<string, { brain: number; local: number }>();
+  /** What waited for the developer when the store started, for a brain that starts soon after. */
+  private bootAttention: Set<string> | null = null;
+  private bootStatuses: Map<string, string> | null = null;
 
+  /**
+   * `link`: this page is one of several viewers of the host. Without it the store is the only
+   * conductor and runs the brain's work itself from `activate()`, as before there were views;
+   * with it the store starts as a view, and `activateBrain()` runs when this page is the brain.
+   */
   constructor(
     private readonly canvas: CanvasStore,
-    private readonly voice: ConductorVoicePort
+    private readonly voice: ConductorVoicePort,
+    private readonly link?: ConductorViewLink
   ) {
     this.plans = new PlanStore(canvas, {
       notify: (text) => this.notify(text, null, { source: planNoticeSource(text) }),
+      view: {
+        active: () => this.isView,
+        forward: (action, planId) => this.forward({ type: 'plan', action, planId }),
+      },
     });
     this.requests = new AgentRequestDesk({
       enabled: () => this.settings?.agentRequests ?? DEFAULT_CONDUCTOR_SETTINGS.agentRequests,
@@ -835,6 +890,18 @@ export class ConductorStore {
       | 'chats'
       | 'toMaestroNext'
       | 'captureFront'
+      | 'link'
+      | 'brainOn'
+      | 'brainDisposers'
+      | 'remoteOrigins'
+      | 'turnRemote'
+      | 'parsingRemote'
+      | 'displayMirror'
+      | 'mirroredClarifying'
+      | 'sawOtherBrain'
+      | 'mirrorStamps'
+      | 'bootAttention'
+      | 'bootStatuses'
     >(this, {
       plans: false,
       requests: false,
@@ -910,12 +977,30 @@ export class ConductorStore {
       chats: false,
       toMaestroNext: false,
       captureFront: false,
+      link: false,
+      brainOn: false,
+      brainDisposers: false,
+      remoteOrigins: false,
+      turnRemote: false,
+      parsingRemote: false,
+      displayMirror: false,
+      mirroredClarifying: false,
+      sawOtherBrain: false,
+      mirrorStamps: false,
+      isView: false,
+      bootAttention: false,
+      bootStatuses: false,
       listeningFor: observable.ref,
+      replyOrigin: observable.ref,
     });
     // The developer wrote to an agent themselves, in its terminal or chat input: that answers
     // what it asked them, so it is not told later that nobody did.
     this.disposers.push(
-      onDeveloperPrompt((conversationId) => this.requests.noteDeveloperSend(conversationId))
+      onDeveloperPrompt((conversationId) => {
+        // Typed on a view: the brain holds the requests it answers.
+        if (this.isView) this.forward({ type: 'developerPrompt', conversationId });
+        else this.requests.noteDeveloperSend(conversationId);
+      })
     );
     // Every delivery's holds and submits, traced under the send that started it.
     this.disposers.push(
@@ -938,6 +1023,11 @@ export class ConductorStore {
     );
   }
 
+  /**
+   * What every page needs: the microphone's words, status, and the note-drop gesture. Without a
+   * view link this is also the brain (`activateBrain`); with one, the page shows the brain's
+   * display until the lease makes it the brain.
+   */
   activate(): void {
     this.voice.setTraceHandler((event) => this.writeTrace(event));
     this.voice.setTranscriptHandler((text, intent, interactionId) =>
@@ -949,7 +1039,6 @@ export class ConductorStore {
     this.voice.setTapGate?.(() => this.calls.canPickUp);
     void this.refreshStatus();
     void installedProviders();
-    void this.seedLedger();
     this.disposers.push(
       reaction(
         () => this.canvas.noteDrop,
@@ -960,13 +1049,61 @@ export class ConductorStore {
         }
       )
     );
+    // What waited when the store started: a brain that starts soon after (the host window, once
+    // its lease arrives) treats it as it always did; one that takes over from another brain
+    // takes what is waiting then as known.
+    this.bootAttention = new Set(this.canvas.attentionEntries.map((entry) => entry.tileId));
+    this.bootStatuses = new Map(this.canvas.agentEntries.map(turnStatus));
+    const link = this.link;
+    if (!link) {
+      this.activateBrain();
+      return;
+    }
+    // Speech the brain sends this page to say.
+    this.disposers.push(link.onNotice((notice) => this.sayNotice(notice)));
+    const display = link.mirror<ConductorDisplay>(CONDUCTOR_DISPLAY_CHANNEL, '', (value) =>
+      conductorDisplaySchema.parse(value)
+    );
+    this.displayMirror = display;
+    this.disposers.push(
+      () => this.displayMirror?.dispose(),
+      reaction(
+        () => (this.brainOn ? null : display.value),
+        (value) => {
+          if (!value) return;
+          this.sawOtherBrain = true;
+          this.applyDisplay(value);
+        }
+      )
+    );
+  }
+
+  /**
+   * The conductor's autonomous work: the attention pipeline, the finished-turn relay, calls and
+   * announcements, and (with a view link) publishing the display and taking views' commands'
+   * effects. Runs once this page is the brain; returns how to stop it.
+   */
+  activateBrain(): () => void {
+    if (this.brainOn) return () => {};
+    this.brainOn = true;
+    const disposers = this.brainDisposers;
+    // A view's copy of the old brain's display goes: what it showed was that brain's.
+    this.displayMirror?.dispose();
+    this.displayMirror = null;
+    if (this.link) this.leaveMirror();
+    const firstBrain = !this.sawOtherBrain;
+    // Roster reads ask whose screen the words being handled came from (a view's, or this one).
+    seedRemoteScreen(() => this.remoteScreenNow());
+    disposers.push(() => seedRemoteScreen(() => null));
+    void this.seedLedger();
     // An agent that finishes work another agent asked for: its final reply goes back to the
     // asker. Watched on every agent, not only the ones that need the developer's attention.
     // A turn that ended on a question for the developer is a finished turn here too.
-    const turnStatus = (entry: AgentTileEntry) =>
-      [entry.conversationId, endedTurn(entry) ? 'completed' : entry.status] as const;
-    let statuses = new Map<string, string>(this.canvas.agentEntries.map(turnStatus));
-    this.disposers.push(
+    let statuses =
+      firstBrain && this.bootStatuses
+        ? this.bootStatuses
+        : new Map<string, string>(this.canvas.agentEntries.map(turnStatus));
+    disposers.push(
       reaction(
         () => this.canvas.agentEntries.map(turnStatus),
         (pairs) => {
@@ -979,7 +1116,7 @@ export class ConductorStore {
       )
     );
     // An agent that left the canvas has nothing waiting any more, and cannot be answered.
-    this.disposers.push(
+    disposers.push(
       reaction(
         () => this.canvas.agentEntries.map((entry) => entry.conversationId),
         (present) => {
@@ -1018,8 +1155,13 @@ export class ConductorStore {
         }
       )
     );
-    let known = new Set(this.canvas.attentionEntries.map((entry) => entry.tileId));
-    this.disposers.push(
+    let known =
+      firstBrain && this.bootAttention
+        ? this.bootAttention
+        : new Set(this.canvas.attentionEntries.map((entry) => entry.tileId));
+    this.bootAttention = null;
+    this.bootStatuses = null;
+    disposers.push(
       reaction(
         () => this.canvas.attentionEntries,
         (entries) => {
@@ -1040,6 +1182,29 @@ export class ConductorStore {
         }
       )
     );
+    const link = this.link;
+    if (link) {
+      // Views show what this page shows: published on every change, and again when the lease
+      // was granted anew (the host cleared what it kept).
+      disposers.push(
+        reaction(
+          () => ({ display: this.buildDisplay(), epoch: link.epoch }),
+          ({ display }) =>
+            link.publish(CONDUCTOR_DISPLAY_CHANNEL, '', { ...display, at: Date.now() }),
+          { fireImmediately: true, equals: comparer.structural }
+        )
+      );
+    }
+    return () => this.stopBrain();
+  }
+
+  /** Stops the brain's work (a handover: the page reloads as a view right after). */
+  private stopBrain(): void {
+    if (!this.brainOn) return;
+    for (const dispose of this.brainDisposers.splice(0).reverse()) dispose();
+    if (this.announceTimer) clearTimeout(this.announceTimer);
+    this.announceTimer = null;
+    this.brainOn = false;
   }
 
   /** Recalls the last turns from the turn log (empty unless the user keeps diagnostic history). */
@@ -1053,6 +1218,7 @@ export class ConductorStore {
   }
 
   dispose(): void {
+    this.stopBrain();
     for (const dispose of this.disposers.splice(0)) dispose();
     this.plans.dispose();
     this.requests.dispose();
@@ -1201,6 +1367,7 @@ export class ConductorStore {
 
   /** A clarifying question Maestro asked is still open: the next words may answer it. */
   private clarifyingNow(): boolean {
+    if (this.isView) return this.mirroredClarifying;
     const clarification = this.clarification;
     return clarification !== null && Date.now() - clarification.at <= CLARIFY_TTL_MS;
   }
@@ -1328,6 +1495,21 @@ export class ConductorStore {
     raw: string,
     source: UtteranceSource,
     interactionId: string = crypto.randomUUID()
+  ): Promise<void> {
+    // A view: the words are the brain's to handle, with this page's screen as "here".
+    if (this.isView) return this.forwardUtterance(raw, source, interactionId);
+    try {
+      await this.runUtterance(raw, source, interactionId);
+    } finally {
+      // Words from a view are its until their turn is over; words waiting their turn keep theirs.
+      if (this.queued?.interactionId !== interactionId) this.remoteOrigins.delete(interactionId);
+    }
+  }
+
+  private async runUtterance(
+    raw: string,
+    source: UtteranceSource,
+    interactionId: string
   ): Promise<void> {
     const text = raw.trim();
     if (!text) {
@@ -1458,7 +1640,25 @@ export class ConductorStore {
     }
   }
 
-  private async hearUtterance(
+  /**
+   * Words from a view are read with its screen as "here" while they are parsed (its pending
+   * answers and stops included); once their turn starts, for the whole turn (`turnRemote`).
+   */
+  private hearUtterance(
+    text: string,
+    source: UtteranceSource,
+    interactionId: string,
+    call: Call | null
+  ): Promise<void> {
+    this.parsingRemote = this.remoteOrigins.get(interactionId) ?? null;
+    try {
+      return this.hearUtteranceNow(text, source, interactionId, call);
+    } finally {
+      this.parsingRemote = null;
+    }
+  }
+
+  private async hearUtteranceNow(
     text: string,
     source: UtteranceSource,
     interactionId: string,
@@ -1578,6 +1778,7 @@ export class ConductorStore {
     }
 
     this.interactionId = interactionId;
+    this.turnRemote = this.remoteOrigins.get(interactionId) ?? null;
     this.lastUtterance = text;
     this.error = null;
     this.turnSource = source;
@@ -1768,6 +1969,7 @@ export class ConductorStore {
       this.activity = '';
     });
     this.turnSource = null;
+    this.turnRemote = null;
     this.modelTurn = false;
     this.turnCancelled = false;
     this.turnTainted = false;
@@ -1887,6 +2089,13 @@ export class ConductorStore {
   }
 
   private async speakCall(call: Call): Promise<void> {
+    // Calls are said on the viewer the developer is using; this page only shows them then.
+    const to = this.speechTarget('news');
+    if (to) {
+      this.tellLine(call.text);
+      this.sayElsewhere(to, call.text, 'announce');
+      return;
+    }
     if (!this.voice.speak) {
       this.tellLine(call.text);
       await this.voice.announce(call.text);
@@ -1894,7 +2103,12 @@ export class ConductorStore {
     }
     const interaction = call.interactionId ? { interactionId: call.interactionId } : {};
     if (call.kind !== 'permission') {
-      await this.speakAloud(call.text, { attention: true, tell: true, ...interaction });
+      await this.speakAloud(call.text, {
+        attention: true,
+        tell: true,
+        purpose: 'news',
+        ...interaction,
+      });
       return;
     }
     // A permission prompt is read by the system voice: no network wait, nothing reworded. The
@@ -1914,10 +2128,51 @@ export class ConductorStore {
 
   /** The developer opened the microphone, or closed it with nothing to hand on. */
   private onCapture(event: ConductorCaptureEvent): void {
+    if (this.isView) {
+      this.viewCapture(event);
+      return;
+    }
     if (event.type === 'start') {
       this.noteCaptureFront(event);
+      this.beginCapture(event.interactionId, event.origin);
+      return;
+    }
+    this.forgetCaptureFront(event.interactionId);
+    this.captureOver(event.interactionId);
+  }
+
+  /**
+   * A view's microphone: whom its words are for is decided here (the chat conductor in front on
+   * this screen, or Maestro), and the brain hears that a capture for Maestro began or ended.
+   * Dictation stays here: it types into the agent in front of this screen.
+   */
+  private viewCapture(event: ConductorCaptureEvent): void {
+    const { interactionId } = event;
+    if (event.type === 'end') {
+      this.forgetCaptureFront(interactionId);
+      this.captureOver(interactionId);
+      return;
+    }
+    this.noteCaptureFront(event);
+    if (event.intent === 'dictation') return;
+    this.forward({ type: 'capture', phase: 'start', interactionId, origin: event.origin });
+  }
+
+  /** A view's capture began or ended (see `viewCapture`); on the brain, as for its own. */
+  remoteCapture(
+    phase: 'start' | 'end',
+    interactionId: string,
+    origin?: 'user' | 'hands-free'
+  ): void {
+    if (phase === 'start') this.beginCapture(interactionId, origin ?? 'user');
+    else this.captureOver(interactionId);
+  }
+
+  /** The microphone opened for Maestro, here or on a view. */
+  private beginCapture(interactionId: string, origin: 'user' | 'hands-free'): void {
+    {
       const now = Date.now();
-      this.captureStarts.set(event.interactionId, now);
+      this.captureStarts.set(interactionId, now);
       // A capture whose transcript never came is not kept forever.
       for (const [id, at] of this.captureStarts) {
         if (now - at > 10 * 60_000) this.captureStarts.delete(id);
@@ -1930,20 +2185,17 @@ export class ConductorStore {
       // Speaking while a call is on the line answers that call. A call already picked up by a
       // click is answered by this capture too.
       const call = this.calls.pickUp();
-      if (call) this.pickup = { call, interactionId: event.interactionId };
-      else if (this.pickup?.interactionId === null && event.origin === 'user') {
+      if (call) this.pickup = { call, interactionId };
+      else if (this.pickup?.interactionId === null && origin === 'user') {
         // Only a key or a click: sound that opened the microphone by itself must not use up a
         // call the developer picked up to type an answer.
         this.pickup = {
           call: this.pickup.call,
-          interactionId: event.interactionId,
+          interactionId,
           byClick: true,
         };
       }
-      return;
     }
-    this.forgetCaptureFront(event.interactionId);
-    this.captureOver(event.interactionId);
   }
 
   /**
@@ -1951,6 +2203,10 @@ export class ConductorStore {
    * What waited for the developer's words carries on.
    */
   private captureOver(interactionId: string): void {
+    if (this.isView) {
+      this.forward({ type: 'capture', phase: 'end', interactionId });
+      return;
+    }
     this.captureStarts.delete(interactionId);
     this.resumePending();
     this.dropPickup(interactionId);
@@ -2002,6 +2258,12 @@ export class ConductorStore {
 
   /** Picks up the call on the line for a typed answer (the call card's button). */
   pickUpCall(): boolean {
+    if (this.isView) {
+      const current = this.calls.current;
+      if (!current || !this.calls.canPickUp) return false;
+      this.forward({ type: 'call', action: 'pickUp', id: current.call.id });
+      return true;
+    }
     const call = this.calls.pickUp();
     if (!call) return false;
     this.pickup = { call, interactionId: null };
@@ -2019,6 +2281,11 @@ export class ConductorStore {
 
   /** Drops the call on the line (the call card's button, or "skip"). */
   skipCall(): void {
+    if (this.isView) {
+      const current = this.calls.current;
+      if (current) this.forward({ type: 'call', action: 'skip', id: current.call.id });
+      return;
+    }
     const skipped = this.calls.skip();
     if (skipped && this.pickup?.call.id === skipped.id) this.pickup = null;
   }
@@ -2294,7 +2561,10 @@ export class ConductorStore {
     });
     this.trace('reply', text, { surface: 'hud', source: 'interim' });
     if (this.turnSource === 'voice' && this.voice.capturing !== true) {
-      void this.speakAloud(text).catch(() => undefined);
+      void this.speakAloud(
+        text,
+        this.interactionId ? { interactionId: this.interactionId } : {}
+      ).catch(() => undefined);
     }
   }
 
@@ -2320,7 +2590,10 @@ export class ConductorStore {
     });
     this.trace('reply', CHECKING_CODE, { surface: 'hud', source: 'interim' });
     if (this.turnSource === 'voice' && this.voice.capturing !== true) {
-      void this.speakAloud(CHECKING_CODE).catch(() => undefined);
+      void this.speakAloud(
+        CHECKING_CODE,
+        this.interactionId ? { interactionId: this.interactionId } : {}
+      ).catch(() => undefined);
     }
   }
 
@@ -2619,9 +2892,23 @@ export class ConductorStore {
     text: string,
     {
       tell = false,
+      purpose = 'reply',
       ...options
-    }: { attention?: boolean; interactionId?: string; tell?: boolean } = {}
+    }: {
+      attention?: boolean;
+      interactionId?: string;
+      tell?: boolean;
+      /** A reply is said where its words came from; news, on the viewer in use. */
+      purpose?: 'reply' | 'news';
+    } = {}
   ): Promise<void> {
+    const to = this.speechTarget(purpose, options.interactionId);
+    if (to) {
+      if (tell) this.tellLine(text);
+      else this.talkLine?.spoke(text);
+      this.sayElsewhere(to, text, purpose === 'news' ? 'announce' : 'speak');
+      return;
+    }
     if (this.talkLine?.ready() && (await this.talkLine.say(text))) return;
     // Said by a local voice: the line is told, so it does not take the sentence for speech.
     if (tell) this.tellLine(text);
@@ -5762,11 +6049,20 @@ export class ConductorStore {
   }
 
   confirmPending(): void {
+    if (this.forwardPending('confirm')) return;
     this.settlePending(true);
   }
 
   cancelPending(): void {
+    if (this.forwardPending('cancel')) return;
     this.settlePending(false);
+  }
+
+  /** On a view: sends the answer for the action shown to the brain, and true. */
+  private forwardPending(action: 'confirm' | 'cancel'): boolean {
+    if (!this.isView) return false;
+    if (this.pending) this.forward({ type: 'pending', action, id: this.pending.id });
+    return true;
   }
 
   private settlePending(confirmed: boolean): void {
@@ -5805,11 +6101,15 @@ export class ConductorStore {
     this.pendingReadingId = id;
     const said = spokenConfirmation(label, detail);
     this.talkLine?.spoke(said);
+    const to = this.speechTarget('reply', this.interactionId);
     try {
-      await this.voice.speak?.(said, {
-        voice: 'system',
-        ...(this.interactionId ? { interactionId: this.interactionId } : {}),
-      });
+      if (to) this.sayElsewhere(to, said, 'speak');
+      else {
+        await this.voice.speak?.(said, {
+          voice: 'system',
+          ...(this.interactionId ? { interactionId: this.interactionId } : {}),
+        });
+      }
     } finally {
       // A newer prompt may be reading by now; only this one's reading is over.
       if (this.pendingReadingId === id) this.pendingReadingId = null;
@@ -5854,6 +6154,7 @@ export class ConductorStore {
 
   /** Stops the clock: the developer started speaking, and may be answering this. */
   private holdPending(): void {
+    if (this.isView) return;
     const pending = this.pending;
     if (!pending || pending.held) return;
     if (this.pendingTimer) clearTimeout(this.pendingTimer);
@@ -5865,6 +6166,7 @@ export class ConductorStore {
 
   /** Restarts a stopped clock: nothing the developer said settled the action. */
   private resumePending(): void {
+    if (this.isView) return;
     const pending = this.pending;
     if (!pending?.held || this.pendingReading || this.voice.capturing === true) return;
     this.startPendingTimer(this.pendingRemainingMs ?? pending.durationMs);
@@ -6646,6 +6948,11 @@ export class ConductorStore {
     } = {}
   ): void {
     if (!text) return;
+    // A view tells nothing itself (the brain's desk does); what happened here is shown here.
+    if (this.isView) {
+      this.showQuietly(options.shown ?? text, interactionId);
+      return;
+    }
     const { source, shown, spoken, agents, ...rest } = options;
     this.calls.announce({
       id: crypto.randomUUID(),
@@ -6688,12 +6995,16 @@ export class ConductorStore {
     // Said whole, the agent's turn ending meanwhile or a moment later is not news.
     const agent = announcement.standsForTurn;
     if (agent) this.reportHeardAt.set(agent, Date.now());
-    const result = this.voice.speak
-      ? await this.voice.speak(text, {
-          attention: true,
-          interactionId: announcement.interactionId,
-        })
-      : await this.voice.announce(text);
+    const to = this.speechTarget('news');
+    if (to) this.sayElsewhere(to, text, 'announce');
+    const result = to
+      ? 'ended'
+      : this.voice.speak
+        ? await this.voice.speak(text, {
+            attention: true,
+            interactionId: announcement.interactionId,
+          })
+        : await this.voice.announce(text);
     // Never said (muted, or speech failed): that turn is news after all.
     if (agent && (result === 'suppressed' || result === 'failed')) {
       this.reportHeardAt.delete(agent);
@@ -6724,15 +7035,21 @@ export class ConductorStore {
   /** Stops the code check in flight, and the turn that is waiting for it. */
   cancelInvestigation(): void {
     if (!this.investigation) return;
+    if (this.isView) {
+      this.forward({ type: 'investigation', action: 'cancel' });
+      return;
+    }
     if (this.busy && this.modelTurn && !this.turnCancelled) this.cancelTurn(this.lineTraceId);
     else this.investigationAbort?.abort();
   }
 
   dismissInvestigation(): void {
+    if (this.isView) this.forward({ type: 'investigation', action: 'dismiss' });
     this.lastInvestigation = null;
   }
 
   clearHistory(): void {
+    if (this.isView) this.forward({ type: 'clearHistory' });
     this.lastInvestigation = null;
     this.lineAgentText = 0;
     this.history = [];
@@ -6744,7 +7061,245 @@ export class ConductorStore {
   }
 
   dismissError(): void {
+    if (this.isView) this.forward({ type: 'dismissError' });
     this.error = null;
+  }
+
+  // ── Viewers: the brain and its views ────────────────────────────────────────
+
+  /** This page shows the brain's conductor and sends it the developer's input. */
+  get isView(): boolean {
+    return this.link !== undefined && !this.brainOn;
+  }
+
+  /** Sends a command to the brain; a failure to reach it is shown on this page. */
+  private forward(command: ConductorViewCommand): void {
+    const link = this.link;
+    if (!link) return;
+    void link.send(CONDUCTOR_COMMAND_CHANNEL, command).then(
+      (result) => {
+        if (result.success) return;
+        log.warn('conductor: command did not reach the brain', {
+          type: command.type,
+          error: result.error,
+        });
+        const message =
+          result.error.type === 'no-brain'
+            ? 'No device is running the conductor right now.'
+            : `The conductor could not take that: ${result.error.message}`;
+        runInAction(() => (this.error = { kind: 'other', message }));
+      },
+      (error: unknown) => log.warn('conductor: command failed', { error })
+    );
+  }
+
+  /** A view's words go to the brain with where this page is looking. */
+  private async forwardUtterance(
+    raw: string,
+    source: UtteranceSource,
+    interactionId: string
+  ): Promise<void> {
+    const text = raw.trim();
+    if (!text) return;
+    runInAction(() => {
+      this.lastUtterance = text;
+      this.error = null;
+    });
+    const screen = localScreen(this.canvas);
+    this.forward({
+      type: 'utterance',
+      text,
+      source,
+      interactionId,
+      screen: { view: { ...screen.view }, focus: { ...screen.focus } } as ViewScreen,
+    });
+  }
+
+  /**
+   * Words a view sent (brain only): handled as this page's own, except that "this one" and
+   * "here" are the sender's screen, and a spoken reply is said by the sender. Resolves once the
+   * words are taken, not when their turn ends.
+   */
+  runForwardedUtterance(input: {
+    readonly text: string;
+    readonly source: UtteranceSource;
+    readonly interactionId: string;
+    readonly from: string;
+    readonly screen: ViewScreen | null;
+  }): void {
+    this.remoteOrigins.set(input.interactionId, {
+      viewerId: input.from,
+      speak: input.source === 'voice',
+      screen: input.screen,
+    });
+    void this.handleUtterance(input.text, input.source, input.interactionId).catch(
+      (error: unknown) => log.warn('conductor: forwarded words failed', { error })
+    );
+  }
+
+  /** A view's answer to the action it showed (brain only); a stale one does nothing. */
+  answerPendingFrom(action: 'confirm' | 'cancel', id: number): boolean {
+    if (this.pending?.id !== id) return false;
+    this.settlePending(action === 'confirm');
+    return true;
+  }
+
+  /** A view picked up the call it showed (brain only), for its typed answer. */
+  pickUpCallFrom(id: string): boolean {
+    if (this.calls.current?.call.id !== id) return false;
+    return this.pickUpCall();
+  }
+
+  /** A view skipped the call it showed (brain only). */
+  skipCallFrom(id: string): boolean {
+    if (this.calls.current?.call.id !== id) return false;
+    this.skipCall();
+    return true;
+  }
+
+  /** The developer wrote to an agent on a view (brain only). */
+  noteDeveloperPromptFrom(conversationId: string): void {
+    this.requests.noteDeveloperSend(conversationId);
+  }
+
+  /** The sender's screen while its words are parsed or its turn runs; null for this page's. */
+  private remoteScreenNow(): RemoteScreen | null {
+    const origin = this.parsingRemote ?? this.turnRemote;
+    if (!origin) return null;
+    // A sender that could not say what it shows: nobody is "this one".
+    return (
+      origin.screen ?? {
+        view: { kind: 'other', viewId: 'unknown' },
+        focus: { agentId: null, surface: 'none', why: 'their screen is not known' },
+      }
+    );
+  }
+
+  /**
+   * Where a sentence is said: null for this page, else the viewer that says it. A reply is said
+   * by the viewer whose words it answers; news, by the viewer the developer used last.
+   */
+  private speechTarget(purpose: 'reply' | 'news', interactionId?: string | null): string | null {
+    const link = this.link;
+    if (!link) return null;
+    if (purpose === 'reply') {
+      const origin =
+        interactionId !== undefined && interactionId !== null
+          ? this.remoteOrigins.get(interactionId)
+          : this.turnRemote;
+      return origin && origin.viewerId !== link.viewerId ? origin.viewerId : null;
+    }
+    const active = link.activeViewerId;
+    return active && active !== link.viewerId ? active : null;
+  }
+
+  /** Asks another viewer to say a sentence; not awaited, and not said here. */
+  private sayElsewhere(to: string, text: string, kind: 'speak' | 'announce' | 'say'): void {
+    this.link?.notify(to, { type: 'say', text, kind });
+  }
+
+  /** The brain asked this page to say something. */
+  private sayNotice(notice: ViewerNotice): void {
+    if (notice.type !== 'say') return;
+    const failed = (error: unknown) => log.warn('conductor: speech from the brain', { error });
+    if (notice.kind === 'announce') {
+      void Promise.resolve(this.voice.announce(notice.text)).catch(failed);
+    } else if (notice.kind === 'speak' && this.voice.speak) {
+      void this.voice.speak(notice.text).catch(failed);
+    } else {
+      this.voice.say(notice.text);
+    }
+  }
+
+  /** What views show of this conductor (brain only); see `ConductorDisplay`. */
+  private buildDisplay(): Omit<ConductorDisplay, 'at'> {
+    const pending = this.pending;
+    const current = this.calls.current;
+    const plainCall = ({ onShown: _onShown, ...call }: Call) => call;
+    return toJS({
+      phase: this.phase,
+      activity: this.activity,
+      lastUtterance: this.lastUtterance,
+      reply: this.reply,
+      replyAt: this.replyAt,
+      replyOrigin: this.replyOrigin,
+      error: this.error,
+      pending: pending
+        ? { ...pending, armedAt: Number.isFinite(pending.armedAt) ? pending.armedAt : null }
+        : null,
+      calls: {
+        current: current ? { ...current, call: plainCall(current.call) } : null,
+        waiting: this.calls.waiting.map(plainCall),
+      },
+      investigation: this.investigation
+        ? { ...this.investigation, questions: [...this.investigation.questions] }
+        : null,
+      lastInvestigation: this.lastInvestigation,
+      plan: this.plans.display,
+      clarifying: this.clarifyingNow(),
+    });
+  }
+
+  /** The brain's display, on a view: shown as if this page's own, on this page's clock. */
+  private applyDisplay(display: ConductorDisplay): void {
+    const skew = Date.now() - display.at;
+    const local = (key: string, brain: number): number => {
+      const known = this.mirrorStamps.get(key);
+      if (known && known.brain === brain) return known.local;
+      const stamped = { brain, local: brain + skew };
+      this.mirrorStamps.set(key, stamped);
+      return stamped.local;
+    };
+    const { pending, investigation, calls } = display;
+    runInAction(() => {
+      this.phase = display.phase;
+      this.activity = display.activity;
+      this.lastUtterance = display.lastUtterance;
+      this.reply = display.reply;
+      this.replyAt = display.replyAt ? local('reply', display.replyAt) : 0;
+      this.replyOrigin = display.replyOrigin;
+      this.error = display.error;
+      this.pending = pending
+        ? {
+            ...pending,
+            startedAt: local(`pending:${pending.id}`, pending.startedAt),
+            armedAt:
+              pending.armedAt === null
+                ? Number.POSITIVE_INFINITY
+                : local(`armed:${pending.id}`, pending.armedAt),
+          }
+        : null;
+      this.investigation = investigation
+        ? { ...investigation, startedAt: local('investigation', investigation.startedAt) }
+        : null;
+      this.lastInvestigation = display.lastInvestigation;
+      this.mirroredClarifying = display.clarifying;
+    });
+    this.calls.applyMirror(
+      calls.current
+        ? {
+            ...calls.current,
+            until: calls.current.until === null ? null : calls.current.until + skew,
+          }
+        : null,
+      calls.waiting
+    );
+    this.plans.applyMirror(display.plan);
+  }
+
+  /** This page became the brain: what it showed of the old brain goes. */
+  private leaveMirror(): void {
+    runInAction(() => {
+      this.phase = 'idle';
+      this.activity = '';
+      this.pending = null;
+      this.investigation = null;
+      this.replyOrigin = null;
+    });
+    this.mirroredClarifying = false;
+    this.mirrorStamps.clear();
+    this.calls.leaveMirror();
+    this.plans.leaveMirror();
   }
 
   // ── Helpers ────────────────────────────────────────────────────────────────
@@ -7191,9 +7746,11 @@ export class ConductorStore {
   }
 
   private setReply(text: string, source: UtteranceSource | null, id = this.interactionId): void {
+    const origin = id ? this.remoteOrigins.get(id) : undefined;
     runInAction(() => {
       this.reply = text;
       this.replyAt = Date.now();
+      this.replyOrigin = origin ? { viewerId: origin.viewerId, speak: origin.speak } : null;
     });
     // An answer to the developer's own words, not news the conductor brought up by itself.
     if (text && source !== null) this.lastAnswer = { text, at: Date.now() };
@@ -7204,6 +7761,13 @@ export class ConductorStore {
 
   /** Speaks a reply and keeps the next call back until it has been said. */
   private sayReply(text: string, interactionId: string | undefined): void {
+    // Words from a view are answered aloud there, by the device that heard them.
+    const to = this.speechTarget('reply', interactionId);
+    if (to) {
+      this.talkLine?.spoke(text);
+      this.sayElsewhere(to, text, 'speak');
+      return;
+    }
     if (!this.voice.speak || (this.callMode === 'off' && !this.talkLine)) {
       this.talkLine?.spoke(text);
       this.voice.say(text, interactionId);
@@ -7320,6 +7884,11 @@ function actionStatus(outcome: ToolOutcome): { status?: 'failed' | 'cancelled' }
 
 function isToolName(name: string): name is ConductorToolName {
   return (conductorToolNames as string[]).includes(name);
+}
+
+/** An agent's turn state for the finished-turn relay: a turn that ended on a question is done. */
+function turnStatus(entry: AgentTileEntry): readonly [string, string] {
+  return [entry.conversationId, endedTurn(entry) ? 'completed' : entry.status] as const;
 }
 
 function isDone(entry: AgentTileEntry): boolean {

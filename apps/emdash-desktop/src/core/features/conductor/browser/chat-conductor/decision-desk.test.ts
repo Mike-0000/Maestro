@@ -86,6 +86,21 @@ describe('DecisionDesk', () => {
     expect(h.deps.claim).toHaveBeenLastCalledWith([]);
   });
 
+  it('gives nothing back when it stops for a handover: the new brain claims instead', async () => {
+    const h = setup();
+    h.desk.start();
+    h.setClaimable(['conv-1']);
+    expect(h.deps.claim).toHaveBeenCalledTimes(1);
+    h.desk.dispose({ handover: true });
+    expect(h.deps.claim).toHaveBeenCalledTimes(1);
+    expect(h.deps.claim).not.toHaveBeenLastCalledWith([]);
+    // Stopped: no renewals, and a later shutdown has nothing left to give back.
+    h.tick();
+    h.setClaimable(['conv-1', 'conv-2']);
+    h.desk.dispose();
+    expect(h.deps.claim).toHaveBeenCalledTimes(1);
+  });
+
   it('acknowledges a request its conductor takes, and hands back one nobody can', async () => {
     const h = setup();
     h.desk.start();
