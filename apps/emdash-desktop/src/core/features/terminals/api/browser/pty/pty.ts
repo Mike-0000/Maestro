@@ -365,17 +365,17 @@ export class FrontendPty {
       this.scaleObserver?.disconnect();
       this.scaleObserver = null;
       Object.assign(this.ownedContainer.style, {
-        display: '',
-        alignItems: '',
-        justifyContent: '',
+        position: '',
         overflow: '',
         backgroundColor: '',
       });
       if (element) {
         Object.assign(element.style, {
+          position: '',
+          left: '',
+          top: '',
           width: '100%',
           height: '100%',
-          flex: '',
           transform: '',
           transformOrigin: '',
         });
@@ -385,14 +385,22 @@ export class FrontendPty {
     const wasScaled = this.scaledGrid !== null;
     this.scaledGrid = grid;
     if (!wasScaled) {
+      // The grid is taken out of flow (absolute), so its own size never widens the pane: the
+      // pane keeps the size its layout gives it, and the scale is measured against that.
       Object.assign(this.ownedContainer.style, {
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'center',
+        position: 'relative',
         overflow: 'hidden',
         backgroundColor: this.theme?.override?.background ?? 'var(--xterm-bg)',
       });
-      if (element) Object.assign(element.style, { flex: '0 0 auto', transformOrigin: 'center' });
+      if (element) {
+        Object.assign(element.style, {
+          position: 'absolute',
+          left: '50%',
+          top: '50%',
+          transform: 'translate(-50%, -50%)',
+          transformOrigin: 'center',
+        });
+      }
       const Observer = this.ownedContainer.ownerDocument.defaultView?.ResizeObserver;
       if (Observer) {
         this.scaleObserver = new Observer(() => this.fitScale());
@@ -416,7 +424,9 @@ export class FrontendPty {
     // Parked off-screen (1 px host): keep the last scale until it is shown again.
     if (availableWidth <= 1 || availableHeight <= 1) return;
     const scale = Math.min(1, availableWidth / width, availableHeight / height);
-    element.style.transform = scale < 1 ? `scale(${scale})` : '';
+    // Centred on the pane, then scaled down about its centre (never up).
+    element.style.transform =
+      scale < 1 ? `translate(-50%, -50%) scale(${scale})` : 'translate(-50%, -50%)';
   }
 
   /**
