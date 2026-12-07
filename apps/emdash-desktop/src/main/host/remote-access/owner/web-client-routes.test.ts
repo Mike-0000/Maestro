@@ -24,6 +24,7 @@ import {
   inlineScriptHashes,
   injectWebClientBoot,
   isLoopbackHostHeader,
+  TURNED_OFF_PAGE,
 } from './web-client-routes';
 
 const logger = { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() };
@@ -224,10 +225,28 @@ describe('web client routes', () => {
     return { api: client(ownerHostWireContract, connection), connection, disconnected };
   }
 
-  it('is absent while owner access or web clients are off', async () => {
-    expect((await send('GET', '/app/')).status).not.toBe(200);
+  it('says it is turned off, and is otherwise absent, while owner access or web clients are off', async () => {
+    const expectTurnedOff = async (path: string) => {
+      const reply = await send('GET', path);
+      expect(reply.status).toBe(503);
+      expect(reply.headers['content-type']).toContain('text/html');
+      expect(reply.headers['cache-control']).toBe('no-store');
+      expect(reply.headers['content-security-policy']).toContain("default-src 'none'");
+      expect(reply.body).toBe(TURNED_OFF_PAGE);
+      expect(reply.body).not.toContain('<script');
+    };
+    await expectTurnedOff('/app/');
+    await expectTurnedOff('/app');
     await owner.operations.setOwnerAccess({ enabled: true });
-    expect((await send('GET', '/app/')).status).not.toBe(200);
+    await expectTurnedOff('/app/');
+    await expectTurnedOff('/app/assets/index.js');
+    // Only page loads get the page; other methods fall through to the listener as before.
+    const post = await send('POST', '/app/');
+    expect(post.status).not.toBe(503);
+    expect(post.body).not.toBe(TURNED_OFF_PAGE);
+    const head = await send('HEAD', '/app/');
+    expect(head.status).toBe(503);
+    expect(head.body).toBe('');
     const status = JSON.parse((await send('GET', WEB_CLIENT_PATHS.status)).body) as WebClientStatus;
     expect(status.refusal).toBe('disabled');
     expect(status.paired).toBe(false);
