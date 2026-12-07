@@ -663,6 +663,7 @@ export class TuiAgentsRuntime {
           },
           onData: () => {
             this.lifecycle.recordOutput(config.input.conversationId);
+            this.agentStates.markOutput(config.input.conversationId);
           },
           onExit: (info) => {
             if (!this.isCurrentGeneration(config.input.conversationId, generation)) return;

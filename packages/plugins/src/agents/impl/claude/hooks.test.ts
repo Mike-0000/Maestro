@@ -462,6 +462,55 @@ describe('claude hooks', () => {
     expect(await provider.behavior.hooks!.getHooksInstalled(fs)).toBe(true);
   });
 
+  it('installs a PostToolUse hook for the question tool alone, and reads it as the answer', async () => {
+    const files = new Map<string, string>();
+    const fs = createMemoryFs(files);
+
+    await provider.behavior.hooks!.writeHooks(fs, []);
+
+    const settings = JSON.parse(files.get(CLAUDE_SETTINGS_PATH)!);
+    expect(settings.hooks.PostToolUse).toEqual([
+      {
+        matcher: 'AskUserQuestion',
+        hooks: [{ type: 'command', command: makeStdinHookCommand('question-answered') }],
+      },
+    ]);
+    expect(await provider.behavior.hooks!.getHooksInstalled(fs)).toBe(true);
+    expect(
+      parse('question-answered', {
+        hook_event_name: 'PostToolUse',
+        tool_name: 'AskUserQuestion',
+        session_id: RESUMED_SESSION_ID,
+      })
+    ).toEqual({ kind: 'prompt', type: 'answered', notificationType: 'elicitation_dialog' });
+  });
+
+  it('installs a PermissionRequest hook and reads it as a prompt shown now', async () => {
+    const files = new Map<string, string>();
+    const fs = createMemoryFs(files);
+
+    await provider.behavior.hooks!.writeHooks(fs, []);
+
+    const settings = JSON.parse(files.get(CLAUDE_SETTINGS_PATH)!);
+    expect(settings.hooks.PermissionRequest).toEqual([
+      { hooks: [{ type: 'command', command: makeStdinHookCommand('permission-request') }] },
+    ]);
+    expect(
+      parse('permission-request', { hook_event_name: 'PermissionRequest', tool_name: 'Bash' })
+    ).toEqual({
+      kind: 'prompt',
+      type: 'shown',
+      notificationType: 'permission_prompt',
+      message: 'Claude needs your permission to use Bash',
+    });
+    expect(
+      parse('permission-request', {
+        hook_event_name: 'PermissionRequest',
+        tool_name: 'AskUserQuestion',
+      })
+    ).toMatchObject({ kind: 'prompt', type: 'shown', notificationType: 'elicitation_dialog' });
+  });
+
   it('installs a SessionStart hook that reports the Claude session id', async () => {
     const files = new Map<string, string>();
     const fs = createMemoryFs(files);

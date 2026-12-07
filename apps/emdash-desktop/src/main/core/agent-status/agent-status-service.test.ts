@@ -1,3 +1,4 @@
+import { endsInQuestion } from '@emdash/core/runtimes/tui-agents/api';
 import { installAppDbTestInstance } from '@tooling/vitest/app-db-test-instance';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AgentStatusSignal } from '@core/primitives/agents/api';
@@ -9,7 +10,6 @@ import {
 } from '@core/primitives/agents/api/conductor-decisions';
 import {
   AgentStatusService,
-  endsInQuestion,
   setAgentStatusConversationEventPublisher,
 } from './agent-status-service';
 import type { DecisionClock } from './conductor-decision-gate';
