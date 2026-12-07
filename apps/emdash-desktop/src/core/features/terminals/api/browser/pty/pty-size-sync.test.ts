@@ -12,6 +12,7 @@ import {
 vi.mock('@core/features/viewers/api/browser/brain-role', () => ({ brainRole: {} }));
 vi.mock('@core/features/viewers/api/browser/pty-size', () => ({
   claimPtySize: vi.fn(),
+  releasePtySize: vi.fn(),
   watchPtySize: vi.fn(),
   isPtyDriver: (size: PtySize | null | undefined, who: string) => size?.driver === who,
 }));
@@ -42,6 +43,7 @@ class FakeHost {
   /** Claims answered once `release()` is called, to model the round trip. */
   private readonly pending: Array<() => void> = [];
   holdClaims = false;
+  releases: Array<{ viewerId: string; sessionId: string }> = [];
   available = true;
 
   constructor(viewerIds: string[]) {
@@ -98,6 +100,12 @@ function arbiterFor(host: FakeHost, viewerId: string): PtySizeArbiter {
   return {
     role,
     claim: (sessionId, cols, rows) => host.claim(viewerId, sessionId, cols, rows),
+    release: async (sessionId) => {
+      host.releases.push({ viewerId, sessionId });
+      if (host.entries.get(sessionId)?.driver === viewerId) {
+        runInAction(() => host.entries.delete(sessionId));
+      }
+    },
     watch: (sessionId) => {
       const handle = {
         get size() {
@@ -406,5 +414,60 @@ describe('PtySizeSync', () => {
     expect(host.entries.get(SESSION)).toEqual({ driver: 'desk', cols: 100, rows: 30 });
     expect(timers.due).toEqual([]);
     desk.sync.dispose();
+  });
+
+  it('hands the PTY to another viewer still showing it when the driver unmounts it', async () => {
+    const host = new FakeHost(['desk', 'tablet']);
+    const desk = mounted(host, 'desk', { grid: { cols: 200, rows: 50 } });
+    await settle();
+    const tablet = mounted(host, 'tablet', { grid: { cols: 80, rows: 24 } });
+    await settle();
+    expect(tablet.target.scaled).toEqual({ cols: 200, rows: 50 });
+
+    desk.sync.setMounted(false);
+    await settle();
+
+    expect(host.releases).toEqual([{ viewerId: 'desk', sessionId: SESSION }]);
+    expect(host.entries.get(SESSION)).toEqual({ driver: 'tablet', cols: 80, rows: 24 });
+    expect(tablet.target.resizeBackend).toHaveBeenCalledWith(80, 24);
+    expect(tablet.target.scaled).toBeNull();
+    expect(tablet.sync.answersQueries).toBe(true);
+
+    // Shown on the desk again: the tablet keeps it until the desk is used.
+    desk.target.resizeBackend.mockClear();
+    desk.sync.setMounted(true);
+    await settle();
+    expect(desk.target.resizeBackend).not.toHaveBeenCalled();
+    expect(desk.target.scaled).toEqual({ cols: 80, rows: 24 });
+    desk.sync.dispose();
+    tablet.sync.dispose();
+  });
+
+  it('keeps the PTY on unmount as the only viewer (local mode)', async () => {
+    const host = new FakeHost(['host']);
+    const { sync } = mounted(host, 'host', { grid: { cols: 100, rows: 30 } });
+    await settle();
+
+    sync.setMounted(false);
+    await settle();
+
+    expect(host.releases).toEqual([]);
+    expect(host.entries.get(SESSION)?.driver).toBe('host');
+    sync.dispose();
+  });
+
+  it('releases the PTY when disposed, and only as its driver', async () => {
+    const host = new FakeHost(['desk', 'tablet']);
+    const desk = mounted(host, 'desk', { grid: { cols: 200, rows: 50 } });
+    await settle();
+    const tablet = mounted(host, 'tablet', { grid: { cols: 80, rows: 24 } });
+    await settle();
+
+    tablet.sync.dispose();
+    expect(host.releases).toEqual([]);
+    desk.sync.dispose();
+    await settle();
+    expect(host.releases).toEqual([{ viewerId: 'desk', sessionId: SESSION }]);
+    expect(host.entries.has(SESSION)).toBe(false);
   });
 });

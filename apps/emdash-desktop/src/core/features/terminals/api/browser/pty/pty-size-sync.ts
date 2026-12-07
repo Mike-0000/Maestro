@@ -3,6 +3,7 @@ import { brainRole } from '@core/features/viewers/api/browser/brain-role';
 import {
   claimPtySize,
   isPtyDriver,
+  releasePtySize,
   watchPtySize,
   type PtySizeHandle,
 } from '@core/features/viewers/api/browser/pty-size';
@@ -24,6 +25,8 @@ export type PtySizeArbiter = {
   watch(sessionId: string): PtySizeHandle;
   /** Resolves with the entry in force afterwards, or null when the host could not be asked. */
   claim(sessionId: string, cols: number, rows: number): Promise<PtySize | null>;
+  /** Gives up driving (no-op unless this page drives); followers see no entry and may claim. */
+  release(sessionId: string): Promise<void>;
   readonly role: PtyViewerRole;
 };
 
@@ -53,6 +56,7 @@ const browserTimers: PtySizeTimers = {
 export const viewerPtySizeArbiter: PtySizeArbiter = {
   watch: watchPtySize,
   claim: claimPtySize,
+  release: releasePtySize,
   role: brainRole,
 };
 
@@ -222,7 +226,11 @@ export class PtySizeSync {
   /** The terminal was mounted in (true) or taken out of (false) a visible pane. */
   setMounted(mounted: boolean): void {
     this.mounted = mounted;
-    if (!mounted) return;
+    if (!mounted) {
+      // Another viewer still showing it takes over. With one viewer (local mode) it stays put.
+      if ((this.arbiter.role.state?.viewers.length ?? 0) > 1) this.release();
+      return;
+    }
     const follow = this.followSize;
     if (follow) this.target.showScaled(follow);
     // Mounted is where this page can answer the PTY's queries: claim it when it has no live
@@ -235,8 +243,16 @@ export class PtySizeSync {
     this.disposed = true;
     this.cancelRetry?.();
     this.cancelRetry = null;
+    this.release();
     for (const dispose of this.disposers.splice(0)) dispose();
     this.handle.dispose();
+  }
+
+  /** Hands the PTY back when this page drives it; answers of claims in flight are dropped. */
+  private release(): void {
+    if (!this.confirmedDriver) return;
+    this.sequence += 1;
+    void this.arbiter.release(this.sessionId);
   }
 
   private reclaim(): void {

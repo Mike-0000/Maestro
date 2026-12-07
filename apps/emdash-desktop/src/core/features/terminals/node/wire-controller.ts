@@ -71,6 +71,12 @@ export type CreateTerminalsWireControllerOptions = Readonly<{
    * blessed terminal-env construction in the terminals runtime.
    */
   resolveSessionGitCredentials: GitCredentialsService['resolveSessionSpec'];
+  /**
+   * Who sizes each PTY among the host's viewers (the viewers service's `forgetPty`); a deleted
+   * terminal's entry is dropped. Injected by the composition root: slices may not import another
+   * slice's node surface.
+   */
+  ptySizes?: { forgetPty(sessionId: string): void };
 }>;
 
 type TerminalContext = Readonly<{
@@ -135,7 +141,12 @@ export function createTerminalsWireController(
     },
     delete: async (input) => {
       const result = await deleteTerminal(options, input);
-      if (result.success) changed(input);
+      if (result.success) {
+        options.ptySizes?.forgetPty(
+          makePtySessionId(input.projectId, input.taskId, input.terminalId)
+        );
+        changed(input);
+      }
       return result;
     },
     rename: async (input) => {

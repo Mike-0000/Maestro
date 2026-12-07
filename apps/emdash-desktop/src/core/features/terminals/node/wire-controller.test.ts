@@ -300,7 +300,7 @@ describe('terminals changes', () => {
     ssh: 0,
   };
 
-  function setup() {
+  function setup(forgetPty = vi.fn()) {
     const db = {
       insert: vi.fn(() => ({ values: () => ({ returning: async () => [terminalRow] }) })),
       delete: vi.fn(() => ({ where: async () => undefined })),
@@ -320,6 +320,7 @@ describe('terminals changes', () => {
         client: vi.fn(async () => ok({ terminals: { start: vi.fn(async () => ok(undefined)) } })),
       } as unknown as TerminalsRuntimeBroker,
       workspaceIdentity: { resolve: vi.fn(async () => identity) },
+      ptySizes: { forgetPty },
     });
     return createTestWire(terminalsContract, controller);
   }
@@ -354,8 +355,9 @@ describe('terminals changes', () => {
     await stop();
   });
 
-  it('emits the task after a terminal is deleted', async () => {
-    const wire = setup();
+  it('emits the task after a terminal is deleted, and drops its PTY size entry', async () => {
+    const forgetPty = vi.fn();
+    const wire = setup(forgetPty);
     const { events, stop } = await listen(wire);
     await wire.client.delete({
       projectId: identity.projectId,
@@ -363,6 +365,7 @@ describe('terminals changes', () => {
       terminalId: 'terminal-1',
     });
     await vi.waitFor(() => expect(events).toEqual([change]));
+    expect(forgetPty).toHaveBeenCalledWith(`${identity.projectId}:task-1:terminal-1`);
     await stop();
   });
 
