@@ -33,3 +33,11 @@ export function runWithWireCaller<T>(caller: WireCaller, fn: () => T): T {
 export function currentWireCaller(): WireCaller | undefined {
   return storage.getStore();
 }
+
+/**
+ * Runs `fn` with no Wire caller. Long-lived work started while serving a call (timers, sweeps)
+ * should not carry that caller into callbacks that run later on behalf of nobody in particular.
+ */
+export function outsideWireCaller<T>(fn: () => T): T {
+  return storage.exit(fn);
+}

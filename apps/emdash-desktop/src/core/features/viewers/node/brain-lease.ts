@@ -11,10 +11,11 @@ export type LeaseCandidate = {
 };
 
 /**
- * The lease's rank of a viewer. An explicit claim beats everything. On an attended host the
- * host's own window comes next (it is where the developer sits); on a headless host
- * (`MAESTRO_HOST_SERVICE=1`, a window nobody sees under Xvfb) a desktop client does. A browser tab
- * is always weakest: a backgrounded tablet tab is suspended.
+ * The lease's rank of a viewer: an explicit claim, then a desktop client (so an attached client
+ * runs the conductor exactly as it did before many viewers, its talk line and "place agents where
+ * I am looking" included), then the host's own window, then a browser tab (weakest: a
+ * backgrounded tablet tab is suspended). The order is the same on attended and headless hosts;
+ * `headless` is kept for callers and no longer changes it.
  */
 export function leaseClass(
   kind: ViewerKind,
@@ -22,10 +23,10 @@ export function leaseClass(
 ): number {
   if (options.claimed) return 4;
   switch (kind) {
-    case 'host-window':
-      return options.headless ? 2 : 3;
     case 'desktop-client':
-      return options.headless ? 3 : 2;
+      return 3;
+    case 'host-window':
+      return 2;
     case 'web-client':
       return 1;
   }
@@ -138,6 +139,18 @@ export function vacateLease(
       since: input.now,
     },
   };
+}
+
+/**
+ * Stops waiting for a departed holder's page when `match` says it cannot come back (its device
+ * was revoked); the next reconcile grants at once.
+ */
+export function cancelVacancy(
+  lease: LeaseState,
+  match: (vacancy: LeaseVacancy) => boolean
+): LeaseState {
+  if (lease.vacant === null || !match(lease.vacant)) return lease;
+  return { ...lease, vacant: null };
 }
 
 /**

@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { currentWireCaller, runWithWireCaller, type WireCaller } from './caller-context';
+import {
+  currentWireCaller,
+  outsideWireCaller,
+  runWithWireCaller,
+  type WireCaller,
+} from './caller-context';
 
 const phone: WireCaller = {
   kind: 'owner',
@@ -55,5 +60,14 @@ describe('wire caller context', () => {
         throw new Error(currentWireCaller()?.sessionId);
       })
     ).toThrow('s-1');
+  });
+
+  it('leaves the caller out of work started outside it', async () => {
+    const seen = await runWithWireCaller(phone, () =>
+      outsideWireCaller(
+        () => new Promise((resolve) => setTimeout(() => resolve(currentWireCaller()), 1))
+      )
+    );
+    expect(seen).toBeUndefined();
   });
 });

@@ -43,6 +43,19 @@ export async function claimPtySize(
   }
 }
 
+/**
+ * Gives up driving a PTY (call when its terminal unmounts), so another viewer still showing it
+ * takes over. Does nothing unless this page is the driver. Never throws.
+ */
+export async function releasePtySize(sessionId: string): Promise<void> {
+  try {
+    const client = await getViewersClient();
+    await client.releasePtySize({ viewerId, sessionId });
+  } catch (error) {
+    log.warn('viewers: PTY size release failed', { sessionId, error: String(error) });
+  }
+}
+
 /** A live view of one PTY's driver and size. MobX observable. */
 export type PtySizeHandle = {
   /** Null while no viewer has sized it. */

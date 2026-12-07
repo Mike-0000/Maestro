@@ -44,21 +44,17 @@ function pick(
 }
 
 describe('leaseClass', () => {
-  it('ranks an attended host: claim > host window > desktop client > web client', () => {
-    const attended = { headless: false, claimed: false };
-    expect(leaseClass('web-client', { headless: false, claimed: true })).toBe(4);
-    expect(leaseClass('host-window', attended)).toBe(3);
-    expect(leaseClass('desktop-client', attended)).toBe(2);
-    expect(leaseClass('web-client', attended)).toBe(1);
-  });
-
-  it('ranks a headless host: claim > desktop client > host window > web client', () => {
-    const headless = { headless: true, claimed: false };
-    expect(leaseClass('host-window', { headless: true, claimed: true })).toBe(4);
-    expect(leaseClass('desktop-client', headless)).toBe(3);
-    expect(leaseClass('host-window', headless)).toBe(2);
-    expect(leaseClass('web-client', headless)).toBe(1);
-  });
+  it.each([false, true])(
+    'ranks claim > desktop client > host window > web client (headless: %s)',
+    (headless) => {
+      const plain = { headless, claimed: false };
+      expect(leaseClass('web-client', { headless, claimed: true })).toBe(4);
+      expect(leaseClass('host-window', { headless, claimed: true })).toBe(4);
+      expect(leaseClass('desktop-client', plain)).toBe(3);
+      expect(leaseClass('host-window', plain)).toBe(2);
+      expect(leaseClass('web-client', plain)).toBe(1);
+    }
+  );
 });
 
 describe('pickHolder', () => {
@@ -66,14 +62,13 @@ describe('pickHolder', () => {
     expect(pick([])).toBeNull();
   });
 
-  it('picks the host window on an attended host', () => {
-    expect(pick([web, desktop, hostWindow])).toBe('host');
-  });
-
-  it('picks the desktop client on a headless host', () => {
-    expect(pick([web, desktop, hostWindow], { headless: true })).toBe('pc');
-    expect(pick([web, hostWindow], { headless: true })).toBe('host');
-  });
+  it.each([false, true])(
+    'picks a desktop client over the host window (headless: %s)',
+    (headless) => {
+      expect(pick([web, desktop, hostWindow], { headless })).toBe('pc');
+      expect(pick([web, hostWindow], { headless })).toBe('host');
+    }
+  );
 
   it('lets a claim outrank every class', () => {
     expect(pick([web, desktop, hostWindow], { claimant: 'ipad' })).toBe('ipad');
@@ -95,6 +90,7 @@ describe('pickHolder', () => {
 
   it('moves to a strictly higher class', () => {
     expect(pick([web, desktop], { holder: 'ipad' })).toBe('pc');
+    expect(pick([hostWindow, desktop], { holder: 'host' })).toBe('pc');
     expect(pick([hostWindow, desktop], { holder: 'host', headless: true })).toBe('pc');
   });
 
@@ -304,8 +300,8 @@ describe('lease vacancy after the holder says bye', () => {
     expect(next).toMatchObject({ epoch: 5, holder: 'ipad', vacant: null });
   });
 
-  it('holds for an attended host window too, against a desktop client', () => {
-    const attended = vacateLease(
+  it('holds for a host window against a web client; a desktop client ends the wait', () => {
+    const vacant = vacateLease(
       { ...INITIAL_LEASE, epoch: 1, holder: 'host' },
       { kind: 'host-window', scope: 'host', claimed: false },
       { headless: false, now: 0 }
@@ -316,10 +312,14 @@ describe('lease vacancy after the holder says bye', () => {
       headless: false,
       now,
     });
-    expect(reconcileLease(attended, input([desktop], 2_999))).toBe(attended);
+    expect(reconcileLease(vacant, input([web], 2_999))).toBe(vacant);
     const host2: LeaseCandidate = { ...hostWindow, viewerId: 'host-2', attachedAt: 100 };
-    expect(reconcileLease(attended, input([desktop, host2], 200))).toMatchObject({
+    expect(reconcileLease(vacant, input([web, host2], 200))).toMatchObject({
       holder: 'host-2',
+      epoch: 2,
+    });
+    expect(reconcileLease(vacant, input([web, desktop], 200))).toMatchObject({
+      holder: 'pc',
       epoch: 2,
     });
   });

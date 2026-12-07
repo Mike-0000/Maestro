@@ -5,6 +5,7 @@ import { createTestWire } from '@emdash/wire/testing';
 import { reaction } from 'mobx';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  outsideWireCaller,
   runWithWireCaller,
   type WireCaller,
 } from '@core/primitives/wire-caller/node/caller-context';
@@ -31,8 +32,20 @@ function asOwner(controller: Controller, caller: WireCaller): Controller {
   return {
     call: (path, input, meta) =>
       runWithWireCaller(caller, () => controller.call(path, input, meta)),
-    resolveLive: (topic) => controller.resolveLive(topic),
-    acquireLive: (topic) => controller.acquireLive(topic),
+    resolveLive: (topic) => runWithWireCaller(caller, () => controller.resolveLive(topic)),
+    acquireLive: (topic) => runWithWireCaller(caller, () => controller.acquireLive(topic)),
+  };
+}
+
+/**
+ * The host window calls over its own port, never inside an owner's call. In one process an event
+ * delivered during an owner's call would otherwise run the host's answer inside that call.
+ */
+function asHostWindow(controller: Controller): Controller {
+  return {
+    call: (path, input, meta) => outsideWireCaller(() => controller.call(path, input, meta)),
+    resolveLive: (topic) => outsideWireCaller(() => controller.resolveLive(topic)),
+    acquireLive: (topic) => outsideWireCaller(() => controller.acquireLive(topic)),
   };
 }
 
@@ -46,7 +59,7 @@ async function setup() {
   const service = new ViewersService({ clock: createManualClock(1_000), headless: false });
   const scope = createScope({ label: 'relay-test' });
   const controller = createViewersWireController({ scope, service });
-  const hostWire = createTestWire(viewersContract, controller);
+  const hostWire = createTestWire(viewersContract, asHostWindow(controller));
   const tabletWire = createTestWire(viewersContract, asOwner(controller, tabletCaller));
   const hostClient = hostWire.client as ViewersClient;
   const tabletClient = tabletWire.client as ViewersClient;

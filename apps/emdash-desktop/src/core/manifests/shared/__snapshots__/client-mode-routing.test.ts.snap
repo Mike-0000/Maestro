@@ -496,6 +496,7 @@ exports[`desktop wire surface > matches the recorded endpoint paths 1`] = `
   "viewers.notify",
   "viewers.notices",
   "viewers.claimPtySize",
+  "viewers.releasePtySize",
   "viewers.ptySize",
 ]
 `;

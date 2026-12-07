@@ -53,6 +53,15 @@ export class PtySizeBoard {
     if (this.entries.delete(sessionId)) this.emit(sessionId, null);
   }
 
+  /** Forgets every PTY whose driver is no longer registered; the next claim takes it. */
+  dropGoneDrivers(isRegistered: (viewerId: string) => boolean): string[] {
+    const gone = [...this.entries]
+      .filter(([, size]) => !isRegistered(size.driver))
+      .map(([sessionId]) => sessionId);
+    for (const sessionId of gone) this.forget(sessionId);
+    return gone;
+  }
+
   get size(): number {
     return this.entries.size;
   }

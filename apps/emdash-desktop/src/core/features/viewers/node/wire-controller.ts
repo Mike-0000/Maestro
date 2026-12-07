@@ -45,11 +45,11 @@ export function createViewersWireController(options: {
   return createController(viewersContract, {
     hello: (input) => service.hello(input, currentWireCaller()),
     beat: (input) => service.beat(input, currentWireCaller()),
-    bye: ({ viewerId }) => service.bye(viewerId),
+    bye: ({ viewerId }) => service.bye(viewerId, currentWireCaller()),
     state: expose(viewersContract.state, { state: service.state }, { scope: options.scope }),
-    claim: ({ viewerId, claim }) => service.claim(viewerId, claim),
-    released: ({ viewerId, epoch }) => service.released(viewerId, epoch),
-    publish: (input) => service.publish(input),
+    claim: ({ viewerId, claim }) => service.claim(viewerId, claim, currentWireCaller()),
+    released: ({ viewerId, epoch }) => service.released(viewerId, epoch, currentWireCaller()),
+    publish: (input) => service.publish(input, currentWireCaller()),
     mirror: expose(
       viewersContract.mirror,
       {
@@ -60,12 +60,21 @@ export function createViewersWireController(options: {
       },
       { scope: options.scope }
     ),
-    send: ({ viewerId, channel, payload }) => service.send(viewerId, channel, payload),
-    inbox: service.inbox,
-    reply: ({ viewerId, id, ok, value }) => service.reply(viewerId, id, ok, value),
-    notify: (input) => service.notify(input),
-    notices: service.notices,
-    claimPtySize: (input) => service.claimPtySize(input),
+    send: ({ viewerId, channel, payload }) =>
+      service.send(viewerId, channel, payload, currentWireCaller()),
+    // A subscription is checked against the caller too (the owner tier runs live attaches in the
+    // caller's context as it does calls).
+    inbox: (viewerId: string) =>
+      service.maySubscribe(viewerId, currentWireCaller()) ? service.inbox.resolve(viewerId) : null,
+    reply: ({ viewerId, id, ok, value }) =>
+      service.reply(viewerId, id, ok, value, currentWireCaller()),
+    notify: (input) => service.notify(input, currentWireCaller()),
+    notices: (viewerId: string) =>
+      service.maySubscribe(viewerId, currentWireCaller())
+        ? service.notices.resolve(viewerId)
+        : null,
+    claimPtySize: (input) => service.claimPtySize(input, currentWireCaller()),
+    releasePtySize: (input) => service.releasePtySize(input, currentWireCaller()),
     ptySize: expose(
       viewersContract.ptySize,
       {

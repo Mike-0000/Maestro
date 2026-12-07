@@ -125,6 +125,12 @@ export const claimPtySizeInputSchema = z.object({
 });
 export type ClaimPtySizeInput = z.infer<typeof claimPtySizeInputSchema>;
 
+export const releasePtySizeInputSchema = z.object({
+  viewerId: viewerIdSchema,
+  sessionId: z.string().min(1).max(200),
+});
+export type ReleasePtySizeInput = z.infer<typeof releasePtySizeInputSchema>;
+
 // Timings shared by the page and the host.
 
 /** A viewer beats this often. */

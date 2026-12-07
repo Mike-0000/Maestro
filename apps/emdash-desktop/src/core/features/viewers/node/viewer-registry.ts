@@ -86,6 +86,22 @@ export class ViewerRegistry {
     return true;
   }
 
+  /** Binds a viewer to the connection a call from its own device arrived on. */
+  rebind(viewerId: string, connectionId: string): void {
+    const entry = this.entries.get(viewerId);
+    if (!entry) return;
+    entry.connectionId = connectionId;
+    entry.connected = true;
+    entry.disconnectedAt = null;
+  }
+
+  /** Removes every viewer `match` selects. Returns their ids. */
+  removeWhere(match: (entry: ViewerEntry) => boolean): string[] {
+    const ids = [...this.entries.values()].filter(match).map((entry) => entry.viewerId);
+    for (const id of ids) this.remove(id);
+    return ids;
+  }
+
   /** Removes a viewer; true when it was registered. */
   remove(viewerId: string): boolean {
     if (!this.entries.delete(viewerId)) return false;

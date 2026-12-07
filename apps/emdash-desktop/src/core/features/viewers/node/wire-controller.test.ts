@@ -3,8 +3,9 @@ import { createManualClock } from '@emdash/shared/testing';
 import type { Controller } from '@emdash/wire/rpc';
 import { observe, remote, type Readable } from '@emdash/wire/state';
 import { createTestWire } from '@emdash/wire/testing';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  outsideWireCaller,
   runWithWireCaller,
   type WireCaller,
 } from '@core/primitives/wire-caller/node/caller-context';
@@ -18,8 +19,20 @@ function asOwner(controller: Controller, caller: WireCaller): Controller {
   return {
     call: (path, input, meta) =>
       runWithWireCaller(caller, () => controller.call(path, input, meta)),
-    resolveLive: (topic) => controller.resolveLive(topic),
-    acquireLive: (topic) => controller.acquireLive(topic),
+    resolveLive: (topic) => runWithWireCaller(caller, () => controller.resolveLive(topic)),
+    acquireLive: (topic) => runWithWireCaller(caller, () => controller.acquireLive(topic)),
+  };
+}
+
+/**
+ * The host window calls over its own port, never inside an owner's call. In one process an event
+ * delivered during an owner's call would otherwise run the host's answer inside that call.
+ */
+function asHostWindow(controller: Controller): Controller {
+  return {
+    call: (path, input, meta) => outsideWireCaller(() => controller.call(path, input, meta)),
+    resolveLive: (topic) => outsideWireCaller(() => controller.resolveLive(topic)),
+    acquireLive: (topic) => outsideWireCaller(() => controller.acquireLive(topic)),
   };
 }
 
@@ -71,7 +84,7 @@ function setup() {
   const service = new ViewersService({ clock, headless: false });
   const scope = createScope({ label: 'viewers-controller-test' });
   const controller = createViewersWireController({ scope, service });
-  const host = createTestWire(viewersContract, controller);
+  const host = createTestWire(viewersContract, asHostWindow(controller));
   const tablet = createTestWire(viewersContract, asOwner(controller, ipad));
   const states: ViewersState[] = [];
   service.subscribe((state) => states.push(state));
@@ -81,8 +94,25 @@ function setup() {
     () => scope.dispose(),
     () => service.dispose()
   );
-  return { clock, service, host: host.client, tablet: tablet.client, states };
+  const intruder = createTestWire(viewersContract, asOwner(controller, evil));
+  cleanups.push(() => intruder.dispose());
+  return {
+    clock,
+    service,
+    host: host.client,
+    tablet: tablet.client,
+    intruder: intruder.client,
+    states,
+  };
 }
+
+const evil: WireCaller = {
+  kind: 'owner',
+  connectionId: 'conn-evil',
+  sessionId: 'session-evil',
+  deviceId: 'device-evil',
+  client: 'web',
+};
 
 describe('viewers wire controller', () => {
   it('derives kind and scope from how the call arrived', async () => {
@@ -208,6 +238,62 @@ describe('viewers wire controller', () => {
       driver: 't',
       cols: 80,
       rows: 24,
+    });
+  });
+
+  describe('caller identity', () => {
+    it("refuses a web client's hello as the host window's viewer id", async () => {
+      const { service, host, intruder } = setup();
+      await host.hello({ viewerId: 'h', name: 'Host', platform: 'linux' });
+      await expect(
+        intruder.hello({ viewerId: 'h', name: 'Evil', platform: 'web' })
+      ).rejects.toThrow();
+      expect(service.current()).toMatchObject({
+        holder: 'h',
+        viewers: [{ viewerId: 'h', kind: 'host-window' }],
+      });
+    });
+
+    it('refuses bye, claim and beat for another viewer', async () => {
+      const { service, host, tablet, intruder } = setup();
+      await host.hello({ viewerId: 'h', name: 'Host', platform: 'linux' });
+      await tablet.hello({ viewerId: 't', name: 'iPad', platform: 'iOS' });
+      await intruder.bye({ viewerId: 'h' });
+      await intruder.bye({ viewerId: 't' });
+      await intruder.claim({ viewerId: 't', claim: true });
+      await expect(intruder.beat({ viewerId: 't', active: true })).resolves.toEqual({
+        known: false,
+      });
+      expect(service.current()).toMatchObject({
+        holder: 'h',
+        claimant: null,
+        active: 'h',
+        viewers: [{ viewerId: 'h' }, { viewerId: 't' }],
+      });
+    });
+
+    it("refuses to follow another viewer's inbox or notices", async () => {
+      const { service, host, tablet, intruder } = setup();
+      await host.hello({ viewerId: 'h', name: 'Host', platform: 'linux' });
+      await tablet.hello({ viewerId: 't', name: 'iPad', platform: 'iOS' });
+      const stolen = vi.fn();
+      const stops = await Promise.all([
+        intruder.inbox.subscribe('h', { onEvent: stolen }).catch(() => () => {}),
+        intruder.notices.subscribe('t', { onEvent: stolen }).catch(() => () => {}),
+      ]);
+      cleanups.push(...stops);
+      const answer = tablet.send({ viewerId: 't', channel: 'conductor', payload: 'secret' });
+      await host.notify({
+        viewerId: 'h',
+        epoch: 1,
+        to: 't',
+        notice: { type: 'say', text: 'secret', kind: 'say' },
+      });
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(stolen).not.toHaveBeenCalled();
+      // Settle the pending command.
+      service.dispose();
+      await answer.catch(() => undefined);
     });
   });
 });

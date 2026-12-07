@@ -14,6 +14,7 @@ import {
   mirrorKeySchema,
   ptySizeSchema,
   relayChannelSchema,
+  releasePtySizeInputSchema,
   relayKeySchema,
   viewerIdSchema,
   viewerInboxEventSchema,
@@ -117,6 +118,11 @@ export const viewersContract = defineContract({
 
   /** Asks to drive the size of `sessionId`; answers the entry in force afterwards. */
   claimPtySize: procedure({ input: claimPtySizeInputSchema, output: ptySizeSchema }),
+  /**
+   * The driver's terminal unmounted: the PTY is left without a driver (`ptySize` goes null) so
+   * another viewer still showing it claims it. Only the recorded driver may release.
+   */
+  releasePtySize: procedure({ input: releasePtySizeInputSchema, output: z.void() }),
   /** Keyed by sessionId; null while no viewer has sized it. */
   ptySize: liveModel({
     key: z.string().min(1).max(200),

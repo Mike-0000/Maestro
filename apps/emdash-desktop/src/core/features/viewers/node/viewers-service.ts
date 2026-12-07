@@ -1,9 +1,12 @@
-import { isDeepEqual, type Result } from '@emdash/shared';
+import { err, isDeepEqual, type Result } from '@emdash/shared';
 import type { Logger } from '@emdash/shared/logger';
 import { systemClock, type Clock, type TimerHandle } from '@emdash/shared/scheduling';
 import { createEventStreamHost, type EventStreamHost } from '@emdash/wire/live';
 import { cell, type Cell, type Readable } from '@emdash/wire/state';
-import type { WireCaller } from '@core/primitives/wire-caller/node/caller-context';
+import {
+  outsideWireCaller,
+  type WireCaller,
+} from '@core/primitives/wire-caller/node/caller-context';
 import { viewersContract } from '../api/contract';
 import {
   HOST_DEVICE_SCOPE,
@@ -11,6 +14,7 @@ import {
   type HelloInput,
   type HelloOutput,
   type PtySize,
+  type ReleasePtySizeInput,
   type ViewerKind,
   type ViewerNotice,
   type ViewersSendError,
@@ -18,6 +22,7 @@ import {
 } from '../api/schemas';
 import {
   acceptRelease,
+  cancelVacancy,
   INITIAL_LEASE,
   reconcileLease,
   leaseDeadline,
@@ -27,7 +32,7 @@ import {
 } from './brain-lease';
 import { BrainRelay } from './brain-relay';
 import { PtySizeBoard } from './pty-size-board';
-import { ViewerRegistry } from './viewer-registry';
+import { ViewerRegistry, type ViewerEntry } from './viewer-registry';
 
 export type ViewersServiceOptions = {
   clock?: Clock;
@@ -64,6 +69,14 @@ export function viewerOrigin(caller: WireCaller | undefined): {
   };
 }
 
+/** A registered viewer and a caller's origin agree on kind and device. */
+function sameOrigin(
+  entry: { kind: ViewerKind; deviceId: string | null },
+  origin: { kind: ViewerKind; deviceId: string | null }
+): boolean {
+  return entry.kind === origin.kind && entry.deviceId === origin.deviceId;
+}
+
 /**
  * The host's record of every attached viewer, the brain lease and the relay. One per host main
  * process (`viewersService`); the Wire controller serves it, and the owner tier tells it about
@@ -86,7 +99,14 @@ export class ViewersService {
   readonly notices: EventStreamHost<typeof viewersContract.notices>;
 
   constructor(options: ViewersServiceOptions = {}) {
-    this.clock = options.clock ?? systemClock;
+    const clock = options.clock ?? systemClock;
+    // Timers belong to the host, not to whichever caller's request happened to schedule them.
+    this.clock = {
+      now: () => clock.now(),
+      schedule: (delayMs, callback, scheduleOptions) =>
+        outsideWireCaller(() => clock.schedule(delayMs, callback, scheduleOptions)),
+      sleep: (delayMs, sleepOptions) => outsideWireCaller(() => clock.sleep(delayMs, sleepOptions)),
+    };
     this.headless = options.headless ?? process.env.MAESTRO_HOST_SERVICE === '1';
     this.logger = options.logger;
     this.inbox = createEventStreamHost(viewersContract.inbox);
@@ -119,10 +139,20 @@ export class ViewersService {
     return () => this.listeners.delete(listener);
   }
 
-  // Viewer lifecycle (the Wire procedures).
+  // Viewer lifecycle (the Wire procedures). Every viewer-keyed call carries its caller: a call is
+  // accepted only from the viewer's own origin (kind and device, and for an owner viewer its
+  // bound connection, or another connection of the same device once that one has closed).
 
   hello(input: HelloInput, caller: WireCaller | undefined): HelloOutput {
     const origin = viewerOrigin(caller);
+    const existing = this.registry.get(input.viewerId);
+    if (existing && !sameOrigin(existing, origin)) {
+      this.logger?.warn('viewers: hello refused for a viewer id of another origin', {
+        viewerId: input.viewerId,
+        kind: origin.kind,
+      });
+      throw new Error('This viewer id belongs to another page.');
+    }
     const { replaced } = this.registry.hello(
       {
         viewerId: input.viewerId,
@@ -139,8 +169,15 @@ export class ViewersService {
     return { kind: origin.kind, scope: origin.scope };
   }
 
+  /**
+   * A beat. From the viewer's own device and kind it also re-binds the viewer to the connection it
+   * arrived on, which is how a client survives a link reconnect. `known: false` asks the page to
+   * say hello again (also when the id is registered to another origin).
+   */
   beat(input: { viewerId: string; active: boolean }, caller: WireCaller | undefined) {
-    const known = this.registry.beat(
+    const entry = this.registry.get(input.viewerId);
+    if (!entry || !sameOrigin(entry, viewerOrigin(caller))) return { known: false };
+    this.registry.beat(
       {
         viewerId: input.viewerId,
         active: input.active,
@@ -149,15 +186,15 @@ export class ViewersService {
       this.clock.now()
     );
     this.update();
-    return { known };
+    return { known: true };
   }
 
   /**
    * The page is going away. When it is the brain the lease is held open for 3 s, so its reloaded
    * page (same kind and device scope) gets it straight back; see `vacateLease`.
    */
-  bye(viewerId: string): void {
-    const entry = this.registry.get(viewerId);
+  bye(viewerId: string, caller: WireCaller | undefined): void {
+    const entry = this.authorize(viewerId, caller, 'bye');
     if (!entry) return;
     const wasHolder = viewerId === this.lease.holder;
     const claimed = this.registry.claimant === viewerId;
@@ -174,11 +211,13 @@ export class ViewersService {
     this.update();
   }
 
-  claim(viewerId: string, claim: boolean): void {
+  claim(viewerId: string, claim: boolean, caller: WireCaller | undefined): void {
+    if (!this.authorize(viewerId, caller, 'claim')) return;
     if (this.registry.setClaim(viewerId, claim)) this.update();
   }
 
-  released(viewerId: string, epoch: number): void {
+  released(viewerId: string, epoch: number, caller: WireCaller | undefined): void {
+    if (!this.authorize(viewerId, caller, 'released')) return;
     const next = acceptRelease(this.lease, viewerId, epoch, this.leaseInput());
     if (next === this.lease) return;
     this.applyLease(next);
@@ -187,14 +226,12 @@ export class ViewersService {
 
   // Relay.
 
-  publish(input: {
-    viewerId: string;
-    epoch: number;
-    channel: string;
-    key: string;
-    value: unknown;
-  }): void {
+  publish(
+    input: { viewerId: string; epoch: number; channel: string; key: string; value: unknown },
+    caller: WireCaller | undefined
+  ): void {
     if (!this.isCurrentBrain(input.viewerId, input.epoch)) return;
+    if (!this.authorize(input.viewerId, caller, 'publish')) return;
     const result = this.relay.publish(input.channel, input.key, input.value);
     if (!result.success) {
       this.logger?.warn('viewers: mirror value refused', {
@@ -212,27 +249,60 @@ export class ViewersService {
     return this.relay.watch(channel, key, listener);
   }
 
-  send(
+  async send(
     from: string,
     channel: string,
-    payload: unknown
+    payload: unknown,
+    caller: WireCaller | undefined
   ): Promise<Result<unknown, ViewersSendError>> {
-    return this.relay.send(from, channel, payload);
+    // An id nobody registered impersonates no one (a page may send before its hello lands).
+    if (this.registry.has(from) && !this.authorize(from, caller, 'send')) {
+      return err({ type: 'failed', message: 'This page is not a registered viewer.' });
+    }
+    return await this.relay.send(from, channel, payload);
   }
 
-  reply(viewerId: string, id: string, isOk: boolean, value: unknown): void {
+  reply(
+    viewerId: string,
+    id: string,
+    isOk: boolean,
+    value: unknown,
+    caller: WireCaller | undefined
+  ): void {
     if (viewerId !== this.lease.holder) return;
+    if (!this.authorize(viewerId, caller, 'reply')) return;
     this.relay.reply(viewerId, id, isOk, value);
   }
 
-  notify(input: { viewerId: string; epoch: number; to: string; notice: ViewerNotice }): void {
+  notify(
+    input: { viewerId: string; epoch: number; to: string; notice: ViewerNotice },
+    caller: WireCaller | undefined
+  ): void {
     if (!this.isCurrentBrain(input.viewerId, input.epoch)) return;
+    if (!this.authorize(input.viewerId, caller, 'notify')) return;
+    if (!this.registry.has(input.to)) return;
     this.notices.emit(input.to, input.notice);
+  }
+
+  /**
+   * May `caller` follow `viewerId`'s inbox or notices? Refused only when the id is registered to
+   * another origin (kind or device). An id not registered yet is allowed, because a page
+   * subscribes before its hello so no command to it is lost, and a reattaching subscription must
+   * survive the moments after a link reconnect; ids are random per page load.
+   */
+  maySubscribe(viewerId: string, caller: WireCaller | undefined): boolean {
+    const entry = this.registry.get(viewerId);
+    if (!entry || sameOrigin(entry, viewerOrigin(caller))) return true;
+    this.logger?.warn('viewers: subscription refused for another viewer', { viewerId });
+    return false;
   }
 
   // Terminals.
 
-  claimPtySize(input: ClaimPtySizeInput): PtySize {
+  claimPtySize(input: ClaimPtySizeInput, caller: WireCaller | undefined): PtySize {
+    if (!this.authorize(input.viewerId, caller, 'claimPtySize')) {
+      throw new Error('This page is not a registered viewer.');
+    }
     return this.board.claim(input, {
       activeViewer: this.registry.active,
       isRegistered: (viewerId) => this.registry.has(viewerId),
@@ -247,12 +317,72 @@ export class ViewersService {
     return this.board.onChange(listener);
   }
 
+  /**
+   * The driver's terminal unmounted: forget the PTY's driver (followers see null and the next
+   * claim takes it). Ignored unless `viewerId` is the recorded driver and the caller is its page.
+   */
+  releasePtySize(input: ReleasePtySizeInput, caller: WireCaller | undefined): void {
+    if (this.board.get(input.sessionId)?.driver !== input.viewerId) return;
+    if (!this.authorize(input.viewerId, caller, 'releasePtySize')) return;
+    this.board.forget(input.sessionId);
+  }
+
+  /** The PTY exited: forget its driver and size (followers see null). */
+  forgetPty(sessionId: string): void {
+    this.board.forget(sessionId);
+  }
+
+  /**
+   * The registered entry for a viewer-keyed call, or null when the caller may not act for it.
+   * Kind and device must match; an owner call must come on the viewer's bound connection, or on
+   * another connection of its device once the bound one closed (which re-binds it).
+   */
+  private authorize(
+    viewerId: string,
+    caller: WireCaller | undefined,
+    what: string
+  ): ViewerEntry | null {
+    const entry = this.registry.get(viewerId);
+    if (!entry) return null;
+    const origin = viewerOrigin(caller);
+    if (!sameOrigin(entry, origin)) {
+      this.logger?.warn('viewers: call refused for another viewer', { viewerId, call: what });
+      return null;
+    }
+    if (origin.connectionId === null || entry.connectionId === origin.connectionId) return entry;
+    if (entry.connected) {
+      this.logger?.warn('viewers: call refused from another connection', { viewerId, call: what });
+      return null;
+    }
+    this.registry.rebind(viewerId, origin.connectionId);
+    return entry;
+  }
+
   // Hooks for the owner tier and the host window.
 
   /** An owner connection closed; its viewers have 30 s for a beat on another connection. */
   connectionClosed(connectionId: string): void {
     const affected = this.registry.connectionClosed(connectionId, this.clock.now());
     if (affected.length > 0) this.update();
+  }
+
+  /**
+   * An owner device was revoked: every viewer of it is dropped now (no 30 s grace) and the lease
+   * moves at once.
+   */
+  dropDevice(deviceId: string): void {
+    const dropped = this.registry.removeWhere((entry) => entry.deviceId === deviceId);
+    this.lease = cancelVacancy(this.lease, (vacancy) => vacancy.scope === deviceId);
+    if (dropped.length > 0) this.logger?.info('viewers: device dropped', { deviceId, dropped });
+    this.update();
+  }
+
+  /** Owner access was turned off: every owner viewer is dropped now and the lease moves at once. */
+  dropAllOwners(): void {
+    const dropped = this.registry.removeWhere((entry) => entry.kind !== 'host-window');
+    this.lease = cancelVacancy(this.lease, (vacancy) => vacancy.kind !== 'host-window');
+    if (dropped.length > 0) this.logger?.info('viewers: owner viewers dropped', { dropped });
+    this.update();
   }
 
   /** The host window closed or its renderer died: its viewer is dropped at once. */
@@ -373,6 +503,8 @@ export class ViewersService {
     const now = this.clock.now();
     const dropped = this.registry.sweep(now);
     if (dropped.length > 0) this.logger?.info('viewers: dropped', { viewerIds: dropped });
+    // A PTY sized by a viewer that is gone (reloaded, closed, dropped) has no driver any more.
+    this.board.dropGoneDrivers((viewerId) => this.registry.has(viewerId));
     const next = reconcileLease(this.lease, this.leaseInput());
     if (next !== this.lease) {
       this.applyLease(next);
