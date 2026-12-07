@@ -23,6 +23,7 @@ import {
   appContentSecurityPolicy,
   inlineScriptHashes,
   injectWebClientBoot,
+  isLoopbackHostHeader,
 } from './web-client-routes';
 
 const logger = { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() };
@@ -292,6 +293,19 @@ describe('web client routes', () => {
     expect(store.current().ownerDevices).toHaveLength(1);
   });
 
+  it('refuses a loopback request addressed to another name (DNS rebinding)', async () => {
+    await enable();
+    const port = host.split(':')[1];
+    const rebound = await send('POST', WEB_CLIENT_PATHS.pair, {
+      headers: { Host: `evil.example:${port}`, Origin: `http://evil.example:${port}` },
+      body: { code: await code(), deviceName: 'x' },
+    });
+    expect(rebound.status).toBe(403);
+    expect(
+      await upgradeStatus({ Host: `evil.example:${port}`, Origin: `http://evil.example:${port}` })
+    ).toBe(403);
+  });
+
   it('applies the owner network rule', async () => {
     await enable({ tailscaleOnly: true });
     const relayed = await send('POST', WEB_CLIENT_PATHS.pair, {
@@ -372,6 +386,17 @@ describe('web client routes', () => {
     await vi.waitFor(() => expect(second.disconnected).toHaveBeenCalled());
     expect(store.current().ownerDevices).toHaveLength(0);
     expect(await upgradeStatus({ Origin: origin(), Cookie: cookie })).toBe(401);
+  });
+});
+
+describe('isLoopbackHostHeader', () => {
+  it('accepts loopback names only', () => {
+    expect(isLoopbackHostHeader('127.0.0.1:7462')).toBe(true);
+    expect(isLoopbackHostHeader('localhost:7462')).toBe(true);
+    expect(isLoopbackHostHeader('[::1]:7462')).toBe(true);
+    expect(isLoopbackHostHeader('evil.example:7462')).toBe(false);
+    expect(isLoopbackHostHeader('127.0.0.1.evil.example')).toBe(false);
+    expect(isLoopbackHostHeader(undefined)).toBe(false);
   });
 });
 

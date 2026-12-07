@@ -103,7 +103,7 @@ export function encodeStructured(value: unknown): Uint8Array<ArrayBuffer> {
     if (object instanceof ArrayBuffer) {
       return { [TAG]: 'a', ...addBinary(new Uint8Array(object)) };
     }
-    if (object instanceof Date) return { [TAG]: 'd', v: object.getTime() };
+    if (object instanceof Date) return { [TAG]: 'd', v: String(object.getTime()) };
     if (object instanceof RegExp) return { [TAG]: 'r', s: object.source, f: object.flags };
     if (object instanceof Map) {
       const entries: unknown[] = [];
@@ -178,6 +178,9 @@ export function decodeStructured(message: Uint8Array): unknown {
   const text = new TextDecoder().decode(message.subarray(HEADER_BYTES, binaryStart));
   const binary = message.subarray(binaryStart);
 
+  // The encoder references each byte once, so copying more than the tail holds is malformed (and
+  // would let one message allocate without bound).
+  let copied = 0;
   const slice = (tagged: Tagged): ArrayBuffer => {
     const offset = tagged.o;
     const length = tagged.l;
@@ -192,6 +195,8 @@ export function decodeStructured(message: Uint8Array): unknown {
     ) {
       throw new StructuredCodecError('Binary reference out of range');
     }
+    copied += length;
+    if (copied > binary.byteLength) throw new StructuredCodecError('Binary data referenced twice');
     // Copy explicitly: a Node `Buffer`'s `slice` is a view into the whole message.
     const copy = new Uint8Array(length);
     copy.set(binary.subarray(offset, offset + length));

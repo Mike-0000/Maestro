@@ -448,9 +448,8 @@ export function createWebLink(deps: WebLinkDeps): WebLink {
       try {
         const answer = await readHostStatus();
         update({ host: hostSummary() });
-        if (admit(answer)) {
-          // Blocked or unpaired: the dial below waits until `pair`, `retryNow` or `takeOver`.
-        }
+        // Blocked or unpaired: the dial below then waits until `pair`, `retryNow` or `takeOver`.
+        admit(answer);
       } catch (error) {
         recordFailure(`The host is not reachable: ${describe(error)}`);
       }

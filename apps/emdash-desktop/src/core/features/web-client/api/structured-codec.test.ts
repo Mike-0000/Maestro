@@ -145,3 +145,24 @@ describe('structured codec', () => {
     expect([...decoded.data]).toEqual([5, 6, 7]);
   });
 });
+
+describe('structured codec limits', () => {
+  it('keeps an invalid Date invalid', () => {
+    const decoded = roundTrip({ when: new Date(Number.NaN) }) as { when: Date };
+    expect(decoded.when).toBeInstanceOf(Date);
+    expect(Number.isNaN(decoded.when.getTime())).toBe(true);
+  });
+
+  it('refuses a message that references the same bytes twice', () => {
+    const text = new TextEncoder().encode(
+      JSON.stringify([
+        { '~w': 'a', o: 0, l: 4 },
+        { '~w': 'a', o: 0, l: 4 },
+      ])
+    );
+    const message = new Uint8Array(4 + text.byteLength + 4);
+    new DataView(message.buffer).setUint32(0, text.byteLength);
+    message.set(text, 4);
+    expect(() => decodeStructured(message)).toThrow(/referenced twice/);
+  });
+});

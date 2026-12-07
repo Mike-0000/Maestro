@@ -91,6 +91,12 @@ export function createWebClientRoutes(options: WebClientRoutesOptions): WebClien
     | { refusal: WebClientRefusal; context: null }
     | { refusal: null; context: OwnerRequestContext } => {
     const context = classifyOwnerRequest(request);
+    // DNS rebinding: a page on another site whose name now resolves to 127.0.0.1 sends a matching
+    // Origin and Host. A direct loopback connection must therefore be addressed to a loopback name.
+    // (Through `tailscale serve` the name is the host's own: TLS would fail for any other.)
+    if (context.via === 'loopback' && !isLoopbackHostHeader(request.headers.host)) {
+      return { refusal: 'cross-origin', context: null };
+    }
     const refused = evaluateOwnerPolicy(context, options.settings());
     if (!refused) return { refusal: null, context };
     return { refusal: refused === 'origin-forbidden' ? 'cross-origin' : refused, context: null };
@@ -325,6 +331,9 @@ export function injectWebClientBoot(page: string): string {
     '<meta name="mobile-web-app-capable" content="yes" />',
     '<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />',
     '<meta name="apple-mobile-web-app-title" content="Maestro" />',
+    // The remote web app's icons, served by the same listener at its root.
+    '<link rel="icon" type="image/svg+xml" href="/icons/icon.svg" />',
+    '<link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" />',
   ].join('');
   const firstModule = page.search(/<script\b[^>]*type="module"/i);
   const withBoot =
@@ -367,6 +376,20 @@ export function appContentSecurityPolicy(scriptHashes: readonly string[]): strin
     "base-uri 'self'",
     "form-action 'none'",
   ].join('; ');
+}
+
+/** `Host` names this computer's loopback: `localhost`, `127.x.x.x` or `[::1]`, with any port. */
+export function isLoopbackHostHeader(host: string | undefined): boolean {
+  if (!host) return false;
+  let hostname: string;
+  try {
+    hostname = new URL(`http://${host}`).hostname.toLowerCase();
+  } catch {
+    return false;
+  }
+  if (hostname === 'localhost' || hostname.endsWith('.localhost')) return true;
+  if (hostname === '[::1]') return true;
+  return /^127(\.\d{1,3}){3}$/u.test(hostname);
 }
 
 function readCookie(request: IncomingMessage, name: string): string | undefined {
