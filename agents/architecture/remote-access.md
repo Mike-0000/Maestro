@@ -105,11 +105,12 @@ for the conversation and its worktree to reach the host's mirrors.
 
 ### Voice
 
-The conductor (grammar, routing, tools) runs in the host's window, against its canvas and task
-stores. A paired device is its remote microphone, speaker, and heads-up display
-(`remote.voice.*`, `remote-voice.ts`):
+The conductor (grammar, routing, tools) runs in the brain viewer (see
+[many viewers](client-mode.md#many-viewers)): the host's window, or an attached desktop client,
+which outranks it. A paired device is its remote microphone, speaker, and heads-up display
+(`remote.voice.*`, `remote-voice.ts`); paired devices are not viewers and cannot take the lease:
 
-- The window publishes the conductor's display through `remoteAccess.publishConductorState`
+- The brain publishes the conductor's display through `remoteAccess.publishConductorState`
   (`conductor/browser/remote-voice-bridge.ts`); devices read it as `voice.state`.
 - A device's words reach the window as `remoteAccess.conductorCommands` events and run through
   `handleUtterance` as typed input, so the reply is shown, not spoken, on the host, and the
@@ -139,7 +140,8 @@ proxy to a running listener.
 ## Web client (full UI in a browser)
 
 The web client is the desktop UI itself in a browser: a tablet opens `<listener>/app/` and gets
-what a [client-mode](client-mode.md) Maestro window gets, driving the host as its one owner client.
+what a [client-mode](client-mode.md) Maestro window gets, driving the host as an owner client
+beside the host window, other browsers and desktop clients.
 It is off unless owner access and `ownerAccess.webClients` ("Also allow browsers") are both on;
 until then every path below falls through to the listener's own handling.
 
@@ -158,8 +160,11 @@ browser /app/ ── same page ────────────────�
   `SameSite=Strict` cookie (`maestro_owner`). Unlike the owner tier, which refuses any `Origin`,
   these routes require one naming the request's own host; the owner network rule
   (`tailscaleOnly`, `allowedLogins`) applies unchanged. Connections join the same
-  `OwnerSessions` as a Maestro client's: one owner at a time, `busy`/takeover, the host window
-  suspended while attached, revocation and turning the setting off closing them.
+  `OwnerSessions` as a Maestro client's: every attached owner is served at once (tabs of one
+  browser coexist), the host window stays open, and revocation, signing out and turning the
+  setting off close the sockets and drop those viewers at once. Each tab is a `web-client`
+  viewer: the weakest holder of the brain lease, so normally a view that mirrors the conductor
+  and forwards input to the brain (see [many viewers](client-mode.md#many-viewers)).
 - A browser has no V8 serializer, so the link uses `core/features/web-client/api/structured-codec.ts`:
   JSON with tagged values (`undefined`, `Date`, `Map`, `Set`, `BigInt`, errors) and typed arrays in
   a binary tail, with the structured-clone failure rules of the V8 transport.
@@ -213,9 +218,10 @@ and service files: `scripts/release/maestro-linux-release.ts`, `apps/emdash-desk
 | `src/main/host/remote-access/host-controller.ts` | Contracts served to desktop and browser devices |
 | `src/main/host/remote-access/remote-control.ts` | Remote-control implementation |
 | `src/main/host/remote-access/remote-voice.ts` | Voice relay between devices, the voice service, and the window |
-| `src/core/features/conductor/browser/remote-voice-bridge.ts` | Publishes the conductor's display and runs device commands in the window |
+| `src/core/features/conductor/browser/remote-voice-bridge.ts` | Publishes the conductor's display and runs device commands, on the brain viewer only |
 | `src/main/host/remote-access/trigger-route.ts` | On-demand agent API on the listener |
-| `src/main/host/remote-access/owner/` | Owner tier: pairing, owner link, tunnels, window suspension |
+| `src/main/host/remote-access/owner/` | Owner tier: pairing, owner link, many attached owners, tunnels |
+| `src/core/features/viewers/` | Viewers of one host: brain lease, brain-view relay, PTY size driver |
 | `src/core/features/remote-access/` | Settings contract, controller, and page |
 | `src/remote-web/` | The web app |
 | `src/main/host/remote-access/owner/web-client-routes.ts` | Web client routes, cookie pairing, upgrade |
