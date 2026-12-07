@@ -216,6 +216,9 @@ export async function clientMain(): Promise<void> {
   registerDesktopWireControllers({ controllers, scope });
 
   const window = createMainWindow();
+  // A minimized or hidden client keeps beating to the host's viewers service and, when it holds
+  // the brain lease, keeps the conductor's timers running at full rate.
+  window.webContents.setBackgroundThrottling(false);
   // Keep "Maestro Client" in the title bar instead of the page's own title.
   window.on('page-title-updated', (event) => event.preventDefault());
   // The window hides itself on close (local behaviour); a client has no tray, so it quits.

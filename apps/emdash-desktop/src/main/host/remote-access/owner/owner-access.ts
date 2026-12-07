@@ -10,6 +10,7 @@ import type {
   RemoteAccessOwnerSettingsPatch,
   RemoteAccessPairing,
 } from '@core/features/remote-access/api/contract';
+import { viewersService } from '@core/features/viewers/node/viewers-service';
 import type {
   EmitNotificationDelivery,
   NotificationSink,
@@ -18,18 +19,14 @@ import type { ExternalOpener } from '@main/host/external-opener';
 import type { RemoteDevice, RemoteDeviceStore, RemoteOwnerAccessSettings } from '../device-store';
 import type { RemoteAccessRoute, RemoteAccessUpgradeRoute } from '../http-server';
 import { PairingCodes } from '../pairing';
-import {
-  createHostWindowSuspension,
-  type HostWindowPort,
-  type SuspensionClock,
-} from './host-window-suspension';
 import { evaluateOwnerPolicy, type OwnerRequestContext } from './owner-auth';
-import { createOwnerBridge } from './owner-bridge';
+import { createOwnerBridge, type OwnerBridgeViewers } from './owner-bridge';
 import { createOwnerDesktopFilter } from './owner-desktop-filter';
 import { createOwnerPairingRoute, ensureOwnerSetupToken } from './owner-pairing-route';
 import {
   OwnerSessions,
   systemOwnerClock,
+  type OwnerClientKind,
   type OwnerClock,
   type OwnerSessionDependencies,
 } from './owner-session';
@@ -46,8 +43,12 @@ import { createWebClientRoutes } from './web-client-routes';
 // and stored in `remote-access.json`) and an owner device pairs and attaches:
 //
 // - the routes and upgrade routes return false while it is off, so the listener answers 404;
-// - the window, notification sink and external opener are touched only on attach;
+// - the notification sink and external opener are touched only on attach;
 // - the setup-token file is created only once owner access is on.
+//
+// Any number of owner connections may be attached at once (desktop clients and browsers, from
+// one or many devices); the host's own window keeps running alongside them. Which renderer runs
+// the conductor is the viewers domain's brain lease, not this tier's concern.
 
 /** Changes every time this process starts; an owner client reloads when it sees a new one. */
 const HOST_BOOT_ID = randomUUID();
@@ -66,17 +67,19 @@ export type OwnerAccessDependencies = {
     registerSink(sink: NotificationSink): () => void;
     emitDelivery: EmitNotificationDelivery;
   };
-  /** Rebuilds the host's banner sink when the owner detaches. */
+  /** The host's own banner sink: kept showing while clients attach, alone again after. */
   createSystemSink?: (emitDelivery: EmitNotificationDelivery) => NotificationSink;
-  window: HostWindowPort;
+  /** This computer's own browser. */
+  defaultOpener: ExternalOpener;
   setExternalOpener(opener: ExternalOpener | undefined): void;
+  /** The host's viewers (the singleton when omitted): routing, and closed connections. */
+  viewers?: OwnerBridgeViewers & { connectionClosed(connectionId: string): void };
   /** Something the status shows changed. */
   onChanged(): void;
   logger: Logger;
   /** The host's updater for `session.hostUpdateState` / `requestHostUpdate`; unsupported without. */
   hostUpdates?: OwnerSessionDependencies['hostUpdates'];
-  clock?: OwnerClock & SuspensionClock;
-  restoreDelayMs?: number;
+  clock?: OwnerClock;
   hostBootId?: string;
   /** Where the web client's files are; without it, web clients are never served. */
   webClient?: { rendererRoot: string; bootRoot: string };
@@ -86,11 +89,11 @@ export type OwnerAccessDependencies = {
 export type OwnerTunnelAccess = {
   enabled(): boolean;
   gate: OwnerUpgradeGate;
-  /** The device holds the attached owner session. */
+  /** The device holds at least one attached owner session. */
   isAttached(deviceId: string): boolean;
   /**
-   * Registers something to close when the device is revoked, its session ends, owner access is
-   * turned off or narrowed past `context`, or the tier is disposed.
+   * Registers something to close when the device is revoked, its last attached session ends,
+   * owner access is turned off or narrowed past `context`, or the tier is disposed.
    */
   track(deviceId: string, context: OwnerRequestContext, close: () => void): Unsubscribe;
 };
@@ -127,16 +130,13 @@ export function createOwnerAccess(deps: OwnerAccessDependencies): OwnerAccess {
   let pairingExpiry: unknown;
   const tracked = new Set<TrackedResource>();
 
-  const suspension = createHostWindowSuspension({
-    window: deps.window,
-    logger: deps.logger,
-    clock,
-    restoreDelayMs: deps.restoreDelayMs,
-  });
+  const viewers = deps.viewers ?? viewersService;
   const bridge = createOwnerBridge({
     notifications: deps.notifications,
     createSystemSink: deps.createSystemSink,
+    defaultOpener: deps.defaultOpener,
     setExternalOpener: deps.setExternalOpener,
+    viewers,
     logger: deps.logger,
   });
   const sessions = new OwnerSessions({
@@ -145,37 +145,33 @@ export function createOwnerAccess(deps: OwnerAccessDependencies): OwnerAccess {
     skipBuildCheck: deps.skipBuildCheck,
     hostBootId: deps.hostBootId ?? HOST_BOOT_ID,
     hostInfo: deps.hostInfo,
-    brainEpoch: () => suspension.brainEpoch(),
-    bridge: bridge.controller,
+    bridge,
     desktop: createOwnerDesktopFilter(deps.desktopController),
     hostUpdates: deps.hostUpdates,
-    onActiveChanged: (active, previous) => {
-      if (active && !previous) {
-        suspension.onAttach();
-        bridge.install();
-      } else if (active) {
-        // A takeover: the window stays down and the bridge stays in place.
-        suspension.onAttach();
-      } else {
-        bridge.uninstall();
-        suspension.onDetach();
-        // Tunnels live only as long as an attached session.
-        closeTracked(() => true);
+    onAttachedChanged: ({ attached, left }) => {
+      if (attached.length > 0) bridge.install();
+      else bridge.uninstall();
+      // A device's tunnels live as long as it has an attached session.
+      if (left && !attached.some((owner) => owner.deviceId === left.deviceId)) {
+        closeTracked((resource) => resource.deviceId === left.deviceId);
       }
       deps.onChanged();
     },
+    onConnectionClosed: (connectionId) => viewers.connectionClosed(connectionId),
     logger: deps.logger,
     clock,
   });
   const gate = createOwnerUpgradeGate({ store: deps.store, settings, logger: deps.logger });
-  const openOwnerConnection = (
-    { device, context }: { device: RemoteDevice; context: OwnerRequestContext },
-    transport: WireTransport
-  ): void => {
-    sessions.open({ deviceId: device.id, deviceName: device.name, context }, transport);
-    transport.onDisconnect(() => deps.onChanged());
-    deps.onChanged();
-  };
+  const openOwnerConnection =
+    (client: OwnerClientKind) =>
+    (
+      { device, context }: { device: RemoteDevice; context: OwnerRequestContext },
+      transport: WireTransport
+    ): void => {
+      sessions.open({ deviceId: device.id, deviceName: device.name, context, client }, transport);
+      transport.onDisconnect(() => deps.onChanged());
+      deps.onChanged();
+    };
   const web = deps.webClient
     ? createWebClientRoutes({
         store: deps.store,
@@ -189,7 +185,7 @@ export function createOwnerAccess(deps: OwnerAccessDependencies): OwnerAccess {
         rendererRoot: deps.webClient.rendererRoot,
         bootRoot: deps.webClient.bootRoot,
         onPaired: () => deps.onChanged(),
-        onConnection: openOwnerConnection,
+        onConnection: openOwnerConnection('web'),
         onSignedOut: (deviceId) => {
           closeDevice(deviceId);
           deps.onChanged();
@@ -280,7 +276,7 @@ export function createOwnerAccess(deps: OwnerAccessDependencies): OwnerAccess {
       ...(web ? [web.route] : []),
     ],
     upgradeRoutes: [
-      createOwnerWireRoute({ enabled, gate, onConnection: openOwnerConnection }),
+      createOwnerWireRoute({ enabled, gate, onConnection: openOwnerConnection('desktop') }),
       createOwnerTunnelRoute({ access: tunnels, logger: deps.logger }),
       ...(web ? [web.upgradeRoute] : []),
     ],
@@ -316,21 +312,20 @@ export function createOwnerAccess(deps: OwnerAccessDependencies): OwnerAccess {
     tunnels,
     status() {
       const current = settings();
-      const attached = current.enabled ? sessions.attached() : null;
+      const attached = current.enabled ? sessions.attached() : [];
       return {
         enabled: current.enabled,
         tailscaleOnly: current.tailscaleOnly,
         allowedLogins: [...current.allowedLogins],
         webClients: current.webClients,
         pairing: current.enabled ? (pairing.current() ?? null) : null,
-        attachedClient: attached
-          ? {
-              deviceId: attached.deviceId,
-              clientName: attached.clientName,
-              clientPlatform: attached.clientPlatform,
-              since: attached.since,
-            }
-          : null,
+        attachedClients: attached.map((owner) => ({
+          deviceId: owner.deviceId,
+          clientName: owner.clientName,
+          clientPlatform: owner.clientPlatform,
+          client: owner.client,
+          since: owner.since,
+        })),
       };
     },
     connectionCount(deviceId) {
@@ -344,7 +339,6 @@ export function createOwnerAccess(deps: OwnerAccessDependencies): OwnerAccess {
     async dispose() {
       clock.clearTimeout(pairingExpiry);
       closeAll();
-      suspension.dispose();
       await bridge.dispose();
     },
   };

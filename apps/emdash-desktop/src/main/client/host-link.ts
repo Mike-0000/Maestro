@@ -342,13 +342,12 @@ export function createHostLink(deps: HostLinkDeps): HostLink {
       host: data.host.name,
       reattach: previous !== null,
     });
-    if (
-      previous &&
-      (previous.hostBootId !== data.hostBootId || previous.brainEpoch !== data.brainEpoch)
-    ) {
-      deps.log.info('client link: host changed since the last attach; reloading the renderer', {
-        hostRestarted: previous.hostBootId !== data.hostBootId,
-      });
+    // Only a host restart makes this renderer stale. `brainEpoch` is dormant (always 0): the
+    // host window runs alongside clients and the viewers lease decides who runs the conductor.
+    if (previous && previous.hostBootId !== data.hostBootId) {
+      deps.log.info(
+        'client link: the host restarted since the last attach; reloading the renderer'
+      );
       deps.onHostChanged?.();
     }
     resolveReady(hostClient);

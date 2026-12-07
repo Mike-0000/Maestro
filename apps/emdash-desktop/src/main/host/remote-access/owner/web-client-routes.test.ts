@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { connectWebSocketPipe, WebSocketHandshakeError } from '@emdash/wire/node';
 import { client, connect, WireError, type Controller } from '@emdash/wire/rpc';
-import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BuildIdentity } from '@core/features/client-mode/api/build-identity';
 import { ownerHostWireContract } from '@core/features/client-mode/api/owner-contract';
 import { structuredMessageTransport } from '@core/features/web-client/api/structured-transport';
@@ -17,7 +17,6 @@ import {
 import { RemoteDeviceStore } from '../device-store';
 import { createRemoteAccessHttpServer, type RemoteAccessHttpServer } from '../http-server';
 import { PairingCodes } from '../pairing';
-import type { HostWindowPort } from './host-window-suspension';
 import { createOwnerAccess, type OwnerAccess } from './owner-access';
 import {
   appContentSecurityPolicy,
@@ -49,7 +48,6 @@ describe('web client routes', () => {
   let owner: OwnerAccess;
   let http: RemoteAccessHttpServer;
   let host: string;
-  let windowPort: HostWindowPort & { destroy: Mock<() => void> };
   let desktop: Controller;
   const openLinks: Array<{ close(): void }> = [];
 
@@ -64,16 +62,6 @@ describe('web client routes', () => {
     await writeFile(join(bootRoot, 'web-boot.js'), 'console.log("boot");');
     store = new RemoteDeviceStore(join(directory, 'remote-access.json'));
     await store.load();
-    let windowState: { visible: boolean } | null = { visible: true };
-    windowPort = {
-      current: () => windowState,
-      destroy: vi.fn(() => {
-        windowState = null;
-      }),
-      restore: vi.fn(({ visible }: { visible: boolean }) => {
-        windowState = { visible };
-      }),
-    };
     desktop = {
       call: vi.fn(async (path: string) => {
         if (path === 'host.getPlatform') return 'linux';
@@ -98,11 +86,18 @@ describe('web client routes', () => {
       desktopController: desktop,
       notifications: { registerSink: () => () => {}, emitDelivery: vi.fn() },
       createSystemSink: () => ({ id: 'system', deliver: vi.fn() }),
-      window: windowPort,
+      defaultOpener: vi.fn(async () => {}),
       setExternalOpener: vi.fn(),
+      viewers: {
+        headless: false,
+        viewerOfConnection: () => null,
+        activeOwnerViewer: () => null,
+        hostWindowViewerId: () => null,
+        activeViewerId: () => null,
+        connectionClosed: () => {},
+      },
       onChanged: () => {},
       logger: logger as never,
-      restoreDelayMs: 40,
       webClient: { rendererRoot, bootRoot },
     });
     http = createRemoteAccessHttpServer({
@@ -378,8 +373,9 @@ describe('web client routes', () => {
       takeover: false,
     });
     expect(attached.success).toBe(true);
-    expect(windowPort.destroy).toHaveBeenCalled();
-    expect(owner.status().attachedClient?.clientName).toBe('iPad (Safari, web)');
+    expect(owner.status().attachedClients).toEqual([
+      expect.objectContaining({ clientName: 'iPad (Safari, web)', client: 'web' }),
+    ]);
     expect(await api.desktop.host.getPlatform(undefined)).toBe('linux');
     const echoed = (await connection.call('desktop.projects.echo', undefined)) as {
       bytes: Uint8Array;
@@ -387,6 +383,28 @@ describe('web client routes', () => {
     };
     expect([...echoed.bytes]).toEqual([1, 2]);
     expect(Object.hasOwn(echoed, 'none')).toBe(true);
+  });
+
+  it('serves two browsers with their own cookies on two live sockets', async () => {
+    await enable();
+    const first = await openWebLink(await pairBrowser());
+    const second = await openWebLink(await pairBrowser());
+    const attach = (clientName: string) => ({
+      build: BUILD,
+      clientName,
+      clientPlatform: 'web',
+      takeover: false,
+    });
+    expect((await first.api.session.attach(attach('iPad'))).success).toBe(true);
+    expect((await second.api.session.attach(attach('Laptop'))).success).toBe(true);
+    expect(await first.api.desktop.host.getPlatform(undefined)).toBe('linux');
+    expect(await second.api.desktop.host.getPlatform(undefined)).toBe('linux');
+    expect(first.disconnected).not.toHaveBeenCalled();
+    expect(owner.status().attachedClients.map((client) => client.clientName)).toEqual([
+      'iPad',
+      'Laptop',
+    ]);
+    expect(new Set(owner.status().attachedClients.map((client) => client.deviceId)).size).toBe(2);
   });
 
   it('closes web links when browsers are turned off, and on sign-out', async () => {

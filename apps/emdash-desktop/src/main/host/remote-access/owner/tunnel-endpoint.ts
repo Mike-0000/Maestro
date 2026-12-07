@@ -16,17 +16,17 @@ import type { OwnerTunnelAccess } from './owner-access';
 import { rejectUpgrade } from './owner-upgrade';
 
 // `GET /owner/tunnel?port=<1-65535>&family=4|6`: one TCP connection to this computer's loopback
-// for the attached owner client (its embedded browser previews dev servers that run here, and
+// for an attached owner client (its embedded browser previews dev servers that run here, and
 // OAuth redirects come back here). What it may reach is fixed by this file, not by the caller:
 //
 // - only an owner device that passed the owner gate (no Origin, the owner network rule, its
-//   bearer token) and holds the attached owner session;
+//   bearer token) and holds at least one attached owner session;
 // - only `127.0.0.1` or `::1`, chosen by `family`; the caller never names a host;
 // - never the port the request itself arrived on (this listener), so a tunnel cannot loop back
 //   into remote access and present itself as a direct loopback caller;
 // - at most `MAX_CONCURRENT_TUNNELS` at a time;
-// - every tunnel is tracked by the owner tier and closed when the device is revoked, its session
-//   ends, owner access is turned off or narrowed past it, or the tier is disposed.
+// - every tunnel is tracked by the owner tier and closed when the device is revoked, its last
+//   attached session ends, owner access is turned off or narrowed past it, or the tier is disposed.
 
 const DEFAULT_CONNECT_TIMEOUT_MS = 10_000;
 
