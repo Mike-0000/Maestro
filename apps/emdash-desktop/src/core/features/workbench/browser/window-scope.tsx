@@ -20,6 +20,11 @@ import {
   taskHostActionAvailability,
 } from '@core/features/tasks/api/browser/task-state/task-selectors';
 import { taskViewDef } from '@core/features/tasks/contributions/views';
+import {
+  brainRole,
+  canClaimConductor,
+  setConductorClaim,
+} from '@core/features/viewers/api/browser/brain-role';
 import { getVoiceStore } from '@core/features/voice/contributions/browser/app-stores';
 import { applyHistoryEntry } from '@core/features/workbench/browser/nav-buttons';
 import { useWorkspaceLayoutContext } from '@core/features/workbench/contributions/browser/layout-provider';
@@ -333,6 +338,21 @@ export function WindowScope({ children }: { readonly children: ReactNode }) {
     'claudeAccounts.switchDefault': () => ({
       availability: () => (canSwitchClaudeAccount() ? enabled : hidden),
       execute: (input) => void switchClaudeAccount(input?.accountId),
+    }),
+    'viewers.claimConductor': () => ({
+      availability: () => (canClaimConductor() ? enabled : hidden),
+      execute: () => {
+        void setConductorClaim(true).then(
+          () => toast('The conductor will run on this device'),
+          () => toast.error('Could not move the conductor here')
+        );
+      },
+    }),
+    'viewers.releaseConductor': () => ({
+      availability: () => (brainRole.isClaimant ? enabled : hidden),
+      execute: () => {
+        void setConductorClaim(false).catch(() => toast.error('Could not give the conductor back'));
+      },
     }),
     'voice.toggleListening': () => ({
       execute: () => void getVoiceStore().toggle(),

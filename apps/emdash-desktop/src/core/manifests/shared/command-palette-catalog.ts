@@ -2,6 +2,7 @@ import { CANVAS_COMMAND_PALETTE_ITEMS } from '@core/features/canvas/contribution
 import { CLAUDE_ACCOUNTS_COMMAND_PALETTE_ITEMS } from '@core/features/claude-accounts/contributions/palette';
 import { DEV_PERF_COMMAND_PALETTE_ITEMS } from '@core/features/dev-perf/contributions/palette';
 import { TASK_COMMAND_PALETTE_ITEMS } from '@core/features/tasks/contributions/palette';
+import { VIEWERS_COMMAND_PALETTE_ITEMS } from '@core/features/viewers/contributions/palette';
 import { VOICE_COMMAND_PALETTE_ITEMS } from '@core/features/voice/contributions/palette';
 import { WORKBENCH_COMMAND_PALETTE_ITEMS } from '@core/features/workbench/contributions/palette';
 import { defineCommandPaletteCatalog } from '@core/primitives/palette/api';
@@ -13,6 +14,7 @@ export const COMMAND_PALETTE_CATALOG = defineCommandPaletteCatalog(COMMAND_CATAL
   ...CANVAS_COMMAND_PALETTE_ITEMS,
   ...VOICE_COMMAND_PALETTE_ITEMS,
   ...CLAUDE_ACCOUNTS_COMMAND_PALETTE_ITEMS,
+  ...VIEWERS_COMMAND_PALETTE_ITEMS,
   ...DEV_PERF_COMMAND_PALETTE_ITEMS,
 ] as const);
 

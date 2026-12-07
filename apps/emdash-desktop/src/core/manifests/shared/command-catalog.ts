@@ -7,6 +7,7 @@ import {
   TASK_COMMAND_DEFS,
   TASK_LIST_COMMAND_DEFS,
 } from '@core/features/tasks/contributions/commands';
+import { VIEWERS_COMMAND_DEFS } from '@core/features/viewers/contributions/commands';
 import { VOICE_COMMAND_DEFS } from '@core/features/voice/contributions/commands';
 import { WORKBENCH_COMMAND_DEFS } from '@core/features/workbench/contributions/commands';
 import { defineCommandCatalog } from '@core/primitives/commands/api';
@@ -21,6 +22,7 @@ export const COMMAND_CATALOG = defineCommandCatalog([
   ...CANVAS_COMMAND_DEFS,
   ...VOICE_COMMAND_DEFS,
   ...CLAUDE_ACCOUNTS_COMMAND_DEFS,
+  ...VIEWERS_COMMAND_DEFS,
 ] as const);
 
 export type CommandId = (typeof COMMAND_CATALOG.defs)[number]['id'];

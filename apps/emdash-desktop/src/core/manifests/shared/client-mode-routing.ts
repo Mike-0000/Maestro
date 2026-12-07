@@ -101,6 +101,10 @@ export const clientModeRouting = {
   conductor: FORWARD,
   talk: FORWARD,
   markdownViewer: FORWARD,
+  viewers: {
+    ...FORWARD,
+    note: "The host's main process keeps every viewer and the brain lease; never on paired devices.",
+  },
 } as const satisfies Record<DesktopDomain, ClientModeRoute>;
 
 const routes: Readonly<Record<string, ClientModeRoute>> = clientModeRouting;

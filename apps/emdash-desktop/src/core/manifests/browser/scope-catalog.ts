@@ -4,6 +4,7 @@ import { DEV_PERF_COMMAND_DEFS } from '@core/features/dev-perf/contributions/com
 import { fileTreeScope } from '@core/features/editor/contributions/scopes';
 import { settingsScope } from '@core/features/settings/contributions/scopes';
 import { taskListScope, taskViewScope } from '@core/features/tasks/contributions/scopes';
+import { VIEWERS_COMMAND_DEFS } from '@core/features/viewers/contributions/commands';
 import { VOICE_COMMAND_DEFS } from '@core/features/voice/contributions/commands';
 import {
   defineWindowScope,
@@ -20,6 +21,7 @@ export const windowScope = defineWindowScope([
   ...CANVAS_COMMAND_DEFS,
   ...VOICE_COMMAND_DEFS,
   ...CLAUDE_ACCOUNTS_COMMAND_DEFS,
+  ...VIEWERS_COMMAND_DEFS,
 ]);
 
 export const SCOPE_CATALOG = [
