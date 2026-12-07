@@ -1,5 +1,5 @@
 import type Anthropic from '@anthropic-ai/sdk';
-import { comparer, makeAutoObservable, observable, reaction, runInAction, toJS } from 'mobx';
+import { comparer, makeAutoObservable, observable, reaction, runInAction } from 'mobx';
 import type {
   AgentTileEntry,
   CanvasStore,
@@ -298,6 +298,7 @@ import {
   startAgentSession,
   type SpawnResult,
 } from './spawn';
+import { plainJson } from './view/plain';
 import type { ConductorViewLink } from './view/view-link';
 
 /** The developer opened the microphone, or closed it without anything to hand on. */
@@ -7322,7 +7323,7 @@ export class ConductorStore {
     const pending = this.pending;
     const current = this.calls.current;
     const plainCall = ({ onShown: _onShown, ...call }: Call) => call;
-    return toJS({
+    return plainJson({
       phase: this.phase,
       activity: this.activity,
       lastUtterance: this.lastUtterance,

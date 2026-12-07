@@ -11,6 +11,7 @@ import {
   type MirrorHandle,
 } from '@core/features/viewers/api/browser/relay';
 import type { ViewerNotice, ViewersSendError } from '@core/features/viewers/api/schemas';
+import { plainJson } from './plain';
 
 /**
  * What the conductor's stores need of the viewers domain: whether this page is the brain, and the
@@ -61,7 +62,8 @@ export function createConductorViewLink(): ConductorViewLink {
     get holderId() {
       return brainRole.state?.holder ?? null;
     },
-    publish: publishMirror,
+    // Whatever a store hands over, the relay gets a plain copy it can clone.
+    publish: (channel, key, value) => publishMirror(channel, key, plainJson(value)),
     mirror: (channel, key, parse) => mirror(channel, key, { parse }),
     send: sendToBrain,
     onCommand: onBrainCommand,

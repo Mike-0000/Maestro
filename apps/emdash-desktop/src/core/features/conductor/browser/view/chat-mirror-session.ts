@@ -1,4 +1,4 @@
-import { reaction, toJS } from 'mobx';
+import { reaction } from 'mobx';
 import { log } from '@core/primitives/logging/browser/logger';
 import {
   CHAT_DISPLAY_CHANNEL,
@@ -10,11 +10,12 @@ import {
   type ConductorViewCommand,
 } from '../../api/view-relay';
 import { ChatConductorSession, type ChatConductorPorts } from '../chat-conductor/session';
+import { plainJson } from './plain';
 import type { ConductorViewLink } from './view-link';
 
 /** What a view's copy of the brain's session shows (the brain publishes it per task). */
 export function buildChatConductorDisplay(session: ChatConductorSession): ChatConductorDisplay {
-  const display: ChatConductorDisplay = toJS({
+  const display: ChatConductorDisplay = plainJson({
     status: session.status,
     busy: session.busy,
     activity: session.activity,

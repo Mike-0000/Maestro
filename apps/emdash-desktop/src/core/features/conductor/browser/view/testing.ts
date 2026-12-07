@@ -63,8 +63,12 @@ export function fakeViewerHub(): FakeViewerHub {
         },
         publish(channel, key, value) {
           if (!isBrain()) return;
+          // The host's transport structured-clones what it is given (a proxy in it fails here
+          // too), and sends it on as JSON.
           const json =
-            value === null || value === undefined ? null : JSON.parse(JSON.stringify(value));
+            value === null || value === undefined
+              ? null
+              : JSON.parse(JSON.stringify(structuredClone(value)));
           runInAction(() => values.set(id(channel, key), json));
         },
         mirror<T>(channel: string, key: string, parse: (value: unknown) => T | null) {

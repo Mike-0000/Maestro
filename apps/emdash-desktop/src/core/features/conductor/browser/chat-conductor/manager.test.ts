@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { CanvasStore } from '@core/features/canvas/api/browser/stores/canvas-store';
 import type { ConductorStatus } from '../../api/contract';
 import { CHAT_DISPLAY_CHANNEL, CHAT_INDEX_CHANNEL } from '../../api/view-relay';
+import { buildChatConductorDisplay } from '../view/chat-mirror-session';
 import { fakeViewerHub } from '../view/testing';
 import { ChatConductorManager } from './manager';
 
@@ -313,6 +314,40 @@ describe('with several viewers', () => {
     expect(client.claimDecisions.mock.calls.length).toBe(claimsBefore);
     stop();
     view.dispose();
+    brain.dispose();
+  });
+
+  it('publishes a chat conductor that structured-clones, entries and status included', async () => {
+    const hub = fakeViewerHub();
+    const brain = viewer(hub, 'brain');
+    hub.grant('brain');
+    const stop = brain.activateBrain();
+    const real = brain.session('task-login');
+    await real.attach();
+    runInAction(() => {
+      real.status = observable({
+        state: 'working',
+        headline: 'Fixing login',
+      }) as typeof real.status;
+      real.entries = [
+        observable({
+          kind: 'developer',
+          id: 'e1',
+          at: '2026-12-07T10:00:00Z',
+          text: 'why?',
+          images: ['a.png'],
+        }),
+        observable({ kind: 'conductor', id: 'e2', at: '2026-12-07T10:00:01Z', text: 'Because.' }),
+      ] as typeof real.entries;
+    });
+    const cloned = structuredClone(buildChatConductorDisplay(real));
+    expect(cloned.status).toEqual({ state: 'working', headline: 'Fixing login' });
+    expect(cloned.entries).toHaveLength(2);
+    expect(hub.published(CHAT_DISPLAY_CHANNEL, 'task-login')).toMatchObject({
+      status: { headline: 'Fixing login' },
+      entries: [{ id: 'e1', images: ['a.png'] }, { id: 'e2' }],
+    });
+    stop();
     brain.dispose();
   });
 

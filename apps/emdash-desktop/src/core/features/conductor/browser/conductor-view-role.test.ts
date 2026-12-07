@@ -215,15 +215,13 @@ function page(hub: FakeViewerHub, viewerId: string, entries: AgentTileEntry[]): 
 function promote(hub: FakeViewerHub, viewerId: string, brain: Page): () => void {
   hub.grant(viewerId);
   const stop = brain.store.activateBrain();
-  const unregister = hub
-    .link(viewerId)
-    .onCommand(
-      CONDUCTOR_COMMAND_CHANNEL,
-      createConductorCommandHandler({
-        conductor: brain.store,
-        chats: { sessionForCommand: vi.fn() },
-      })
-    );
+  const unregister = hub.link(viewerId).onCommand(
+    CONDUCTOR_COMMAND_CHANNEL,
+    createConductorCommandHandler({
+      conductor: brain.store,
+      chats: { sessionForCommand: vi.fn() },
+    })
+  );
   return () => {
     unregister();
     stop();
@@ -880,5 +878,106 @@ describe('review fixes', () => {
     await settle();
     expect(view.store.error?.message).toMatch(/No device is running the conductor/);
     view.store.dispose();
+  });
+});
+
+describe('what the brain publishes', () => {
+  it('structured-clones with every optional field set from live observable state', () => {
+    const hub = fakeViewerHub();
+    const brain = page(hub, 'brain', [agent('atlas')]);
+    hub.grant('brain');
+    const stop = brain.store.activateBrain();
+    const call = (id: string) => ({
+      id,
+      conversationId: 'conv-atlas',
+      agentName: 'Atlas',
+      kind: 'question' as const,
+      text: 'Atlas asks: which branch?',
+      urgency: 0.5,
+      at: Date.now(),
+      onShown: () => {},
+    });
+    runInAction(() => {
+      brain.store.phase = 'acting';
+      brain.store.activity = 'Sending';
+      brain.store.reply = 'Sent.';
+      brain.store.replyAt = Date.now();
+      brain.store.replyOrigin = { viewerId: 'view', speak: true };
+      brain.store.error = { kind: 'rate-limited', message: 'Slow down.' };
+      brain.store.pending = {
+        id: 9,
+        label: 'Close Atlas',
+        kind: 'confirm',
+        startedAt: Date.now(),
+        durationMs: 30_000,
+        armedAt: Number.POSITIVE_INFINITY,
+        held: true,
+        detail: 'Closes the window',
+      };
+      brain.store.investigation = {
+        target: 'demo',
+        questions: ['Where is login?'],
+        step: 'Reading auth.ts',
+        startedAt: Date.now(),
+      };
+      brain.store.lastInvestigation = {
+        model: 'scout',
+        folderName: 'demo',
+        outcomes: [
+          {
+            status: 'answered',
+            question: 'Where is login?',
+            answer: 'auth.ts',
+            found: 'yes',
+            evidence: [{ path: 'auth.ts', lines: '1-4', why: 'defines login' }],
+            durationMs: 10,
+            costUsd: 0,
+            denied: 0,
+          },
+        ],
+      } as unknown as ConductorStore['lastInvestigation'];
+      brain.store.calls.current = {
+        call: call('call-1'),
+        state: 'on-line',
+        until: Date.now() + 8_000,
+        spoken: true,
+      };
+      brain.store.calls.waiting.push(call('call-2'));
+      brain.store.plans.plan = {
+        id: 'plan-1',
+        goal: 'Split the login work',
+        projectId: 'proj',
+        projectName: 'demo',
+        status: 'proposed',
+        createdAt: Date.now(),
+        subtasks: [
+          {
+            title: 'API',
+            provider: 'claude',
+            prompt: 'Build the API',
+            owned_paths: ['api/**'],
+            state: 'pending',
+            size: 'small',
+          },
+        ],
+      };
+    });
+    const display = (brain.store as unknown as { buildDisplay(): unknown }).buildDisplay();
+    const cloned = structuredClone(display) as Record<string, unknown>;
+    expect(cloned).toMatchObject({
+      error: { message: 'Slow down.' },
+      replyOrigin: { viewerId: 'view', speak: true },
+      pending: { id: 9, armedAt: null },
+      investigation: { questions: ['Where is login?'] },
+      calls: { current: { call: { id: 'call-1' } }, waiting: [{ id: 'call-2' }] },
+      plan: { plan: { id: 'plan-1', status: 'proposed' } },
+    });
+    // It went through the (cloning) relay, and the published value parses for the views.
+    expect(hub.published(CONDUCTOR_DISPLAY_CHANNEL, '')).toMatchObject({
+      error: { message: 'Slow down.' },
+      plan: { plan: { id: 'plan-1' } },
+    });
+    stop();
+    brain.store.dispose();
   });
 });
