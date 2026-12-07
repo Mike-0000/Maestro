@@ -210,6 +210,13 @@ export function isAttentionNotification(
   return nt != null && ATTENTION_NOTIFICATION_TYPES.has(nt);
 }
 
+/** Whether a reply ends by asking something: its last sentence ends in a question mark. */
+export function endsInQuestion(reply: string): boolean {
+  // Closing quotes, brackets and Markdown emphasis may follow the mark.
+  const text = reply.replace(/[\s*_`"'”’)\]]+$/u, '');
+  return text.endsWith('?') || text.endsWith('？');
+}
+
 /**
  * A sub-agent running inside the agent's session. Lenient on purpose (no length limits): one bad
  * entry must not fail the parse of every agent's state; producers bound and redact the label.

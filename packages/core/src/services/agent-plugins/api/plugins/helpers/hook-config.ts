@@ -89,9 +89,13 @@ export function hookMapFromConfig(
 
 // ── Entry builders ─────────────────────────────────────────────────────────
 
-/** Claude/Codex-style nested entry: `{ hooks: [{ type: 'command', command }] }` */
-export function buildNestedEntry(command: string): Record<string, unknown> {
-  return { hooks: [{ type: 'command', command }] };
+/**
+ * Claude/Codex-style nested entry: `{ hooks: [{ type: 'command', command }] }`, with the
+ * `matcher` that limits a tool event to the tools it names when one is given.
+ */
+export function buildNestedEntry(command: string, matcher?: string): Record<string, unknown> {
+  const hooks = [{ type: 'command', command }];
+  return matcher === undefined ? { hooks } : { matcher, hooks };
 }
 
 /** Copilot-style flat entry: `{ type: 'command', command }` */
@@ -129,7 +133,7 @@ export function mergeMinimalEntries(
 
 // ── Generic hook config builders ────────────────────────────────────────────
 
-type HookSpec = { hookKey: string; command: string };
+type HookSpec = { hookKey: string; command: string; matcher?: string };
 type FlatTomlHookConfigOptions = {
   beforeWrite?: (fs: PluginFs) => Promise<void>;
   afterWrite?: (fs: PluginFs) => Promise<string[]>;
@@ -199,8 +203,8 @@ export function buildNestedJsonHookConfig(configPath: string, hookSpecs: HookSpe
     [...specsByHookKey].every(([hookKey, specs]) => {
       const entries = Array.isArray(hooks[hookKey]) ? hooks[hookKey] : [];
       const serializedEntries = entries.map((entry) => JSON.stringify(entry));
-      return specs.every(({ command }) =>
-        serializedEntries.includes(JSON.stringify(buildNestedEntry(command)))
+      return specs.every(({ command, matcher }) =>
+        serializedEntries.includes(JSON.stringify(buildNestedEntry(command, matcher)))
       );
     });
 
@@ -217,7 +221,7 @@ export function buildNestedJsonHookConfig(configPath: string, hookSpecs: HookSpe
         const existing = Array.isArray(hooks[hookKey]) ? hooks[hookKey] : [];
         hooks[hookKey] = [
           ...filterUserHooks(existing),
-          ...specs.map(({ command }) => buildNestedEntry(command)),
+          ...specs.map(({ command, matcher }) => buildNestedEntry(command, matcher)),
         ];
       }
       await writeJsonConfig(fs, configPath, { ...config, hooks });
