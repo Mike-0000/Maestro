@@ -886,6 +886,22 @@ describe('TuiAgentStates', () => {
       expect(state()?.status).toBe('working');
     });
 
+    it('keeps a shown question a question when its notice calls it a permission prompt', () => {
+      const { tracker, state } = setup();
+      tracker.applyCanonicalEvent('conv-1', 'claude', start);
+      tracker.applyCanonicalEvent('conv-1', 'claude', shown('elicitation_dialog'));
+      tracker.applyCanonicalEvent('conv-1', 'claude', prompt('permission_prompt'));
+      expect(state()?.notificationType).toBe('elicitation_dialog');
+
+      // So Enter, which may only move on to the next question, does not clear it.
+      tracker.markInputSubmitted('conv-1', claude, '\r');
+      vi.advanceTimersByTime(10_000);
+      expect(state()).toMatchObject({
+        status: 'awaiting-input',
+        notificationType: 'elicitation_dialog',
+      });
+    });
+
     it('drops the delayed notice of a prompt dismissed with Esc', () => {
       const { tracker, state } = setup();
       tracker.applyCanonicalEvent('conv-1', 'claude', start);

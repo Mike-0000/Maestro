@@ -230,10 +230,12 @@ export class TuiAgentStates {
     }
     // The provider announced this prompt when it appeared, and the developer answered it before
     // this delayed notice came: it would put back a prompt that is gone.
+    // While that prompt still shows, the notice only repeats it, and less exactly: Claude's notice
+    // for a question says permission_prompt.
     if (
       (event.notificationType === 'permission_prompt' ||
         event.notificationType === 'elicitation_dialog') &&
-      this.reportsAnsweredPrompt(conversationId)
+      (this.reportsAnsweredPrompt(conversationId) || this.showsReportedPrompt(conversationId))
     ) {
       return;
     }
@@ -296,6 +298,16 @@ export class TuiAgentStates {
     const prompt = this.promptTimes.get(conversationId);
     if (prompt?.answeredAt === undefined) return false;
     return this.now() - prompt.answeredAt < ANSWERED_PROMPT_NOTICE_MS;
+  }
+
+  /** True while a prompt the provider reported is showing, unanswered. */
+  private showsReportedPrompt(conversationId: string): boolean {
+    const prompt = this.promptTimes.get(conversationId);
+    return (
+      prompt !== undefined &&
+      prompt.answeredAt === undefined &&
+      blockedOn(this.current(conversationId)) !== undefined
+    );
   }
 
   /** Records that the agent's terminal printed something. */
