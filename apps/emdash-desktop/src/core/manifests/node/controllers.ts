@@ -87,6 +87,7 @@ import {
   createUpdatesWireController,
   type UpdateOperations,
 } from '@core/features/updates/node/wire-controller';
+import { viewersService } from '@core/features/viewers/node/viewers-service';
 import { createViewersWireController } from '@core/features/viewers/node/wire-controller';
 import { createVoiceWireController } from '@core/features/voice/node/wire-controller';
 import {
@@ -353,6 +354,7 @@ export const desktopNodeControllers = {
         terminalShell,
         workspaceIdentity,
         resolveSessionGitCredentials: gitCredentials.resolveSessionSpec,
+        ptySizes: viewersService,
       }),
   },
   mementos: {
