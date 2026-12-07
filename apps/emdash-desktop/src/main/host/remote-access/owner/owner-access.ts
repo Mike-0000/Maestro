@@ -72,8 +72,8 @@ export type OwnerAccessDependencies = {
   /** This computer's own browser. */
   defaultOpener: ExternalOpener;
   setExternalOpener(opener: ExternalOpener | undefined): void;
-  /** The host's viewers (the singleton when omitted): routing, and closed connections. */
-  viewers?: OwnerBridgeViewers & { connectionClosed(connectionId: string): void };
+  /** The host's viewers (the singleton when omitted): routing, and connections that went away. */
+  viewers?: OwnerAccessViewers;
   /** Something the status shows changed. */
   onChanged(): void;
   logger: Logger;
@@ -83,6 +83,16 @@ export type OwnerAccessDependencies = {
   hostBootId?: string;
   /** Where the web client's files are; without it, web clients are never served. */
   webClient?: { rendererRoot: string; bootRoot: string };
+};
+
+/** What the owner tier tells the viewers domain, besides what the bridge reads. */
+export type OwnerAccessViewers = OwnerBridgeViewers & {
+  /** A connection closed; its viewers get the reconnect grace. */
+  connectionClosed(connectionId: string): void;
+  /** The device was revoked or signed out: its viewers go at once, no grace. */
+  dropDevice(deviceId: string): void;
+  /** Owner access went off: every owner viewer goes at once. */
+  dropAllOwners(): void;
 };
 
 /** What the tunnel endpoint (`tunnel-endpoint.ts`) needs from the owner tier. */
@@ -114,7 +124,7 @@ export type OwnerAccess = {
   connectionCount(deviceId: string): number;
   /** Closes the device's Wire links and tunnels (revocation). */
   closeDevice(deviceId: string): void;
-  /** Closes every owner socket (the listener is stopping). */
+  /** Closes every owner socket (the listener is stopping); viewers keep the reconnect grace. */
   closeAll(): void;
   notifyHostQuitting(reason: 'update' | 'quit'): void;
   dispose(): Promise<void>;
@@ -234,24 +244,38 @@ export function createOwnerAccess(deps: OwnerAccessDependencies): OwnerAccess {
     }
   }
 
+  /** Revocation or sign-out: the device's sockets, tunnels and viewers all go now. */
   function closeDevice(deviceId: string): void {
     sessions.closeDevice(deviceId);
     closeTracked((resource) => resource.deviceId === deviceId);
+    viewers.dropDevice(deviceId);
   }
 
-  function closeAll(): void {
+  /**
+   * Closes every owner socket and tunnel. With `dropViewers` (owner access off, disposal) their
+   * viewers go at once; without (the listener restarting) clients keep the reconnect grace.
+   */
+  function closeAll(options: { dropViewers: boolean }): void {
     sessions.closeAll();
     closeTracked(() => true);
+    if (options.dropViewers) viewers.dropAllOwners();
   }
 
   /** Closes what the current settings no longer admit. */
   function enforceSettings(): void {
     const current = settings();
     if (!current.enabled) {
-      closeAll();
+      closeAll({ dropViewers: true });
       return;
     }
-    if (!current.webClients) web?.closeAll();
+    if (!current.webClients) {
+      // Browsers turned off: their viewers go at once, the desktop clients stay.
+      const webDevices = new Set(
+        sessions.closeWhere((identity) => identity.client === 'web').map((id) => id.deviceId)
+      );
+      web?.closeAll();
+      for (const deviceId of webDevices) viewers.dropDevice(deviceId);
+    }
     const refused = (context: OwnerRequestContext) =>
       evaluateOwnerPolicy(context, current) !== null;
     sessions.closeWhere((identity) => refused(identity.context));
@@ -334,11 +358,11 @@ export function createOwnerAccess(deps: OwnerAccessDependencies): OwnerAccess {
       return count;
     },
     closeDevice,
-    closeAll,
+    closeAll: () => closeAll({ dropViewers: false }),
     notifyHostQuitting: (reason) => sessions.notifyHostQuitting(reason),
     async dispose() {
       clock.clearTimeout(pairingExpiry);
-      closeAll();
+      closeAll({ dropViewers: true });
       await bridge.dispose();
     },
   };

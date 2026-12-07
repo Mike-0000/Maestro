@@ -85,6 +85,7 @@ function setup(
     acquireLive: () => null,
   };
   const changes: OwnerAttachedChange[] = [];
+  const bridgeConnect = vi.fn(() => bridge);
   const closedConnections: string[] = [];
   const time = manualClock();
   const sessions = new OwnerSessions({
@@ -99,7 +100,7 @@ function setup(
       arch: 'x64',
       homeDir: '/home/me',
     }),
-    bridge: { connect: () => bridge },
+    bridge: { connect: bridgeConnect },
     desktop: createOwnerDesktopFilter(desktop),
     hostUpdates: options.hostUpdates,
     onAttachedChanged: (change) => changes.push(change),
@@ -134,6 +135,7 @@ function setup(
     sessions,
     desktop,
     bridge,
+    bridgeConnect,
     changes,
     closedConnections,
     time,
@@ -156,7 +158,7 @@ describe('owner sessions', () => {
   afterEach(() => vi.clearAllMocks());
 
   it('answers nothing under desktop or bridge until attach succeeded', async () => {
-    const { open, desktop, bridge } = setup();
+    const { open, desktop, bridge, bridgeConnect } = setup();
     const { connection, api } = open('device-a');
 
     expect(await api.session.ping()).toEqual({ at: 1_000 });
@@ -169,6 +171,10 @@ describe('owner sessions', () => {
     expect(desktop.call).not.toHaveBeenCalled();
     expect(desktop.acquireLive).not.toHaveBeenCalled();
     expect(bridge.call).not.toHaveBeenCalled();
+    // No bridge mount exists for an unattached connection.
+    expect(bridgeConnect).not.toHaveBeenCalled();
+    await api.session.attach(attachInput());
+    expect(bridgeConnect).toHaveBeenCalledTimes(1);
   });
 
   it('answers the host-update verbs before attach, even for a mismatched build', async () => {

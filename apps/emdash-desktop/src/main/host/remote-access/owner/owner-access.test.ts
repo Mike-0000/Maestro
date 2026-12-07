@@ -38,6 +38,8 @@ describe('owner access', () => {
   let http: RemoteAccessHttpServer;
   let base: string;
   let connectionClosed: Mock<(connectionId: string) => void>;
+  let dropDevice: Mock<(deviceId: string) => void>;
+  let dropAllOwners: Mock<() => void>;
   let defaultOpener: Mock<ExternalOpener>;
   let sinks: Map<string, NotificationSink>;
   let registerSink: Mock<(sink: NotificationSink) => () => void>;
@@ -53,6 +55,8 @@ describe('owner access', () => {
     await store.load();
     ordinaryPairing = new PairingCodes();
     connectionClosed = vi.fn();
+    dropDevice = vi.fn();
+    dropAllOwners = vi.fn();
     defaultOpener = vi.fn(async () => {});
     sinks = new Map([['system', { id: 'system', deliver: vi.fn() }]]);
     registerSink = vi.fn((sink: NotificationSink) => {
@@ -96,6 +100,8 @@ describe('owner access', () => {
         hostWindowViewerId: () => null,
         activeViewerId: () => null,
         connectionClosed,
+        dropDevice,
+        dropAllOwners,
       },
       onChanged: () => {
         changes += 1;
@@ -414,6 +420,8 @@ describe('owner access', () => {
 
       owner.closeAll();
       await vi.waitFor(() => expect(setExternalOpener).toHaveBeenLastCalledWith(undefined));
+      // The listener stopping keeps the clients' reconnect grace.
+      expect(dropAllOwners).not.toHaveBeenCalled();
       // The host's own banner sink is back.
       expect(sinks.get('system')).toBeDefined();
       expect(owner.status().attachedClients).toEqual([]);
@@ -464,6 +472,9 @@ describe('owner access', () => {
       await vi.waitFor(() => expect(disconnected).toHaveBeenCalled());
       expect(kept.disconnected).not.toHaveBeenCalled();
       expect(owner.status().attachedClients).toHaveLength(1);
+      // Its viewers go now instead of waiting out the reconnect grace.
+      expect(dropDevice).toHaveBeenCalledExactlyOnceWith(deviceId);
+      expect(dropAllOwners).not.toHaveBeenCalled();
       expect(await dialStatus(OWNER_PATHS.wire, { Authorization: `Bearer ${token}` })).toBe(401);
     });
 
@@ -483,6 +494,7 @@ describe('owner access', () => {
       await vi.waitFor(() => expect(disconnected).toHaveBeenCalled());
       await vi.waitFor(() => expect(second.disconnected).toHaveBeenCalled());
       expect(closeTunnel).toHaveBeenCalledTimes(1);
+      expect(dropAllOwners).toHaveBeenCalledTimes(1);
       expect(owner.status().pairing).toBeNull();
       expect(await dialStatus(OWNER_PATHS.wire, { Authorization: `Bearer ${token}` })).toBe(404);
     });

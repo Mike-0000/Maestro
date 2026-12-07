@@ -49,6 +49,7 @@ describe('web client routes', () => {
   let http: RemoteAccessHttpServer;
   let host: string;
   let desktop: Controller;
+  let dropDevice: ReturnType<typeof vi.fn<(deviceId: string) => void>>;
   const openLinks: Array<{ close(): void }> = [];
 
   beforeEach(async () => {
@@ -71,6 +72,7 @@ describe('web client routes', () => {
       resolveLive: () => null,
       acquireLive: () => null,
     };
+    dropDevice = vi.fn();
     owner = createOwnerAccess({
       store,
       dataDirectory: directory,
@@ -95,6 +97,8 @@ describe('web client routes', () => {
         hostWindowViewerId: () => null,
         activeViewerId: () => null,
         connectionClosed: () => {},
+        dropDevice,
+        dropAllOwners: vi.fn(),
       },
       onChanged: () => {},
       logger: logger as never,
@@ -419,6 +423,9 @@ describe('web client routes', () => {
     });
     await owner.operations.setOwnerAccess({ webClients: false });
     await vi.waitFor(() => expect(first.disconnected).toHaveBeenCalled());
+    // The browser's viewers go at once.
+    expect(dropDevice).toHaveBeenCalledTimes(1);
+    const browserDevice = dropDevice.mock.calls[0]![0];
 
     await owner.operations.setOwnerAccess({ webClients: true });
     const second = await openWebLink(cookie);
@@ -428,6 +435,8 @@ describe('web client routes', () => {
     expect(signout.status).toBe(204);
     expect(String(signout.headers['set-cookie'])).toContain('Max-Age=0');
     await vi.waitFor(() => expect(second.disconnected).toHaveBeenCalled());
+    // Signing out drops the device's viewers too.
+    expect(dropDevice).toHaveBeenLastCalledWith(browserDevice);
     expect(store.current().ownerDevices).toHaveLength(0);
     expect(await upgradeStatus({ Origin: origin(), Cookie: cookie })).toBe(401);
   });

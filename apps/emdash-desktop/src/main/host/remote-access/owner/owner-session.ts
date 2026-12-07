@@ -126,6 +126,8 @@ type OwnerConnection = {
   readonly events: EventStreamHost<typeof ownerSessionContract.events>;
   /** `data` is null only while `attach` is still assembling it. */
   attached: { owner: AttachedOwner; data: OwnerAttachData | null } | undefined;
+  /** The connection's `bridge.*` mount, made on attach so an unattached socket gets none. */
+  bridge: Controller | undefined;
   closed: boolean;
 };
 
@@ -145,6 +147,7 @@ export class OwnerSessions {
       transport,
       events: createEventStreamHost(ownerSessionContract.events),
       attached: undefined,
+      bridge: undefined,
       closed: false,
     };
     this.connections.add(connection);
@@ -185,11 +188,15 @@ export class OwnerSessions {
     return count;
   }
 
-  /** Closes every connection `predicate` selects. */
-  closeWhere(predicate: (identity: OwnerConnectionIdentity) => boolean): void {
+  /** Closes every connection `predicate` selects; returns who they were. */
+  closeWhere(predicate: (identity: OwnerConnectionIdentity) => boolean): OwnerConnectionIdentity[] {
+    const closed: OwnerConnectionIdentity[] = [];
     for (const connection of [...this.connections]) {
-      if (predicate(connection.identity)) this.close(connection);
+      if (!predicate(connection.identity)) continue;
+      closed.push(connection.identity);
+      this.close(connection);
     }
+    return closed;
   }
 
   closeDevice(deviceId: string): void {
@@ -226,7 +233,6 @@ export class OwnerSessions {
           message: 'This host does not install updates on request.',
         }),
     });
-    const bridge = this.deps.bridge.connect(connection.id);
     const { desktop } = this.deps;
     /** This connection attached; nothing else counts. */
     const isAttached = (): boolean => !connection.closed && Boolean(connection.attached?.data);
@@ -273,7 +279,7 @@ export class OwnerSessions {
       },
       async dispose() {
         connection.events.dispose();
-        await bridge.dispose?.();
+        await connection.bridge?.dispose?.();
         await session.dispose?.();
       },
     };
@@ -286,6 +292,9 @@ export class OwnerSessions {
         return { controller: session, path: inner, open: OPEN_SESSION_PATHS.has(inner) };
       }
       if (path.startsWith(BRIDGE_PREFIX)) {
+        // Reached only once attached (checked by the caller), when the mount exists.
+        const bridge = connection.bridge;
+        if (!bridge) return { controller: NO_BRIDGE, path, open: false };
         return { controller: bridge, path: path.slice(BRIDGE_PREFIX.length), open: false };
       }
       // The desktop filter takes the full path and enforces the routing table itself.
@@ -335,6 +344,7 @@ export class OwnerSessions {
       host: this.deps.hostInfo(),
     };
     connection.attached.data = data;
+    connection.bridge = this.deps.bridge.connect(connection.id);
     // One desktop window per device profile: an older desktop connection of the same device is a
     // reconnect whose old socket is not yet known to be dead. It is closed after the new one
     // joined, so the device never counts as detached in between (its tunnels stay up).
@@ -396,6 +406,15 @@ export class OwnerSessions {
     this.deps.onAttachedChanged({ attached: this.attached(), left: owner });
   }
 }
+
+/** Stands in for the bridge mount of a connection that has not attached; never reached. */
+const NO_BRIDGE: Controller = {
+  call: async (path) => {
+    throw notAttached(path);
+  },
+  resolveLive: (topic) => refusedLiveSource(topic, notAttached(topic)),
+  acquireLive: (topic) => refusedLiveLease(topic, notAttached(topic)),
+};
 
 function refIdOf(topic: string): string {
   const keyAt = topic.indexOf('|');
