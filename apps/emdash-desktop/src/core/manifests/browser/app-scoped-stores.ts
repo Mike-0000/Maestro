@@ -9,11 +9,12 @@ import { sourceControlAppStoreContributions } from '@core/features/source-contro
 import { talkAppStoreContributions } from '@core/features/talk/contributions/browser/app-stores';
 import { taskAppStoreContributions } from '@core/features/tasks/contributions/app-stores';
 import { updateAppStoreContributions } from '@core/features/updates/contributions/app-stores';
-import { viewersAppStoreContributions } from '@core/features/viewers/contributions/browser/app-stores';
+import { createViewersAppStoreContributions } from '@core/features/viewers/contributions/browser/app-stores';
 import { voiceAppStoreContributions } from '@core/features/voice/contributions/browser/app-stores';
 import { workbenchAppStoreContributions } from '@core/features/workbench/contributions/browser/app-stores';
 import { navigationAppStoreContributions } from '@core/primitives/navigation/browser/app-stores';
 import type { AppScopedStoreContribution } from '@core/primitives/scoped-stores/browser';
+import { setNotificationSoundGate } from '@core/services/notifications/browser/delivery-listener';
 import { projectStoreContributions } from './project-scoped-stores';
 
 // Order matters: the viewer session is first, so it says hello and follows the brain lease before
@@ -21,7 +22,7 @@ import { projectStoreContributions } from './project-scoped-stores';
 // store at create time, so Projects must come before them. Navigation is registered before the feature slices so their stores can reach it
 // as soon as they are created.
 export const appStoreContributions: readonly AppScopedStoreContribution[] = [
-  ...viewersAppStoreContributions,
+  ...createViewersAppStoreContributions({ setNotificationSoundGate }),
   ...navigationAppStoreContributions,
   ...createProjectsAppStoreContributions(projectStoreContributions),
   ...sourceControlAppStoreContributions,

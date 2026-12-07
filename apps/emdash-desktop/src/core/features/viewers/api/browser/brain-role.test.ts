@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { EMPTY_VIEWERS_STATE, type ViewersState } from '../schemas';
-import { BrainRole } from './brain-role';
+import { BrainRole, playsNotificationSounds } from './brain-role';
 
 vi.mock('@core/primitives/logging/browser/logger', () => ({
   log: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
@@ -174,5 +174,16 @@ describe('BrainRole', () => {
     expect(role.isClaimant).toBe(true);
     expect(role.holderViewer?.name).toBe('other name');
     expect(role.me?.viewerId).toBe('me');
+  });
+
+  it('plays notification sounds only on the active viewer, or everywhere before anyone is', () => {
+    const { role } = setup();
+    expect(playsNotificationSounds(role)).toBe(true);
+    role.applyState(state({ epoch: 1, holder: 'me', active: null }));
+    expect(playsNotificationSounds(role)).toBe(true);
+    role.applyState(state({ epoch: 1, holder: 'me', active: 'other' }));
+    expect(playsNotificationSounds(role)).toBe(false);
+    role.applyState(state({ epoch: 1, holder: 'me', active: 'me' }));
+    expect(playsNotificationSounds(role)).toBe(true);
   });
 });

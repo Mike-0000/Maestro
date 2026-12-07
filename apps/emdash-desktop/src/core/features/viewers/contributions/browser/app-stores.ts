@@ -7,7 +7,7 @@ import {
   type AppScopedStoreContribution,
 } from '@core/primitives/scoped-stores/browser';
 import { setDeviceScope, viewerId } from '@core/primitives/viewer/browser/viewer-identity';
-import { brainRole } from '../../api/browser/brain-role';
+import { brainRole, playsNotificationSounds } from '../../api/browser/brain-role';
 import { getViewersClient } from '../../api/browser/client';
 import { viewerRelay } from '../../api/browser/relay';
 import { ViewerSession } from '../../browser/viewer-session';
@@ -25,28 +25,48 @@ function describeThisPage(): { name: string; platform: string } {
   return { name: `${platform} ${app ? 'app' : 'browser'}`.slice(0, 120), platform };
 }
 
+export type ViewersAppStoreDeps = {
+  /**
+   * Installs the notification sound gate (the notifications service's
+   * `setNotificationSoundGate`); null removes it. Passed in by the manifest, since a feature
+   * slice may not import a service's browser surface.
+   */
+  setNotificationSoundGate(gate: (() => boolean) | null): void;
+};
+
 // First in the app scope: every brain-only store registers with `whenBrain` when it is created,
 // and the lease only arrives after this session's hello.
-export const viewersAppStoreContributions: readonly AppScopedStoreContribution[] = [
-  contributeScopedStore({
-    token: viewerSessionToken,
-    create: () =>
-      new ViewerSession({
-        viewerId,
-        getClient: getViewersClient,
-        describe: describeThisPage,
-        applyState: (state) => brainRole.applyState(state),
-        startRelay: () => viewerRelay.start(),
-        setDeviceScope,
-        toast: (message) => void toast(message),
-        target: typeof window === 'undefined' ? null : window,
-        byeOnPageHide: isClientMode(),
-        isVisible: () => globalThis.document?.visibilityState !== 'hidden',
-      }),
-    activate: (session) => session.start(),
-    dispose: (session) => session.stop(),
-  }),
-];
+export function createViewersAppStoreContributions(
+  deps: ViewersAppStoreDeps
+): readonly AppScopedStoreContribution[] {
+  return [
+    contributeScopedStore({
+      token: viewerSessionToken,
+      create: () =>
+        new ViewerSession({
+          viewerId,
+          getClient: getViewersClient,
+          describe: describeThisPage,
+          applyState: (state) => brainRole.applyState(state),
+          startRelay: () => viewerRelay.start(),
+          setDeviceScope,
+          toast: (message) => void toast(message),
+          target: typeof window === 'undefined' ? null : window,
+          byeOnPageHide: isClientMode(),
+          isVisible: () => globalThis.document?.visibilityState !== 'hidden',
+        }),
+      activate: (session) => {
+        // Notification sounds play only on the active viewer.
+        deps.setNotificationSoundGate(() => playsNotificationSounds());
+        session.start();
+      },
+      dispose: (session) => {
+        deps.setNotificationSoundGate(null);
+        session.stop();
+      },
+    }),
+  ];
+}
 
 /** Returns the app-scoped viewer session. */
 export function getViewerSession(): ViewerSession {

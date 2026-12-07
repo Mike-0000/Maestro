@@ -191,6 +191,14 @@ export function canClaimConductor(role: BrainRole = brainRole): boolean {
   return !role.isClaimant && (role.state?.viewers.length ?? 0) > 1;
 }
 
+/**
+ * Notification sounds play only on the active viewer, and everywhere while nobody is active yet
+ * (before the first state, or local mode before hello).
+ */
+export function playsNotificationSounds(role: BrainRole = brainRole): boolean {
+  return (role.state?.active ?? null) === null || role.isActive;
+}
+
 /** Runs `start` while this page is the brain; see `BrainRole.whenBrain`. */
 export function whenBrain(start: BrainStart): () => void {
   return brainRole.whenBrain(start);
