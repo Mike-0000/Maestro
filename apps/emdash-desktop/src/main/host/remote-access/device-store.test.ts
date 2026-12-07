@@ -77,7 +77,12 @@ describe('RemoteDeviceStore', () => {
     const state = await new RemoteDeviceStore(filePath).load();
     expect(state).toMatchObject({ enabled: true, hostId: 'host-1' });
     expect(state.devices).toHaveLength(1);
-    expect(state.ownerAccess).toEqual({ enabled: false, tailscaleOnly: true, allowedLogins: [] });
+    expect(state.ownerAccess).toEqual({
+      enabled: false,
+      tailscaleOnly: true,
+      allowedLogins: [],
+      webClients: false,
+    });
     expect(state.hostUpdates).toEqual({ mode: 'manual' });
   });
 
@@ -98,7 +103,12 @@ describe('RemoteDeviceStore', () => {
     );
     const state = await new RemoteDeviceStore(filePath).load();
     expect(state.hostId).toBe('host-1');
-    expect(state.ownerAccess).toEqual({ enabled: true, tailscaleOnly: true, allowedLogins: [] });
+    expect(state.ownerAccess).toEqual({
+      enabled: true,
+      tailscaleOnly: true,
+      allowedLogins: [],
+      webClients: false,
+    });
     expect(state.hostUpdates).toEqual({ mode: 'manual' });
   });
 
@@ -113,6 +123,7 @@ describe('RemoteDeviceStore', () => {
       enabled: true,
       tailscaleOnly: true,
       allowedLogins: ['me@example.com'],
+      webClients: false,
     });
   });
 

@@ -36,6 +36,7 @@ const OFF: RemoteAccessOwnerAccess = {
   enabled: false,
   tailscaleOnly: true,
   allowedLogins: [],
+  webClients: false,
   pairing: null,
   attachedClient: null,
 };

@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { err, ok, type Result, type Unsubscribe } from '@emdash/shared';
 import type { Logger } from '@emdash/shared/logger';
-import type { Controller } from '@emdash/wire/rpc';
+import type { Controller, WireTransport } from '@emdash/wire/rpc';
 import type { BuildIdentity } from '@core/features/client-mode/api/build-identity';
 import type { OwnerHostInfo } from '@core/features/client-mode/api/owner-contract';
 import type {
@@ -39,6 +39,7 @@ import {
   type OwnerUpgradeGate,
 } from './owner-upgrade';
 import { createOwnerTunnelRoute } from './tunnel-endpoint';
+import { createWebClientRoutes } from './web-client-routes';
 
 // The owner tier of remote access: a client-mode Maestro on another computer driving this app as
 // its own. Everything here is inert until the person turns owner access on (it is off by default
@@ -77,6 +78,8 @@ export type OwnerAccessDependencies = {
   clock?: OwnerClock & SuspensionClock;
   restoreDelayMs?: number;
   hostBootId?: string;
+  /** Where the web client's files are; without it, web clients are never served. */
+  webClient?: { rendererRoot: string; bootRoot: string };
 };
 
 /** What the tunnel endpoint (`tunnel-endpoint.ts`) needs from the owner tier. */
@@ -165,6 +168,35 @@ export function createOwnerAccess(deps: OwnerAccessDependencies): OwnerAccess {
     clock,
   });
   const gate = createOwnerUpgradeGate({ store: deps.store, settings, logger: deps.logger });
+  const openOwnerConnection = (
+    { device, context }: { device: RemoteDevice; context: OwnerRequestContext },
+    transport: WireTransport
+  ): void => {
+    sessions.open({ deviceId: device.id, deviceName: device.name, context }, transport);
+    transport.onDisconnect(() => deps.onChanged());
+    deps.onChanged();
+  };
+  const web = deps.webClient
+    ? createWebClientRoutes({
+        store: deps.store,
+        pairing,
+        settings,
+        hostInfo: () => {
+          const info = deps.hostInfo();
+          return { hostId: info.id, hostName: info.name };
+        },
+        hostBuild: deps.hostBuild,
+        rendererRoot: deps.webClient.rendererRoot,
+        bootRoot: deps.webClient.bootRoot,
+        onPaired: () => deps.onChanged(),
+        onConnection: openOwnerConnection,
+        onSignedOut: (deviceId) => {
+          closeDevice(deviceId);
+          deps.onChanged();
+        },
+        logger: deps.logger,
+      })
+    : undefined;
   const tunnels: OwnerTunnelAccess = {
     enabled,
     gate,
@@ -223,6 +255,7 @@ export function createOwnerAccess(deps: OwnerAccessDependencies): OwnerAccess {
       closeAll();
       return;
     }
+    if (!current.webClients) web?.closeAll();
     const refused = (context: OwnerRequestContext) =>
       evaluateOwnerPolicy(context, current) !== null;
     sessions.closeWhere((identity) => refused(identity.context));
@@ -244,18 +277,12 @@ export function createOwnerAccess(deps: OwnerAccessDependencies): OwnerAccess {
         onPaired: (_device: RemoteDevice) => deps.onChanged(),
         logger: deps.logger,
       }),
+      ...(web ? [web.route] : []),
     ],
     upgradeRoutes: [
-      createOwnerWireRoute({
-        enabled,
-        gate,
-        onConnection: ({ device, context }, transport) => {
-          sessions.open({ deviceId: device.id, deviceName: device.name, context }, transport);
-          transport.onDisconnect(() => deps.onChanged());
-          deps.onChanged();
-        },
-      }),
+      createOwnerWireRoute({ enabled, gate, onConnection: openOwnerConnection }),
       createOwnerTunnelRoute({ access: tunnels, logger: deps.logger }),
+      ...(web ? [web.upgradeRoute] : []),
     ],
     operations: {
       async setOwnerAccess(patch) {
@@ -294,6 +321,7 @@ export function createOwnerAccess(deps: OwnerAccessDependencies): OwnerAccess {
         enabled: current.enabled,
         tailscaleOnly: current.tailscaleOnly,
         allowedLogins: [...current.allowedLogins],
+        webClients: current.webClients,
         pairing: current.enabled ? (pairing.current() ?? null) : null,
         attachedClient: attached
           ? {

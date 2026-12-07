@@ -136,6 +136,15 @@ owner access is turned on (`ownerAccess` in `remote-access.json`, off by default
 Owner devices (`kind: 'owner'`) pair only through the owner route and are refused on the ordinary
 `/wire`. Treat this tier as security-sensitive: an owner credential reaches terminals and files.
 
+## Web Client
+
+A browser can be the owner client too: the host serves this same renderer at `/app/` with a
+page-side stand-in for the thin main process. See
+[remote access](remote-access.md#web-client-full-ui-in-a-browser). It reads `clientModeRouting`
+like `client-controllers.ts` does, so a new domain classified here is handled there as well; a
+new `local` or `custom` domain needs an entry in `web-client/browser/web-controllers.ts` too
+(typecheck enforces it).
+
 ## Build Identity
 
 Client and host must run the same build. `resolveBuildIdentity` (`src/main/owner-link/`) reads

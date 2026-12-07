@@ -19,11 +19,12 @@ import { errorMessage, RemoteAccessRow } from './remote-access-row';
 
 const ENABLED_SWITCH_ID = 'remote-access-owner-enabled';
 const TAILSCALE_SWITCH_ID = 'remote-access-owner-tailscale-only';
+const WEB_CLIENTS_SWITCH_ID = 'remote-access-owner-web-clients';
 const LOGINS_INPUT_ID = 'remote-access-owner-logins';
 const LOGINS_HINT_ID = 'remote-access-owner-logins-hint';
 const LOGINS_ERROR_ID = 'remote-access-owner-logins-error';
 
-type SettingKey = 'enabled' | 'tailscaleOnly';
+type SettingKey = 'enabled' | 'tailscaleOnly' | 'webClients';
 
 /**
  * Full access: a Maestro started as a client on another computer drives this app as its own.
@@ -111,6 +112,33 @@ export function OwnerAccessCard({ status }: { status: RemoteAccessStatus | undef
             }
           />
           {owner.tailscaleOnly ? <AllowedLoginsField owner={owner} /> : null}
+          <SettingsRow
+            htmlFor={WEB_CLIENTS_SWITCH_ID}
+            label="Also allow browsers"
+            description={
+              <span className="flex flex-col gap-1">
+                <span>
+                  A browser, such as a tablet&apos;s, opens the full Maestro app at this
+                  listener&apos;s address followed by <code>/app/</code> and pairs with a
+                  full-access code below. It then counts as the one client, under the same rules.
+                </span>
+              </span>
+            }
+            control={
+              <Switch
+                id={WEB_CLIENTS_SWITCH_ID}
+                checked={shown('webClients')}
+                disabled={pending !== null}
+                onCheckedChange={(checked) =>
+                  void apply(
+                    'webClients',
+                    checked,
+                    checked ? 'Could not allow browsers' : 'Could not stop allowing browsers'
+                  )
+                }
+              />
+            }
+          />
           <OwnerPairing owner={owner} listening={listening} />
           <AttachedClient owner={owner} />
         </>

@@ -136,6 +136,47 @@ Wire; there is nothing to install, probe, or update on the other side. SSH-only 
 `webSocketTransport`. `pnpm run build` builds it; `pnpm run dev:remote-web` serves it with a
 proxy to a running listener.
 
+## Web client (full UI in a browser)
+
+The web client is the desktop UI itself in a browser: a tablet opens `<listener>/app/` and gets
+what a [client-mode](client-mode.md) Maestro window gets, driving the host as its one owner client.
+It is off unless owner access and `ownerAccess.webClients` ("Also allow browsers") are both on;
+until then every path below falls through to the listener's own handling.
+
+```
+browser /app/ ── same page ──────────────────────────────────────────────────────────────┐
+  web-boot.js  (out/web-client)   window.electronAPI + in-page Wire port                │
+  renderer     (out/renderer, unchanged, run as ?maestroClient=1)                       │
+  └ web link ── WebSocket /owner/web/wire, structured codec ─► owner sessions (shared) ─┘
+```
+
+- `src/main/host/remote-access/owner/web-client-routes.ts` serves `out/renderer` at `/app/` with
+  the boot module injected ahead of the renderer's own (and a CSP that admits the page's inline
+  scripts by hash), `out/web-client` at `/app/web-boot/`, `GET /api/owner/web/status`,
+  `POST /api/owner/web/pair` and `/signout`, and the `/owner/web/wire` upgrade.
+- The credential is an owner device's, paired with an owner-only code and kept in an HttpOnly,
+  `SameSite=Strict` cookie (`maestro_owner`). Unlike the owner tier, which refuses any `Origin`,
+  these routes require one naming the request's own host; the owner network rule
+  (`tailscaleOnly`, `allowedLogins`) applies unchanged. Connections join the same
+  `OwnerSessions` as a Maestro client's: one owner at a time, `busy`/takeover, the host window
+  suspended while attached, revocation and turning the setting off closing them.
+- A browser has no V8 serializer, so the link uses `core/features/web-client/api/structured-codec.ts`:
+  JSON with tagged values (`undefined`, `Date`, `Map`, `Set`, `BigInt`, errors) and typed arrays in
+  a binary tail, with the structured-clone failure rules of the V8 transport.
+- `core/features/web-client/browser/` is the page's stand-in for the client's thin main process:
+  `web-boot.ts` installs `window.electronAPI` and serves the desktop Wire port in the page;
+  `web-controllers.ts` builds the bundle from `clientModeRouting` (forward domains go to the
+  host; `browser`, `updates`, `devPerf`, `clientProfiles`, `logging` and window/OS parts of
+  `host` answer "not available"; `voice` drops the host's talk-key events); `web-link.ts` mirrors
+  the client host link and `web-session-controller.ts` serves `clientSession`, so the client gate,
+  overlay and pill work unchanged. A browser cannot read a refused upgrade's status, so the link
+  asks `/api/owner/web/status` before each dial.
+- `pnpm run build:remote-web` also builds `out/web-client` (`web-client.vite.config.ts`).
+
+Not available in a browser: the embedded browser (Electron webviews), window controls, OS
+dialogs and "open in" apps, global talk keys, the updater, and local file paths (files are the
+host's; dropped blobs upload).
+
 ## On-demand agent API
 
 The trigger routes from [cloud agents](../../apps/workspace-server/docs/cloud-agents.md)
@@ -177,3 +218,5 @@ and service files: `scripts/release/maestro-linux-release.ts`, `apps/emdash-desk
 | `src/main/host/remote-access/owner/` | Owner tier: pairing, owner link, tunnels, window suspension |
 | `src/core/features/remote-access/` | Settings contract, controller, and page |
 | `src/remote-web/` | The web app |
+| `src/main/host/remote-access/owner/web-client-routes.ts` | Web client routes, cookie pairing, upgrade |
+| `src/core/features/web-client/` | Web client codec, transport, page runtime |

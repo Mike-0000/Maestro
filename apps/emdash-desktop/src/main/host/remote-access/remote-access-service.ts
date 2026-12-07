@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { PROTOCOL_VERSION } from '@emdash/core/workspace-server';
 import { err, ok, type Result } from '@emdash/shared';
 import { createScope, type Scope } from '@emdash/shared/concurrency';
@@ -137,6 +137,7 @@ const OWNER_ACCESS_OFF: RemoteAccessOwnerAccess = {
   enabled: false,
   tailscaleOnly: true,
   allowedLogins: [],
+  webClients: false,
   pairing: null,
   attachedClient: null,
 };
@@ -509,6 +510,10 @@ function createRemoteOwnerAccess(
     setExternalOpener: setExternalOpenerOverride,
     onChanged: publish,
     logger: deps.logger,
+    webClient: {
+      rendererRoot: join(dirname(deps.staticRoot), 'renderer'),
+      bootRoot: join(dirname(deps.staticRoot), 'web-client'),
+    },
     hostUpdates: hostUpdatePolicy && {
       state: () => hostUpdatePolicy.state(),
       request: (request) => hostUpdatePolicy.request(request),
