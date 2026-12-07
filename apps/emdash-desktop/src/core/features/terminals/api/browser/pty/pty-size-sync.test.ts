@@ -1,7 +1,13 @@
 import { computed, makeObservable, observable, runInAction } from 'mobx';
 import { describe, expect, it, vi } from 'vitest';
 import type { PtySize, Viewer, ViewersState } from '@core/features/viewers/api/schemas';
-import { PtySizeSync, type PtySizeArbiter, type PtySizeTarget } from './pty-size-sync';
+import {
+  PTY_CLAIM_RETRY_MS,
+  PtySizeSync,
+  type PtySizeArbiter,
+  type PtySizeTarget,
+  type PtySizeTimers,
+} from './pty-size-sync';
 
 vi.mock('@core/features/viewers/api/browser/brain-role', () => ({ brainRole: {} }));
 vi.mock('@core/features/viewers/api/browser/pty-size', () => ({
@@ -129,9 +135,31 @@ async function settle(): Promise<void> {
   for (let i = 0; i < 5; i += 1) await Promise.resolve();
 }
 
-function mounted(host: FakeHost, viewerId: string) {
+function manualTimers() {
+  const due: Array<{ ms: number; callback: () => void }> = [];
+  return {
+    due,
+    after: (ms: number, callback: () => void) => {
+      const entry = { ms, callback };
+      due.push(entry);
+      return () => {
+        const index = due.indexOf(entry);
+        if (index >= 0) due.splice(index, 1);
+      };
+    },
+    runNext: () => due.shift()?.callback(),
+  };
+}
+
+function mounted(
+  host: FakeHost,
+  viewerId: string,
+  options: { grid?: { cols: number; rows: number }; timers?: PtySizeTimers } = {}
+) {
   const target = fakeTarget();
-  const sync = new PtySizeSync(SESSION, target, arbiterFor(host, viewerId));
+  const sync = new PtySizeSync(SESSION, target, arbiterFor(host, viewerId), options.timers);
+  // As FrontendPty.mount does: the pane's grid first, then mounted.
+  if (options.grid) sync.fit(options.grid);
   sync.setMounted(true);
   return { sync, target };
 }
@@ -284,5 +312,99 @@ describe('PtySizeSync', () => {
     await settle();
     expect(target.resizeBackend).toHaveBeenCalledWith(80, 24);
     sync.dispose();
+  });
+
+  it('treats a driver that left (a reloaded page) as no driver, and claims the PTY on mount', async () => {
+    const host = new FakeHost(['desk', 'tablet']);
+    runInAction(() => host.entries.set(SESSION, { driver: 'gone-page', cols: 200, rows: 50 }));
+    const tablet = mounted(host, 'tablet', { grid: { cols: 80, rows: 24 } });
+
+    // Not scaled to the stale size, and answering is not left to a viewer that no longer exists.
+    expect(tablet.target.scaled).toBeNull();
+    await settle();
+    expect(host.entries.get(SESSION)).toEqual({ driver: 'tablet', cols: 80, rows: 24 });
+    expect(tablet.target.resizeBackend).toHaveBeenCalledWith(80, 24);
+    expect(tablet.sync.answersQueries).toBe(true);
+    tablet.sync.dispose();
+  });
+
+  it('answers queries with a stale driver entry even before claiming', () => {
+    const host = new FakeHost(['desk', 'tablet']);
+    host.setActive('tablet');
+    runInAction(() => host.entries.set(SESSION, { driver: 'gone-page', cols: 200, rows: 50 }));
+    const target = fakeTarget();
+    const sync = new PtySizeSync(SESSION, target, arbiterFor(host, 'tablet'));
+
+    expect(sync.followSize).toBeNull();
+    expect(sync.answersQueries).toBe(true);
+    sync.dispose();
+  });
+
+  it('claims a PTY with no driver when it is mounted, so the entry names a viewer showing it', async () => {
+    const host = new FakeHost(['desk', 'tablet']);
+    const tablet = mounted(host, 'tablet', { grid: { cols: 80, rows: 24 } });
+    await settle();
+
+    expect(host.entries.get(SESSION)).toEqual({ driver: 'tablet', cols: 80, rows: 24 });
+    expect(tablet.sync.answersQueries).toBe(true);
+    const desk = mounted(host, 'desk', { grid: { cols: 200, rows: 50 } });
+    await settle();
+    // The first sizer keeps it; the desk follows.
+    expect(desk.target.resizeBackend).not.toHaveBeenCalled();
+    expect(desk.sync.answersQueries).toBe(false);
+    desk.sync.dispose();
+    tablet.sync.dispose();
+  });
+
+  it('asks the host before resizing when it is the recorded driver but not the active viewer', async () => {
+    const host = new FakeHost(['desk', 'tablet']);
+    const desk = mounted(host, 'desk', { grid: { cols: 200, rows: 50 } });
+    await settle();
+    expect(host.entries.get(SESSION)?.driver).toBe('desk');
+    desk.target.resizeBackend.mockClear();
+    host.setActive('tablet');
+    host.holdClaims = true;
+
+    desk.sync.request({ cols: 180, rows: 50 });
+    expect(desk.target.resizeBackend).not.toHaveBeenCalled();
+    host.release();
+    await settle();
+    expect(desk.target.resizeBackend).toHaveBeenCalledWith(180, 50);
+    desk.sync.dispose();
+  });
+
+  it('resizes at once as the active viewer', () => {
+    const host = new FakeHost(['desk', 'tablet']);
+    host.setActive('desk');
+    host.holdClaims = true;
+    const desk = mounted(host, 'desk');
+
+    desk.sync.request({ cols: 150, rows: 40 });
+    expect(desk.target.resizeBackend).toHaveBeenCalledWith(150, 40);
+    desk.sync.dispose();
+  });
+
+  it('asks again with backoff after a failed claim and stops acting alone once it succeeds', async () => {
+    const host = new FakeHost(['desk', 'tablet']);
+    const timers = manualTimers();
+    const desk = mounted(host, 'desk', { timers });
+    host.available = false;
+
+    desk.sync.request({ cols: 100, rows: 30 });
+    await settle();
+    expect(desk.sync.unavailable).toBe(true);
+    expect(timers.due.map((entry) => entry.ms)).toEqual([PTY_CLAIM_RETRY_MS]);
+
+    timers.runNext();
+    await settle();
+    expect(timers.due.map((entry) => entry.ms)).toEqual([PTY_CLAIM_RETRY_MS * 2]);
+
+    host.available = true;
+    timers.runNext();
+    await settle();
+    expect(desk.sync.unavailable).toBe(false);
+    expect(host.entries.get(SESSION)).toEqual({ driver: 'desk', cols: 100, rows: 30 });
+    expect(timers.due).toEqual([]);
+    desk.sync.dispose();
   });
 });

@@ -37,6 +37,19 @@ export type PtySizeTarget = {
   showScaled(grid: PtyGrid | null): void;
 };
 
+/** Retries of a claim the host could not answer: 1 s, doubling, at most 30 s apart. */
+export const PTY_CLAIM_RETRY_MS = 1_000;
+export const PTY_CLAIM_RETRY_MAX_MS = 30_000;
+
+export type PtySizeTimers = { after(ms: number, callback: () => void): () => void };
+
+const browserTimers: PtySizeTimers = {
+  after: (ms, callback) => {
+    const id = setTimeout(callback, ms);
+    return () => clearTimeout(id);
+  },
+};
+
 export const viewerPtySizeArbiter: PtySizeArbiter = {
   watch: watchPtySize,
   claim: claimPtySize,
@@ -62,17 +75,21 @@ export class PtySizeSync {
   private mounted = false;
   private sequence = 0;
   private disposed = false;
+  private retryDelayMs = PTY_CLAIM_RETRY_MS;
+  private cancelRetry: (() => void) | null = null;
   private readonly handle: PtySizeHandle;
   private readonly disposers: Array<() => void> = [];
 
   constructor(
     readonly sessionId: string,
     private readonly target: PtySizeTarget,
-    private readonly arbiter: PtySizeArbiter = viewerPtySizeArbiter
+    private readonly arbiter: PtySizeArbiter = viewerPtySizeArbiter,
+    private readonly timers: PtySizeTimers = browserTimers
   ) {
     this.handle = arbiter.watch(sessionId);
-    makeObservable<PtySizeSync, 'driverGone'>(this, {
+    makeObservable<PtySizeSync, 'driverGone' | 'liveSize'>(this, {
       unavailable: observable,
+      liveSize: computed,
       followSize: computed({ equals: comparer.structural }),
       drivesGrid: computed,
       answersQueries: computed,
@@ -98,10 +115,23 @@ export class PtySizeSync {
     );
   }
 
+  /**
+   * The host's entry for this PTY while its driver is still one of the host's viewers. The host
+   * keeps entries across page reloads, so an entry may name a viewer that is gone: that counts as
+   * no driver, and this viewer may claim the PTY.
+   */
+  private get liveSize(): PtySize | null {
+    const size = this.handle.size;
+    if (!size || isPtyDriver(size, this.arbiter.role.viewerId)) return size;
+    const state = this.arbiter.role.state;
+    if (state && !state.viewers.some((viewer) => viewer.viewerId === size.driver)) return null;
+    return size;
+  }
+
   /** The published size this viewer shows scaled, or null while it drives (or nobody does). */
   get followSize(): PtyGrid | null {
     if (this.unavailable) return null;
-    const size = this.handle.size;
+    const size = this.liveSize;
     if (!size || isPtyDriver(size, this.arbiter.role.viewerId)) return null;
     return { cols: size.cols, rows: size.rows };
   }
@@ -122,7 +152,7 @@ export class PtySizeSync {
   get answersQueries(): boolean {
     if (this.unavailable) return true;
     const me = this.arbiter.role.viewerId;
-    const size = this.handle.size;
+    const size = this.liveSize;
     if (size) return isPtyDriver(size, me);
     const state = this.arbiter.role.state;
     if (!state) return true;
@@ -150,6 +180,15 @@ export class PtySizeSync {
   }
 
   /**
+   * This page may resize the PTY before the host answers: it is the host's only viewer, or the
+   * active one (whose claims the host always grants). The live entry can lag, so being its
+   * recorded driver is not enough.
+   */
+  private get resizesWithoutAsking(): boolean {
+    return this.unavailable || this.soleViewer || this.arbiter.role.isActive;
+  }
+
+  /**
    * The pane's grid changed (mount, pane resize, font change). Fits the local grid when this
    * viewer drives; a follower keeps the published size and only refits its scale.
    */
@@ -169,7 +208,7 @@ export class PtySizeSync {
     if (this.disposed) return;
     this.desired = grid;
     const sequence = ++this.sequence;
-    if (this.unavailable || this.confirmedDriver || this.soleViewer) {
+    if (this.resizesWithoutAsking) {
       this.drive(grid);
       const size = this.handle.size;
       const published = size && size.cols === grid.cols && size.rows === grid.rows;
@@ -186,12 +225,16 @@ export class PtySizeSync {
     if (!mounted) return;
     const follow = this.followSize;
     if (follow) this.target.showScaled(follow);
-    if (this.arbiter.role.isActive || this.driverGone) this.reclaim();
+    // Mounted is where this page can answer the PTY's queries: claim it when it has no live
+    // driver (first sizer wins), so an entry always names a viewer that shows the PTY.
+    if (this.arbiter.role.isActive || !this.liveSize) this.reclaim();
   }
 
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.cancelRetry?.();
+    this.cancelRetry = null;
     for (const dispose of this.disposers.splice(0)) dispose();
     this.handle.dispose();
   }
@@ -211,11 +254,15 @@ export class PtySizeSync {
     const entry = await this.arbiter.claim(this.sessionId, grid.cols, grid.rows);
     if (this.disposed || sequence !== this.sequence) return;
     if (!entry) {
-      // The host could not be asked: behave as the only viewer.
+      // The host could not be asked: behave as the only viewer, and ask again later.
       if (!this.unavailable) runInAction(() => (this.unavailable = true));
       if (resizeIfGranted) this.drive(grid);
+      this.scheduleRetry();
       return;
     }
+    this.cancelRetry?.();
+    this.cancelRetry = null;
+    this.retryDelayMs = PTY_CLAIM_RETRY_MS;
     if (this.unavailable) runInAction(() => (this.unavailable = false));
     if (isPtyDriver(entry, this.arbiter.role.viewerId)) {
       if (resizeIfGranted) this.drive(grid);
@@ -224,6 +271,19 @@ export class PtySizeSync {
     // Another viewer drives: show its size until the live entry catches up.
     this.target.resizeGrid(entry.cols, entry.rows);
     this.target.showScaled({ cols: entry.cols, rows: entry.rows });
+  }
+
+  /** Asks the host again (claim only; the PTY already has this page's size). */
+  private scheduleRetry(): void {
+    if (this.disposed || this.cancelRetry) return;
+    const delay = this.retryDelayMs;
+    this.retryDelayMs = Math.min(PTY_CLAIM_RETRY_MAX_MS, delay * 2);
+    this.cancelRetry = this.timers.after(delay, () => {
+      this.cancelRetry = null;
+      const grid = this.desired;
+      if (this.disposed || !this.unavailable || !grid) return;
+      void this.claim(++this.sequence, grid, false);
+    });
   }
 
   private applyFollow(size: PtyGrid | null): void {
