@@ -24,7 +24,7 @@ const pairRequestSchema = z.object({
   kind: pairableDeviceKindSchema,
 });
 
-const CONTENT_TYPES: Record<string, string> = {
+export const CONTENT_TYPES: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8',
   '.mjs': 'text/javascript; charset=utf-8',

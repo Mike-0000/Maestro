@@ -47,6 +47,8 @@ export const remoteAccessOwnerAccessSchema = z.object({
   tailscaleOnly: z.boolean(),
   /** Tailnet logins allowed to connect as an owner; empty allows every tailnet user. */
   allowedLogins: z.array(z.string()),
+  /** Browsers may open the full desktop UI (the web client) as an owner. */
+  webClients: z.boolean(),
   /** The outstanding owner pairing code, separate from the ordinary one. */
   pairing: remoteAccessPairingSchema.nullable(),
   /** The owner client attached right now; at most one at a time. */
@@ -131,6 +133,7 @@ export const remoteAccessOwnerSettingsPatchSchema = z.object({
   enabled: z.boolean().optional(),
   tailscaleOnly: z.boolean().optional(),
   allowedLogins: z.array(z.string().trim().min(1).max(256)).max(64).optional(),
+  webClients: z.boolean().optional(),
 });
 export type RemoteAccessOwnerSettingsPatch = z.infer<typeof remoteAccessOwnerSettingsPatchSchema>;
 

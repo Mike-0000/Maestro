@@ -57,12 +57,15 @@ const ownerAccessSchema = z.object({
   tailscaleOnly: z.boolean().default(true),
   /** Tailnet logins allowed as owners; empty allows every tailnet user. */
   allowedLogins: z.array(z.string()).default([]),
+  /** Also serve the full desktop UI to a browser (the web client) as an owner. */
+  webClients: z.boolean().default(false),
 });
 
 const DEFAULT_OWNER_ACCESS: z.infer<typeof ownerAccessSchema> = {
   enabled: false,
   tailscaleOnly: true,
   allowedLogins: [],
+  webClients: false,
 };
 
 /** How this host installs its own updates: by a click, or by itself once it is idle. */

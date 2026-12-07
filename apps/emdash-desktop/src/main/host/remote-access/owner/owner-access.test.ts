@@ -196,6 +196,7 @@ describe('owner access', () => {
         enabled: false,
         tailscaleOnly: true,
         allowedLogins: [],
+        webClients: false,
         pairing: null,
         attachedClient: null,
       });

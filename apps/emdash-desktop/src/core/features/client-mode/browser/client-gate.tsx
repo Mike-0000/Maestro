@@ -104,7 +104,7 @@ function GateScreen({
           title="Connect to a Maestro host"
           description="This window drives Maestro on another computer: its projects, agents and settings. Enter that computer's address and a full-access pairing code from it."
         >
-          <PairingForm session={session} />
+          <PairingForm session={session} initialUrl={status.host?.url ?? ''} />
         </StatePanel>
       );
     case 'connecting':

@@ -33,7 +33,12 @@ function fakeSocket() {
 describe('owner upgrade gate', () => {
   let directory: string;
   let store: RemoteDeviceStore;
-  const settings = { enabled: true, tailscaleOnly: true, allowedLogins: [] as string[] };
+  const settings = {
+    enabled: true,
+    tailscaleOnly: true,
+    allowedLogins: [] as string[],
+    webClients: false,
+  };
 
   beforeEach(async () => {
     directory = await mkdtemp(join(tmpdir(), 'maestro-owner-upgrade-'));
