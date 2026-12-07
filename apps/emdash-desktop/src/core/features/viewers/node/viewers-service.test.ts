@@ -61,7 +61,7 @@ describe('ViewersService', () => {
     it('grants the host window the lease on its first hello (local mode)', () => {
       const { service, hello } = setup();
       hello('host');
-      expect(service.current()).toMatchObject({ epoch: 1, holder: 'host', active: 'host' });
+      expect(service.current()).toMatchObject({ epoch: 1, holder: 'host', active: null });
     });
   });
 

@@ -38,6 +38,8 @@ export class ViewerRegistry {
   private readonly entries = new Map<string, ViewerEntry>();
   private activeId: string | null = null;
   private claimantId: string | null = null;
+  /** Viewers that have had input; only they can become `active`. */
+  private readonly withInput = new Set<string>();
 
   /** Registers or re-binds a viewer. Returns the ids it replaced (an older host window). */
   hello(input: RegisterInput, now: number): { replaced: string[] } {
@@ -64,7 +66,8 @@ export class ViewerRegistry {
       connected: true,
       disconnectedAt: null,
     });
-    if (this.activeId === null) this.activeId = input.viewerId;
+    // `active` moves only on input (a beat with `active`), never on hello: an idle page that
+    // attached first is not where the developer is.
     return { replaced };
   }
 
@@ -106,6 +109,7 @@ export class ViewerRegistry {
   remove(viewerId: string): boolean {
     if (!this.entries.delete(viewerId)) return false;
     if (this.claimantId === viewerId) this.claimantId = null;
+    this.withInput.delete(viewerId);
     if (this.activeId === viewerId) this.activeId = this.mostRecentlyActive();
     return true;
   }
@@ -199,6 +203,7 @@ export class ViewerRegistry {
 
   private markActive(entry: ViewerEntry, now: number): void {
     entry.lastActiveAt = now;
+    this.withInput.add(entry.viewerId);
     if (this.activeId === entry.viewerId) return;
     const current = this.activeId === null ? undefined : this.entries.get(this.activeId);
     // Hysteresis: two people typing at once do not flip `active` back and forth on every key.
@@ -209,6 +214,7 @@ export class ViewerRegistry {
   private mostRecentlyActive(): string | null {
     let best: ViewerEntry | undefined;
     for (const entry of this.entries.values()) {
+      if (!this.withInput.has(entry.viewerId)) continue;
       if (!best || entry.lastActiveAt > best.lastActiveAt) best = entry;
     }
     return best?.viewerId ?? null;

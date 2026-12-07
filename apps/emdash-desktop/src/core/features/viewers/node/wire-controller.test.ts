@@ -267,7 +267,7 @@ describe('viewers wire controller', () => {
       expect(service.current()).toMatchObject({
         holder: 'h',
         claimant: null,
-        active: 'h',
+        active: null,
         viewers: [{ viewerId: 'h' }, { viewerId: 't' }],
       });
     });

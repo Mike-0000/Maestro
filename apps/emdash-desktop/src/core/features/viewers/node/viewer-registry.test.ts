@@ -107,11 +107,16 @@ describe('ViewerRegistry', () => {
   });
 
   describe('active viewer', () => {
-    it('starts as the first viewer to say hello', () => {
+    it('stays null until a viewer has input; hello never sets it', () => {
       const registry = new ViewerRegistry();
       registry.hello(input('host', 'host-window'), 0);
       registry.hello(input('a', 'web-client'), 1);
-      expect(registry.active).toBe('host');
+      registry.beat({ viewerId: 'host', active: false, connectionId: null }, 2);
+      expect(registry.active).toBeNull();
+      registry.beat({ viewerId: 'a', active: true, connectionId: 'conn-a' }, 3);
+      expect(registry.active).toBe('a');
+      registry.hello(input('b', 'web-client'), 4);
+      expect(registry.active).toBe('a');
     });
 
     it('moves only when the current one had no input for 2 s', () => {
@@ -146,9 +151,8 @@ describe('ViewerRegistry', () => {
       expect(registry.active).toBe('b');
       registry.remove('b');
       expect(registry.active).toBe('c');
+      // `a` never had input, so it does not inherit it.
       registry.remove('c');
-      expect(registry.active).toBe('a');
-      registry.remove('a');
       expect(registry.active).toBeNull();
     });
   });
