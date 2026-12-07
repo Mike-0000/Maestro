@@ -43,8 +43,11 @@ import { rejectUpgrade, type AuthorizedOwnerUpgrade } from './owner-upgrade';
 //   the request was addressed to, so another site cannot ride the cookie.
 // - The network rule (`tailscaleOnly`, `allowedLogins`) applies exactly as for an owner client.
 //
-// A connection is handed to the same owner sessions as a Maestro client's: one attached owner at a
-// time, `busy` / takeover, the host window suspended while attached, revocation closing it.
+// A connection is handed to the same owner sessions as a Maestro client's, tagged as a browser.
+// Any number of owners may be attached at once (desktop clients and browser tabs, two tabs of one
+// browser included) alongside the host's own window, which is never closed for them. Exactly one
+// renderer runs the conductor, chosen by the viewers domain's brain lease. Revoking the device or
+// signing out closes its sockets and drops its viewers.
 
 export type WebClientRoutesOptions = {
   store: RemoteDeviceStore;
