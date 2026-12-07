@@ -39,7 +39,9 @@ function setup() {
     catchUp: vi.fn(),
     attach: vi.fn(async () => {}),
   };
-  const chats = { session: vi.fn(() => session) };
+  const chats = {
+    sessionForCommand: vi.fn((taskId: string) => (taskId === 't-1' ? session : undefined)),
+  };
   const handle = createConductorCommandHandler({
     conductor: conductor as unknown as CommandConductor,
     chats: chats as unknown as CommandChats,
@@ -129,7 +131,10 @@ describe('the brain running a view command', () => {
     run({ type: 'chat', taskId: 't-1', action: 'setAutonomy', on: false });
     run({ type: 'chat', taskId: 't-1', action: 'catchUp' });
     run({ type: 'chat', taskId: 't-1', action: 'attach' });
-    expect(chats.session).toHaveBeenCalledWith('t-1');
+    expect(chats.sessionForCommand).toHaveBeenCalledWith('t-1');
+    // A task the brain does not know gets nothing.
+    expect(run({ type: 'chat', taskId: 't-unknown', action: 'send', text: 'hi' })).toBe(false);
+    expect(session.send).toHaveBeenCalledTimes(1);
     expect(session.send).toHaveBeenCalledWith('why?', [image]);
     expect(session.stop).toHaveBeenCalledTimes(1);
     expect(session.reset).toHaveBeenCalledTimes(1);

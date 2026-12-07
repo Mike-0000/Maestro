@@ -390,6 +390,54 @@ type RemoteOrigin = {
   readonly screen: ViewScreen | null;
 };
 
+/**
+ * Keeps a display under the relay's limit: long texts are cut, then what the HUD can do without
+ * (the last code check's evidence, the calls waiting behind the current one, plan prompts) goes.
+ */
+export function capDisplay(display: ConductorDisplay): ConductorDisplay {
+  const cut = (text: string) =>
+    text.length > DISPLAY_MAX_TEXT ? `${text.slice(0, DISPLAY_MAX_TEXT)}…` : text;
+  let capped: ConductorDisplay = {
+    ...display,
+    activity: cut(display.activity),
+    lastUtterance: cut(display.lastUtterance),
+    reply: cut(display.reply),
+    error: display.error ? { ...display.error, message: cut(display.error.message) } : null,
+  };
+  const fits = () => JSON.stringify(capped).length <= DISPLAY_MAX_BYTES;
+  if (fits()) return capped;
+  capped = { ...capped, lastInvestigation: null };
+  if (fits()) return capped;
+  capped = { ...capped, calls: { ...capped.calls, waiting: capped.calls.waiting.slice(0, 5) } };
+  if (fits()) return capped;
+  const plan = capped.plan.plan;
+  capped = {
+    ...capped,
+    plan: {
+      ...capped.plan,
+      conflicts: null,
+      plan: plan
+        ? {
+            ...plan,
+            subtasks: plan.subtasks.map((subtask) => ({
+              ...subtask,
+              prompt: subtask.prompt.slice(0, 2_000),
+            })),
+          }
+        : null,
+    },
+  };
+  return capped;
+}
+
+/** Words of this page's own being parsed: "this one" is on this page's screen. */
+const LOCAL_WORDS = { kind: 'local' } as const;
+
+/** Leaves room under the relay's 1 MiB a value for the rest of the display. */
+const DISPLAY_MAX_BYTES = 900_000;
+/** The longest text field a published display carries. */
+const DISPLAY_MAX_TEXT = 20_000;
+
 /** Whose words the reply on the HUD answers, when they came from a view. */
 export type ReplyOrigin = { readonly viewerId: string; readonly speak: boolean };
 
@@ -652,7 +700,11 @@ export class ConductorStore {
   private traceWrites: Promise<void> = Promise.resolve();
   private pendingResolve: ((confirmed: boolean) => void) | null = null;
   private pendingTimer: ReturnType<typeof setTimeout> | null = null;
-  private pendingSeq = 0;
+  /**
+   * Pending ids grow from the clock, not from 0: a view answers a pending action by its id, and
+   * an id the old brain used must not name the new brain's action after a handover.
+   */
+  private pendingSeq = Date.now() * 1_000;
   private announceQueue: AgentTileEntry[] = [];
   private announceTimer: ReturnType<typeof setTimeout> | null = null;
   /** Set while a completion follow-up turn runs: only its allowlisted tools execute. */
@@ -713,8 +765,13 @@ export class ConductorStore {
   private readonly remoteOrigins = new Map<string, RemoteOrigin>();
   /** The view whose words the running turn answers; null for this page's own. */
   private turnRemote: RemoteOrigin | null = null;
-  /** The view whose words are being parsed right now, before their turn starts. */
-  private parsingRemote: RemoteOrigin | null = null;
+  /**
+   * Whose words are being parsed right now, before their turn starts: a view's, or this page's
+   * own (`LOCAL_WORDS`), which never borrow the screen of a view whose turn is running.
+   */
+  private parsingRemote: RemoteOrigin | typeof LOCAL_WORDS | null = null;
+  /** Work of the brain's own (agent requests) in flight: it reads this page's screen. */
+  private ownScreenWork = 0;
   /** A view's copy of the brain's display; disposed on promotion. */
   private displayMirror: { readonly value: ConductorDisplay | null; dispose(): void } | null = null;
   /** On a view: the brain had a clarifying question open. */
@@ -761,16 +818,20 @@ export class ConductorStore {
       installedProviders,
       // While the developer is talking, what they are about to say may settle the request: it
       // once was decided against them in the seconds their words were still being transcribed.
-      free: () => !this.busy && !this.pending && !this.queued && !this.developerSpeaking(),
-      canDecide: () => this.configured,
-      decide: (open) => this.decideAgentRequest(open),
+      free: () =>
+        !this.isView && !this.busy && !this.pending && !this.queued && !this.developerSpeaking(),
+      // Only the brain decides and acts; a demoted page leaves requests to the new brain.
+      canDecide: () => this.configured && !this.isView,
+      decide: (open) => this.onOwnScreen(() => this.decideAgentRequest(open)),
       act: (action, context) =>
-        this.executeTool(action.tool, action.input, {
-          verbatim: true,
-          forAgentRequest: true,
-          projectId: context.from.projectId,
-          ...(context.targetId ? { agentId: context.targetId } : {}),
-        }),
+        this.onOwnScreen(() =>
+          this.executeTool(action.tool, action.input, {
+            verbatim: true,
+            forAgentRequest: true,
+            projectId: context.from.projectId,
+            ...(context.targetId ? { agentId: context.targetId } : {}),
+          })
+        ),
       say: (text, about, options) => this.sayForRequest(text, about, options),
       send: (conversationId, text) => this.sendWhenSafe(conversationId, text),
       developerWroteSince: (conversationId, since) => developerPromptedSince(conversationId, since),
@@ -896,6 +957,7 @@ export class ConductorStore {
       | 'remoteOrigins'
       | 'turnRemote'
       | 'parsingRemote'
+      | 'ownScreenWork'
       | 'displayMirror'
       | 'mirroredClarifying'
       | 'sawOtherBrain'
@@ -983,6 +1045,7 @@ export class ConductorStore {
       remoteOrigins: false,
       turnRemote: false,
       parsingRemote: false,
+      ownScreenWork: false,
       displayMirror: false,
       mirroredClarifying: false,
       sawOtherBrain: false,
@@ -1070,10 +1133,20 @@ export class ConductorStore {
       reaction(
         () => (this.brainOn ? null : display.value),
         (value) => {
-          if (!value) return;
-          this.sawOtherBrain = true;
+          // No brain publishes (or it went): nothing it showed can still be acted on here.
+          if (!value) {
+            this.clearMirror();
+            return;
+          }
+          // A live brain that is another page: when promoted, this page takes over from it. A
+          // value left by a brain that is gone does not count (boot-time news is still told).
+          if (value.from !== link.viewerId && value.from === link.holderId) {
+            this.sawOtherBrain = true;
+          }
           this.applyDisplay(value);
-        }
+        },
+        // A value the relay already holds is shown at once.
+        { fireImmediately: true }
       )
     );
   }
@@ -1190,7 +1263,11 @@ export class ConductorStore {
         reaction(
           () => ({ display: this.buildDisplay(), epoch: link.epoch }),
           ({ display }) =>
-            link.publish(CONDUCTOR_DISPLAY_CHANNEL, '', { ...display, at: Date.now() }),
+            link.publish(
+              CONDUCTOR_DISPLAY_CHANNEL,
+              '',
+              capDisplay({ ...display, at: Date.now(), from: link.viewerId })
+            ),
           { fireImmediately: true, equals: comparer.structural }
         )
       );
@@ -1204,7 +1281,17 @@ export class ConductorStore {
     for (const dispose of this.brainDisposers.splice(0).reverse()) dispose();
     if (this.announceTimer) clearTimeout(this.announceTimer);
     this.announceTimer = null;
+    // From here this page is a view: nothing it still has in flight may act for the brain.
     this.brainOn = false;
+    if (this.busy && !this.turnCancelled) this.cancelTurn(this.interactionId ?? 'handover');
+    this.investigationAbort?.abort();
+    if (this.pending) this.settlePending(false);
+    if (this.pendingTimer) clearTimeout(this.pendingTimer);
+    this.pendingTimer = null;
+    this.discardQueued();
+    this.remoteOrigins.clear();
+    this.turnRemote = null;
+    this.plans.halt();
   }
 
   /** Recalls the last turns from the turn log (empty unless the user keeps diagnostic history). */
@@ -1565,6 +1652,7 @@ export class ConductorStore {
     const queued = this.queued;
     if (!queued) return;
     this.queued = null;
+    this.remoteOrigins.delete(queued.interactionId);
     this.trace('ignored', undefined, { reason: 'superseded-by-new-command' }, queued.interactionId);
     this.captureStarts.delete(queued.interactionId);
     this.dropPickup(queued.interactionId);
@@ -1650,7 +1738,7 @@ export class ConductorStore {
     interactionId: string,
     call: Call | null
   ): Promise<void> {
-    this.parsingRemote = this.remoteOrigins.get(interactionId) ?? null;
+    this.parsingRemote = this.remoteOrigins.get(interactionId) ?? LOCAL_WORDS;
     try {
       return this.hearUtteranceNow(text, source, interactionId, call);
     } finally {
@@ -2021,6 +2109,7 @@ export class ConductorStore {
   /** Nothing else has the developer's ear, so a call may be delivered. */
   private freeForCall(): boolean {
     return (
+      !this.isView &&
       !this.busy &&
       !this.pending &&
       !this.queued &&
@@ -7083,6 +7172,9 @@ export class ConductorStore {
           type: command.type,
           error: result.error,
         });
+        // What the page sends on its own (a microphone opening, a prompt typed to an agent) is
+        // not the developer asking the conductor for something: nothing to tell them.
+        if (command.type === 'capture' || command.type === 'developerPrompt') return;
         const message =
           result.error.type === 'no-brain'
             ? 'No device is running the conductor right now.'
@@ -7162,9 +7254,23 @@ export class ConductorStore {
     this.requests.noteDeveloperSend(conversationId);
   }
 
+  /** Runs the brain's own work (an agent's request) on this page's screen, awaits included. */
+  private async onOwnScreen<T>(work: () => Promise<T>): Promise<T> {
+    this.ownScreenWork++;
+    try {
+      return await work();
+    } finally {
+      this.ownScreenWork--;
+    }
+  }
+
   /** The sender's screen while its words are parsed or its turn runs; null for this page's. */
   private remoteScreenNow(): RemoteScreen | null {
-    const origin = this.parsingRemote ?? this.turnRemote;
+    const parsing = this.parsingRemote;
+    if (parsing && 'kind' in parsing) return null;
+    // The brain's own work (an agent's request) reads the brain's screen, whoever's turn runs.
+    if (!parsing && this.ownScreenWork > 0) return null;
+    const origin = parsing ?? this.turnRemote;
     if (!origin) return null;
     // A sender that could not say what it shows: nobody is "this one".
     return (
@@ -7212,7 +7318,7 @@ export class ConductorStore {
   }
 
   /** What views show of this conductor (brain only); see `ConductorDisplay`. */
-  private buildDisplay(): Omit<ConductorDisplay, 'at'> {
+  private buildDisplay(): Omit<ConductorDisplay, 'at' | 'from'> {
     const pending = this.pending;
     const current = this.calls.current;
     const plainCall = ({ onShown: _onShown, ...call }: Call) => call;
@@ -7285,6 +7391,20 @@ export class ConductorStore {
       calls.waiting
     );
     this.plans.applyMirror(display.plan);
+  }
+
+  /** On a view, the brain's display is gone: nothing actionable stays on screen. */
+  private clearMirror(): void {
+    runInAction(() => {
+      this.phase = 'idle';
+      this.activity = '';
+      this.pending = null;
+      this.investigation = null;
+      this.replyOrigin = null;
+    });
+    this.mirroredClarifying = false;
+    this.calls.applyMirror(null, []);
+    this.plans.clearMirror();
   }
 
   /** This page became the brain: what it showed of the old brain goes. */

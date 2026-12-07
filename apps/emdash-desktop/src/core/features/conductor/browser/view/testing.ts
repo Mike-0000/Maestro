@@ -58,6 +58,9 @@ export function fakeViewerHub(): FakeViewerHub {
         get activeViewerId() {
           return state.active;
         },
+        get holderId() {
+          return state.holder;
+        },
         publish(channel, key, value) {
           if (!isBrain()) return;
           const json =

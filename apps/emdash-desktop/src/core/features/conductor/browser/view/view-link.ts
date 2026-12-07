@@ -23,8 +23,13 @@ export interface ConductorViewLink {
   readonly isBrain: boolean;
   /** The lease epoch while this page is the brain; a change means "publish again". Observable. */
   readonly epoch: number | null;
-  /** The viewer with the most recent input, or null. Observable. */
+  /**
+   * The viewer the developer is using: the one with the most recent real input, while it is
+   * connected. Null until some viewer had input (news is then said on the brain). Observable.
+   */
   readonly activeViewerId: string | null;
+  /** The viewer that holds the brain lease, or null. Observable. */
+  readonly holderId: string | null;
   publish(channel: string, key: string, value: unknown): void;
   mirror<T>(channel: string, key: string, parse: (value: unknown) => T | null): MirrorHandle<T>;
   send(channel: string, payload: unknown): Promise<Result<unknown, ViewersSendError>>;
@@ -46,7 +51,15 @@ export function createConductorViewLink(): ConductorViewLink {
       return brainRole.epoch;
     },
     get activeViewerId() {
-      return brainRole.state?.active ?? null;
+      const state = brainRole.state;
+      const active = state?.active;
+      if (!active) return null;
+      // A viewer that has gone (or whose connection is closed) cannot say anything.
+      const viewer = state.viewers.find((candidate) => candidate.viewerId === active);
+      return viewer?.connected ? active : null;
+    },
+    get holderId() {
+      return brainRole.state?.holder ?? null;
     },
     publish: publishMirror,
     mirror: (channel, key, parse) => mirror(channel, key, { parse }),

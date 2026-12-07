@@ -188,6 +188,17 @@ export class ChatConductorManager implements FrontConductorSource {
     return session;
   }
 
+  /**
+   * The conductor a view's command is for (brain only): the existing one, or a new one for a task
+   * on the canvas; undefined for a task this page does not know.
+   */
+  sessionForCommand(taskId: string): ChatConductorSession | undefined {
+    const existing = this.sessions.get(taskId);
+    if (existing) return existing;
+    if (!this.canvas.agentEntries.some((entry) => entry.taskId === taskId)) return undefined;
+    return this.session(taskId);
+  }
+
   /** The conductor of a task if one exists, without creating it. */
   peek(taskId: string): ChatConductorSession | undefined {
     return this.sessions.get(taskId);
@@ -210,12 +221,22 @@ export class ChatConductorManager implements FrontConductorSource {
     }
     // A view shows a copy of each conductor the brain runs, so subtitles and marks match.
     const index = link.mirror(CHAT_INDEX_CHANNEL, '', (value) => chatIndexSchema.parse(value));
+    let listed = new Set<string>();
     this.disposers.push(
       () => index.dispose(),
       reaction(
         () => (this.isView ? index.value : null),
         (taskIds) => {
-          for (const taskId of taskIds ?? []) this.session(taskId);
+          const now = new Set(taskIds ?? []);
+          // A copy of a conductor the brain stopped running goes too.
+          for (const taskId of listed) {
+            const session = this.sessions.get(taskId);
+            if (now.has(taskId) || !session?.mirrored) continue;
+            session.dispose();
+            runInAction(() => this.sessions.delete(taskId));
+          }
+          listed = now;
+          for (const taskId of now) this.session(taskId);
         },
         { fireImmediately: true }
       )
@@ -290,6 +311,16 @@ export class ChatConductorManager implements FrontConductorSource {
     if (!this.brainOn) return;
     this.decisions.dispose({ handover: true });
     for (const dispose of this.brainDisposers.splice(0).reverse()) dispose();
+    this.brainOn = false;
+    if (this.disposed) return;
+    // Nothing of the brain's may run on here: each real conductor stops (keeping its held
+    // decisions for the new brain) and a copy of the new brain's takes its place.
+    const real = [...this.sessions.entries()].filter(([, session]) => !session.mirrored);
+    for (const [, session] of real) session.dispose({ handover: true });
+    runInAction(() => {
+      for (const [taskId] of real) this.sessions.delete(taskId);
+    });
+    for (const [taskId] of real) this.session(taskId);
   }
 
   /** Where each followed task lives, as last seen, to tell a deleted task from one not loaded. */

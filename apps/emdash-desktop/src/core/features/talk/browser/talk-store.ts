@@ -559,7 +559,8 @@ export class TalkStore {
   get runsElsewhere(): string | null {
     const place = this.deps.place;
     if (!place || place.here() || this.status?.settings.enabled !== true) return null;
-    return place.elsewhere() ?? 'another device';
+    // No other device runs it (no brain yet, or this is the only page): nothing to point at.
+    return place.elsewhere();
   }
 
   dispose(): void {

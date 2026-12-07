@@ -470,6 +470,16 @@ export class PlanStore {
     this.checkingDelivery = display.checkingDelivery;
   }
 
+  /** The brain stopped on this page (a handover): its conflict radar stops with it. */
+  halt(): void {
+    this.stopRadar();
+  }
+
+  /** On a view, the brain's display is gone: no plan is shown that could be acted on. */
+  clearMirror(): void {
+    this.leaveMirror();
+  }
+
   /** This page became the brain: a plan shown from the old brain's mirror is gone with it. */
   leaveMirror(): void {
     this.plan = null;

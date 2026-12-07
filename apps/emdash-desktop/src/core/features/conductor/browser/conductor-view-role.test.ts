@@ -16,7 +16,7 @@ import {
   type ConductorVoicePort,
 } from './conductor-store';
 import type { Plan } from './plan-store';
-import { seedWorkbenchView, setCallFocus } from './roster';
+import { focusedConversationId, seedWorkbenchView, setCallFocus } from './roster';
 import type * as Roster from './roster';
 import { fakeViewerHub, type FakeViewerHub } from './view/testing';
 import { createConductorCommandHandler } from './view/view-commands';
@@ -196,6 +196,7 @@ function fakeVoice() {
 
 type Page = {
   store: ConductorStore;
+  canvas: CanvasStore;
   voice: ReturnType<typeof fakeVoice>;
   live: ReturnType<typeof fakeCanvas>['live'];
 };
@@ -207,7 +208,7 @@ function page(hub: FakeViewerHub, viewerId: string, entries: AgentTileEntry[]): 
   const store = new ConductorStore(canvas, voice as unknown as ConductorVoicePort, link);
   store.status = status();
   store.activate();
-  return { store, voice, live };
+  return { store, canvas, voice, live };
 }
 
 /** What `app-stores.ts` does on promotion: brain work, then the views' commands. */
@@ -218,7 +219,10 @@ function promote(hub: FakeViewerHub, viewerId: string, brain: Page): () => void 
     .link(viewerId)
     .onCommand(
       CONDUCTOR_COMMAND_CHANNEL,
-      createConductorCommandHandler({ conductor: brain.store, chats: { session: vi.fn() } })
+      createConductorCommandHandler({
+        conductor: brain.store,
+        chats: { sessionForCommand: vi.fn() },
+      })
     );
   return () => {
     unregister();
@@ -676,5 +680,205 @@ describe('the only page (no view link)', () => {
     expect(mocks.runTurn).toHaveBeenCalledTimes(1);
     expect(live.attention).toEqual([]);
     store.dispose();
+  });
+});
+
+/** A model turn that waits until the test lets it answer. */
+function slowTurn(): () => void {
+  let answer: () => void = () => {};
+  mocks.runTurn.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        answer = () =>
+          resolve({
+            success: true,
+            data: {
+              content: [{ type: 'text', text: 'Done.' }],
+              stopReason: 'end_turn',
+              model: 'test',
+              usage: { inputTokens: 1, outputTokens: 1, cacheReadTokens: 0 },
+            },
+          });
+      })
+  );
+  return () => answer();
+}
+
+type Internals = {
+  turnRemote: unknown;
+  hearUtterance(text: string, source: string, id: string, call: null): Promise<void>;
+  hearUtteranceNow(...args: unknown[]): Promise<void>;
+  onOwnScreen<T>(work: () => Promise<T>): Promise<T>;
+  freeForCall(): boolean;
+  pendingSeq: number;
+  sawOtherBrain: boolean;
+  turnCancelled: boolean;
+};
+const internals = (store: ConductorStore) => store as unknown as Internals;
+
+describe('review fixes', () => {
+  it('says news on the brain while no viewer has had input', async () => {
+    const hub = fakeViewerHub();
+    const view = page(hub, 'view', [agent('atlas')]);
+    const brain = page(hub, 'brain', [agent('atlas')]);
+    const stop = promote(hub, 'brain', brain);
+    hub.setActive(null);
+    (brain.store as unknown as { notify(text: string): void }).notify('Atlas finished.');
+    await settle();
+    expect(hub.notices).toEqual([]);
+    expect(brain.voice.speak).toHaveBeenCalledWith('Atlas finished.', expect.anything());
+    expect(view.voice.announce).not.toHaveBeenCalled();
+    stop();
+    view.store.dispose();
+    brain.store.dispose();
+  });
+
+  it("reads the brain's own words and its agents' requests on the brain's screen during a view's turn", async () => {
+    const hub = fakeViewerHub();
+    const entries = [agent('atlas'), agent('bravo')];
+    const brain = page(hub, 'brain', entries);
+    const stop = promote(hub, 'brain', brain);
+    runInAction(() => (brain.live.focusedTileId = 'tile-bravo'));
+    const store = internals(brain.store);
+    // A view's turn is running, with Atlas in front of the view.
+    store.turnRemote = {
+      viewerId: 'view',
+      speak: false,
+      screen: {
+        view: { kind: 'canvas' },
+        focus: { agentId: 'conv-atlas', surface: 'canvas', why: 'focused' },
+      },
+    };
+    expect(focusedConversationId(brain.canvas)).toBe('conv-atlas');
+
+    let parsedFocus: string | null = null;
+    vi.spyOn(store, 'hearUtteranceNow').mockImplementation(async () => {
+      parsedFocus = focusedConversationId(brain.canvas);
+    });
+    await store.hearUtterance('tell it to rebase', 'typed', 'own-words', null);
+    expect(parsedFocus).toBe('conv-bravo');
+
+    const ownFocus = await store.onOwnScreen(async () => {
+      await Promise.resolve();
+      return focusedConversationId(brain.canvas);
+    });
+    expect(ownFocus).toBe('conv-bravo');
+    // The view's turn still reads the view's screen.
+    expect(focusedConversationId(brain.canvas)).toBe('conv-atlas');
+    store.turnRemote = null;
+    stop();
+    brain.store.dispose();
+  });
+
+  it('stops what the brain had in flight when it is demoted, and acts on nothing after', async () => {
+    const hub = fakeViewerHub();
+    const brain = page(hub, 'brain', [agent('atlas')]);
+    hub.grant('brain');
+    const stop = brain.store.activateBrain();
+    const answer = slowTurn();
+    void brain.store.handleUtterance('what is going on', 'typed');
+    await settle();
+    expect(brain.store.busy).toBe(true);
+    runInAction(() => {
+      brain.store.pending = {
+        id: 1,
+        label: 'Close Atlas',
+        kind: 'confirm',
+        startedAt: Date.now(),
+        durationMs: 30_000,
+        armedAt: Date.now(),
+      };
+    });
+    const halt = vi.spyOn(brain.store.plans, 'halt');
+    stop();
+    expect(internals(brain.store).turnCancelled).toBe(true);
+    expect(brain.store.pending).toBeNull();
+    expect(halt).toHaveBeenCalledTimes(1);
+    expect(brain.store.isView).toBe(true);
+    expect(internals(brain.store).freeForCall()).toBe(false);
+    answer();
+    await settle();
+    expect(mocks.sendToAgent).not.toHaveBeenCalled();
+    brain.store.dispose();
+  });
+
+  it('numbers pending actions from the clock, so a new brain reuses no old id', () => {
+    const hub = fakeViewerHub();
+    const brain = page(hub, 'brain', [agent('atlas')]);
+    expect(internals(brain.store).pendingSeq).toBeGreaterThanOrEqual(Date.now() * 1_000 - 1);
+    brain.store.dispose();
+  });
+
+  it('shows nothing actionable on a view once the brain display is gone', () => {
+    const hub = fakeViewerHub();
+    const view = page(hub, 'view', [agent('atlas')]);
+    const brain = page(hub, 'brain', [agent('atlas')]);
+    hub.grant('brain');
+    brain.store.activateBrain();
+    runInAction(() => {
+      brain.store.phase = 'thinking';
+      brain.store.pending = {
+        id: 2,
+        label: 'Close Atlas',
+        kind: 'confirm',
+        startedAt: Date.now(),
+        durationMs: 30_000,
+        armedAt: Date.now(),
+      };
+      brain.store.calls.current = {
+        call: {
+          id: 'call-1',
+          conversationId: 'conv-atlas',
+          agentName: 'Atlas',
+          kind: 'question',
+          text: 'Atlas asks',
+          urgency: 0.5,
+          at: Date.now(),
+        },
+        state: 'on-line',
+        until: null,
+        spoken: true,
+      };
+    });
+    expect(view.store.pending?.id).toBe(2);
+    brain.store.dispose();
+    // The lease moves on and the host drops what the old brain published.
+    hub.grant(null);
+    expect(view.store.pending).toBeNull();
+    expect(view.store.busy).toBe(false);
+    expect(view.store.calls.current).toBeNull();
+    expect(view.store.calls.canPickUp).toBe(false);
+    view.store.dispose();
+  });
+
+  it('takes over from another brain only when that brain is live', () => {
+    const hub = fakeViewerHub();
+    const old = page(hub, 'old', [agent('atlas')]);
+    hub.grant('old');
+    old.store.activateBrain();
+    // The old brain went, and what it published is still kept.
+    runInAction(() => (hub.state.holder = null));
+    const fresh = page(hub, 'fresh', [agent('atlas')]);
+    expect(internals(fresh.store).sawOtherBrain).toBe(false);
+    runInAction(() => (hub.state.holder = 'old'));
+    const later = page(hub, 'later', [agent('atlas')]);
+    expect(internals(later.store).sawOtherBrain).toBe(true);
+    old.store.dispose();
+    fresh.store.dispose();
+    later.store.dispose();
+  });
+
+  it('tells the developer nothing when a background command finds no brain', async () => {
+    const hub = fakeViewerHub();
+    const view = page(hub, 'view', [agent('atlas')]);
+    view.voice.capture({ type: 'start', interactionId: 'cap-1', origin: 'user' });
+    await settle();
+    expect(sentCommands(hub)).toHaveLength(1);
+    expect(view.store.error).toBeNull();
+    view.store.confirmPending();
+    view.store.dismissError();
+    await settle();
+    expect(view.store.error?.message).toMatch(/No device is running the conductor/);
+    view.store.dispose();
   });
 });

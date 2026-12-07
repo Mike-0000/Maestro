@@ -1,5 +1,9 @@
 import { z } from 'zod';
-import { CONDUCTOR_IMAGE_TYPES, MAX_CONDUCTOR_IMAGES } from './chat-conductor/images';
+import {
+  CONDUCTOR_IMAGE_TYPES,
+  MAX_CONDUCTOR_IMAGE_BYTES,
+  MAX_CONDUCTOR_IMAGES,
+} from './chat-conductor/images';
 import { chatConductorEntrySchema, chatConductorStatusSchema } from './chat-conductor/thread';
 import { conductorErrorSchema, conflictReportSchema, investigationResultSchema } from './contract';
 import { conductorToolSchemas } from './tools';
@@ -26,16 +30,20 @@ export const workbenchViewSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('canvas') }),
   z.object({
     kind: z.literal('task'),
-    projectId: z.string(),
-    taskId: z.string(),
-    activeChatId: z.string().nullable(),
-    visibleChatIds: z.array(z.string()).max(50),
+    projectId: z.string().max(200),
+    taskId: z.string().max(200),
+    activeChatId: z.string().max(200).nullable(),
+    visibleChatIds: z.array(z.string().max(200)).max(50),
   }),
-  z.object({ kind: z.literal('other'), viewId: z.string(), projectId: z.string().optional() }),
+  z.object({
+    kind: z.literal('other'),
+    viewId: z.string().max(200),
+    projectId: z.string().max(200).optional(),
+  }),
 ]);
 
 export const focusSchema = z.object({
-  agentId: z.string().nullable(),
+  agentId: z.string().max(200).nullable(),
   surface: z.enum(['canvas', 'stage', 'task-view', 'call', 'none']),
   why: z.string().max(500),
 });
@@ -50,10 +58,11 @@ export type ViewScreen = z.infer<typeof viewScreenSchema>;
 // ── Commands (view to brain) ────────────────────────────────────────────────
 
 const conductorImageSchema = z.object({
-  id: z.string(),
-  name: z.string(),
+  id: z.string().max(100),
+  name: z.string().max(500),
   mediaType: z.enum(CONDUCTOR_IMAGE_TYPES),
-  data: z.string(),
+  // Base64 of at most MAX_CONDUCTOR_IMAGE_BYTES.
+  data: z.string().max(Math.ceil(MAX_CONDUCTOR_IMAGE_BYTES / 3) * 4),
 });
 
 export const planViewActions = [
@@ -98,16 +107,24 @@ export const conductorViewCommandSchema = z.discriminatedUnion('type', [
   }),
   z.object({ type: z.literal('pending'), action: z.enum(['confirm', 'cancel']), id: z.number() }),
   /** `planId`: the plan the sender saw; an action for another plan is refused. */
-  z.object({ type: z.literal('plan'), action: z.enum(planViewActions), planId: z.string() }),
-  z.object({ type: z.literal('call'), action: z.enum(['pickUp', 'skip']), id: z.string() }),
+  z.object({
+    type: z.literal('plan'),
+    action: z.enum(planViewActions),
+    planId: z.string().max(200),
+  }),
+  z.object({
+    type: z.literal('call'),
+    action: z.enum(['pickUp', 'skip']),
+    id: z.string().max(200),
+  }),
   z.object({ type: z.literal('investigation'), action: z.enum(['cancel', 'dismiss']) }),
   z.object({ type: z.literal('dismissError') }),
   z.object({ type: z.literal('clearHistory') }),
   /** The developer wrote to an agent themselves on the sender (its terminal or chat input). */
-  z.object({ type: z.literal('developerPrompt'), conversationId: z.string().min(1) }),
+  z.object({ type: z.literal('developerPrompt'), conversationId: z.string().min(1).max(200) }),
   z.object({
     type: z.literal('chat'),
-    taskId: z.string().min(1),
+    taskId: z.string().min(1).max(200),
     action: z.enum(chatViewActions),
     text: z.string().max(100_000).optional(),
     images: z.array(conductorImageSchema).max(MAX_CONDUCTOR_IMAGES).optional(),
@@ -184,6 +201,8 @@ export type PlanDisplay = z.infer<typeof planDisplaySchema>;
 export const conductorDisplaySchema = z.object({
   /** The brain's clock when it published this: the view shifts the times below to its own. */
   at: z.number(),
+  /** The brain (viewer id) that published it. */
+  from: z.string().max(100),
   phase: z.enum(['idle', 'thinking', 'acting']),
   activity: z.string(),
   lastUtterance: z.string(),

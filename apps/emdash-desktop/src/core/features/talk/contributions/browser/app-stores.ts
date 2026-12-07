@@ -80,7 +80,11 @@ export const talkAppStoreContributions: readonly AppScopedStoreContribution[] = 
         // The line is the conductor while it is open, so it runs only on the brain.
         place: {
           here: () => brainRole.isBrain,
-          elsewhere: () => brainRole.holderViewer?.name ?? null,
+          // Named only while another device holds the lease among several viewers.
+          elsewhere: () =>
+            (brainRole.state?.viewers.length ?? 0) > 1
+              ? (brainRole.holderViewer?.name ?? null)
+              : null,
         },
       }),
     activate: (store) => {

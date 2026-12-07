@@ -19,7 +19,7 @@ export type CommandConductor = Pick<
 >;
 
 /** What the executor needs of the chat conductors (the brain's). */
-export type CommandChats = Pick<ChatConductorManager, 'session'>;
+export type CommandChats = Pick<ChatConductorManager, 'sessionForCommand'>;
 
 /**
  * The brain's side of the views' input: runs a `ConductorViewCommand` a view sent, as the same
@@ -109,7 +109,9 @@ function runChatCommand(
   chats: CommandChats,
   command: Extract<ConductorViewCommand, { type: 'chat' }>
 ): boolean {
-  const session = chats.session(command.taskId);
+  // A task this page does not know gets no conductor of its own from a view's command.
+  const session = chats.sessionForCommand(command.taskId);
+  if (!session) return false;
   switch (command.action) {
     case 'send':
       session.send(command.text ?? '', command.images ?? []);

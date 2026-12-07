@@ -1019,13 +1019,18 @@ export class ChatConductorSession {
     return this.saving;
   }
 
-  dispose(): void {
+  /**
+   * Stops this conductor. `handover`: the brain moved to another page, whose conductor claims the
+   * held decisions anew, so they are not handed back to main's rules here.
+   */
+  dispose({ handover = false }: { handover?: boolean } = {}): void {
     if (this.remote) {
       this.disposed = true;
       this.remote.dispose();
       return;
     }
-    this.releaseDecisions('the conductor closed');
+    if (handover) this.pendingDecisions.clear();
+    else this.releaseDecisions('the conductor closed');
     this.disposed = true;
     this.epoch++;
     this.stopWatch?.();

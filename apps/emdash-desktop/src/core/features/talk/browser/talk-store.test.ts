@@ -466,6 +466,10 @@ describe('with several viewers', () => {
     expect(store.line).toBe('off');
     expect(store.runsElsewhere).toBe('Studio Mac');
 
+    // No device named (no brain yet, or the only page): nothing to point at.
+    runInAction(() => (place.elsewhere = null));
+    expect(store.runsElsewhere).toBeNull();
+
     // Promoted: the line opens here, through the brain work.
     runInAction(() => {
       place.here = true;

@@ -316,6 +316,47 @@ describe('with several viewers', () => {
     brain.dispose();
   });
 
+  it('demotion stops the real conductors without handing their held decisions back', async () => {
+    const hub = fakeViewerHub();
+    const brain = viewer(hub, 'brain');
+    hub.grant('brain');
+    const stop = brain.activateBrain();
+    const real = brain.session('task-login');
+    const dispose = vi.spyOn(real, 'dispose');
+    const release = vi.spyOn(
+      real as unknown as { releaseDecisions(r: string): void },
+      'releaseDecisions'
+    );
+    hub.grant('other');
+    stop();
+    expect(dispose).toHaveBeenCalledWith({ handover: true });
+    expect(release).not.toHaveBeenCalled();
+    expect(brain.peek('task-login')?.mirrored).toBe(true);
+    expect(brain.isView).toBe(true);
+    brain.dispose();
+  });
+
+  it('drops a copy whose conductor left the brain, and runs no command for an unknown task', async () => {
+    const hub = fakeViewerHub();
+    const view = viewer(hub, 'view');
+    const brain = viewer(hub, 'brain');
+    hub.grant('brain');
+    const stop = brain.activateBrain();
+    brain.session('task-login');
+    await settle();
+    expect(view.peek('task-login')?.mirrored).toBe(true);
+    // The brain forgets the task's conductor: the view's copy goes with it.
+    (brain as unknown as { forgetTask(taskId: string): void }).forgetTask('task-login');
+    await settle();
+    expect(view.peek('task-login')).toBeUndefined();
+    expect(brain.sessionForCommand('task-unknown')).toBeUndefined();
+    expect(brain.peek('task-unknown')).toBeUndefined();
+    expect(brain.sessionForCommand('task-docs')?.mirrored).toBe(false);
+    stop();
+    view.dispose();
+    brain.dispose();
+  });
+
   it('promotion swaps the copies for real sessions, once', async () => {
     const hub = fakeViewerHub();
     const view = viewer(hub, 'view');
