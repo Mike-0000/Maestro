@@ -76,6 +76,42 @@ export type WebClientRoutes = {
 
 const COOKIE_MAX_AGE_SECONDS = 365 * 24 * 60 * 60;
 const BOOT_SCRIPT = `${WEB_CLIENT_PATHS.boot}web-boot.js`;
+const WEB_CLIENT_MANIFEST = `${WEB_CLIENT_PATHS.app}manifest.webmanifest`;
+
+/**
+ * The installed-app manifest for the full UI. Its id and scope are `/app/`, apart from the remote
+ * web app's `/`, so a browser installs the two as separate apps. Icons are the remote web app's.
+ */
+export const WEB_CLIENT_APP_MANIFEST = {
+  name: 'Maestro',
+  short_name: 'Maestro',
+  description: 'The full Maestro app, connected to your computer.',
+  id: WEB_CLIENT_PATHS.app,
+  start_url: WEB_CLIENT_PATHS.app,
+  scope: WEB_CLIENT_PATHS.app,
+  display: 'standalone',
+  orientation: 'any',
+  background_color: '#0d1316',
+  theme_color: '#0d1316',
+  categories: ['developer', 'productivity'],
+  icons: [
+    { src: '/icons/icon.svg', sizes: 'any', type: 'image/svg+xml', purpose: 'any' },
+    { src: '/icons/icon-192.png', sizes: '192x192', type: 'image/png', purpose: 'any' },
+    { src: '/icons/icon-512.png', sizes: '512x512', type: 'image/png', purpose: 'any' },
+    {
+      src: '/icons/icon-maskable-192.png',
+      sizes: '192x192',
+      type: 'image/png',
+      purpose: 'maskable',
+    },
+    {
+      src: '/icons/icon-maskable-512.png',
+      sizes: '512x512',
+      type: 'image/png',
+      purpose: 'maskable',
+    },
+  ],
+} as const;
 
 export function createWebClientRoutes(options: WebClientRoutesOptions): WebClientRoutes {
   const links = new Set<WireTransport>();
@@ -226,6 +262,14 @@ export function createWebClientRoutes(options: WebClientRoutesOptions): WebClien
       response.end();
       return;
     }
+    if (path === WEB_CLIENT_MANIFEST) {
+      response.statusCode = 200;
+      response.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
+      response.setHeader('Cache-Control', 'no-cache');
+      response.setHeader('X-Content-Type-Options', 'nosniff');
+      response.end(request.method === 'HEAD' ? undefined : JSON.stringify(WEB_CLIENT_APP_MANIFEST));
+      return;
+    }
     const isBoot = path.startsWith(WEB_CLIENT_PATHS.boot);
     const root = isBoot ? options.bootRoot : options.rendererRoot;
     const relative = path.slice((isBoot ? WEB_CLIENT_PATHS.boot : WEB_CLIENT_PATHS.app).length);
@@ -339,6 +383,8 @@ export function injectWebClientBoot(page: string): string {
     // The remote web app's icons, served by the same listener at its root.
     '<link rel="icon" type="image/svg+xml" href="/icons/icon.svg" />',
     '<link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" />',
+    // Its own manifest, so installing it as an app installs this page and not the remote web app.
+    `<link rel="manifest" href="${WEB_CLIENT_MANIFEST}" />`,
   ].join('');
   const firstModule = page.search(/<script\b[^>]*type="module"/i);
   const withBoot =
@@ -365,11 +411,15 @@ export function inlineScriptHashes(page: string): string[] {
   return hashes;
 }
 
-/** The desktop renderer needs what the remote web app does, plus WebAssembly and media. */
+/**
+ * The desktop renderer needs what the remote web app does, plus WebAssembly and media. `blob:` in
+ * script-src is for the voice recorders' AudioWorklets, which the renderer builds as blob modules
+ * (`mic-recorder.ts`, `line-audio.ts`); only the page's own scripts can mint a blob URL.
+ */
 export function appContentSecurityPolicy(scriptHashes: readonly string[]): string {
   return [
     "default-src 'self'",
-    ["script-src 'self'", "'wasm-unsafe-eval'", ...scriptHashes].join(' '),
+    ["script-src 'self'", "'wasm-unsafe-eval'", 'blob:', ...scriptHashes].join(' '),
     "connect-src 'self' ws: wss: data: blob:",
     "img-src 'self' data: blob: https:",
     "media-src 'self' data: blob:",

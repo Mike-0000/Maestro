@@ -285,6 +285,13 @@ describe('web client routes', () => {
     expect(bootScript.body).toContain('boot');
     expect((await send('GET', '/app/assets/missing.js')).status).toBe(404);
     expect((await send('GET', '/app/../remote-access.json')).status).not.toBe(200);
+
+    // Its own installed-app manifest, scoped to /app/ apart from the remote web app's /.
+    const manifest = await send('GET', '/app/manifest.webmanifest');
+    expect(manifest.status).toBe(200);
+    expect(manifest.headers['content-type']).toContain('application/manifest+json');
+    const parsed = JSON.parse(manifest.body) as { id: string; start_url: string; scope: string };
+    expect(parsed).toMatchObject({ id: '/app/', start_url: '/app/', scope: '/app/' });
   });
 
   it('pairs only from its own page, with an owner code, into an HttpOnly cookie', async () => {
@@ -425,11 +432,13 @@ describe('injectWebClientBoot', () => {
     expect(page.indexOf('web-boot.js')).toBeLessThan(page.indexOf('index-abc.js'));
     expect(page).toContain('apple-mobile-web-app-capable');
     expect(page).toContain('width=device-width, initial-scale=1.0, viewport-fit=cover');
+    expect(page).toContain('<link rel="manifest" href="/app/manifest.webmanifest" />');
   });
 
   it('builds a policy without inline script beyond the listed hashes', () => {
     const csp = appContentSecurityPolicy(["'sha256-abc'"]);
-    expect(csp).toMatch(/script-src 'self' 'wasm-unsafe-eval' 'sha256-abc'/);
+    // blob: is for the voice recorders' AudioWorklet modules.
+    expect(csp).toMatch(/script-src 'self' 'wasm-unsafe-eval' blob: 'sha256-abc'(;|$)/);
     expect(csp).toContain("frame-ancestors 'none'");
   });
 });
