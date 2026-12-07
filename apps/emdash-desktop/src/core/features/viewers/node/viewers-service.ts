@@ -20,7 +20,8 @@ import {
   acceptRelease,
   INITIAL_LEASE,
   reconcileLease,
-  releaseDeadline,
+  leaseDeadline,
+  vacateLease,
   type LeaseCandidate,
   type LeaseState,
 } from './brain-lease';
@@ -151,8 +152,26 @@ export class ViewersService {
     return { known };
   }
 
+  /**
+   * The page is going away. When it is the brain the lease is held open for 3 s, so its reloaded
+   * page (same kind and device scope) gets it straight back; see `vacateLease`.
+   */
   bye(viewerId: string): void {
-    if (this.registry.remove(viewerId)) this.update();
+    const entry = this.registry.get(viewerId);
+    if (!entry) return;
+    const wasHolder = viewerId === this.lease.holder;
+    const claimed = this.registry.claimant === viewerId;
+    this.registry.remove(viewerId);
+    if (wasHolder) {
+      this.applyLease(
+        vacateLease(
+          this.lease,
+          { kind: entry.kind, scope: entry.deviceId ?? HOST_DEVICE_SCOPE, claimed },
+          { headless: this.headless, now: this.clock.now() }
+        )
+      );
+    }
+    this.update();
   }
 
   claim(viewerId: string, claim: boolean): void {
@@ -304,6 +323,7 @@ export class ViewersService {
         (entry): LeaseCandidate => ({
           viewerId: entry.viewerId,
           kind: entry.kind,
+          scope: entry.deviceId ?? HOST_DEVICE_SCOPE,
           attachedAt: entry.attachedAt,
           lastActiveAt: entry.lastActiveAt,
         })
@@ -317,6 +337,23 @@ export class ViewersService {
   private applyLease(next: LeaseState): void {
     const previous = this.lease;
     this.lease = next;
+    const vacancy = previous.vacant;
+    if (vacancy?.claimed && next.vacant === null && next.holder !== null) {
+      // The reloaded page of a claimant takes its claim over.
+      const holder = this.registry.get(next.holder);
+      if (
+        holder &&
+        holder.kind === vacancy.kind &&
+        (holder.deviceId ?? HOST_DEVICE_SCOPE) === vacancy.scope
+      ) {
+        this.registry.setClaim(next.holder, true);
+      }
+    }
+    if (next.vacant !== null && previous.vacant === null) {
+      this.logger?.info('viewers: brain left; holding the lease for its reload', {
+        scope: next.vacant.scope,
+      });
+    }
     if (next.epoch !== previous.epoch) {
       // A grant: the new brain publishes what it has.
       this.relay.clearMirror();
@@ -373,7 +410,7 @@ export class ViewersService {
   }
 
   private schedule(): void {
-    const deadlines = [this.registry.nextDeadline(), releaseDeadline(this.lease)].filter(
+    const deadlines = [this.registry.nextDeadline(), leaseDeadline(this.lease)].filter(
       (deadline): deadline is number => deadline !== null
     );
     const at = deadlines.length > 0 ? Math.min(...deadlines) : null;

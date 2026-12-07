@@ -141,6 +141,8 @@ export const VIEWER_BEAT_TIMEOUT_MS = 45_000;
 export const VIEWER_ACTIVE_HYSTERESIS_MS = 2_000;
 /** The old brain has this long to stop and call `released` before the lease moves anyway. */
 export const LEASE_RELEASE_TIMEOUT_MS = 3_000;
+/** After the brain's page says `bye`, the lease waits this long for that page to come back. */
+export const LEASE_VACANCY_GRACE_MS = 3_000;
 /** A demoted brain's stop callbacks get this long before it releases and reloads. */
 export const BRAIN_STOP_BUDGET_MS = 1_500;
 /** `send` waits this long for the brain's reply. */

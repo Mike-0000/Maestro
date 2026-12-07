@@ -1,9 +1,11 @@
-import { LEASE_RELEASE_TIMEOUT_MS, type ViewerKind } from '../api/schemas';
+import { LEASE_RELEASE_TIMEOUT_MS, LEASE_VACANCY_GRACE_MS, type ViewerKind } from '../api/schemas';
 
 /** What the lease needs to know about one registered viewer. */
 export type LeaseCandidate = {
   viewerId: string;
   kind: ViewerKind;
+  /** Device scope: `'host'` for the host window, the deviceId for a client. */
+  scope: string;
   attachedAt: number;
   lastActiveAt: number;
 };
@@ -72,6 +74,19 @@ function ranksBefore(
 }
 
 /** The lease as the host keeps it. */
+/** The holder said `bye` (a reload or a close): the lease waits for the same page to return. */
+export type LeaseVacancy = {
+  /** The departed holder's device scope (`'host'` or its deviceId) and kind. */
+  scope: string;
+  kind: ViewerKind;
+  /** It held an explicit claim, which its reloaded page takes over. */
+  claimed: boolean;
+  /** Its lease class when it left. */
+  rank: number;
+  /** Host clock when it left. */
+  since: number;
+};
+
 export type LeaseState = {
   /** +1 on every grant. */
   epoch: number;
@@ -80,6 +95,8 @@ export type LeaseState = {
   releasing: string | null;
   /** When `releasing` was set (host clock), or null. */
   releasingSince: number | null;
+  /** Set while the lease is held open for a holder that said `bye`; nobody is the brain. */
+  vacant: LeaseVacancy | null;
 };
 
 export const INITIAL_LEASE: LeaseState = {
@@ -87,6 +104,7 @@ export const INITIAL_LEASE: LeaseState = {
   holder: null,
   releasing: null,
   releasingSince: null,
+  vacant: null,
 };
 
 export type ReconcileInput = {
@@ -97,8 +115,38 @@ export type ReconcileInput = {
 };
 
 /**
+ * The holder said `bye`. Instead of granting at once, the lease stays vacant for up to 3 s so a
+ * reloading brain gets it back without bouncing it to another viewer (which would then have to
+ * release and reload when the page returns). Only a holder that says `bye` gets this; one dropped
+ * by a closed connection or a missed beat is replaced by the usual rules.
+ */
+export function vacateLease(
+  lease: LeaseState,
+  departed: { kind: ViewerKind; scope: string; claimed: boolean },
+  input: Pick<ReconcileInput, 'headless' | 'now'>
+): LeaseState {
+  return {
+    epoch: lease.epoch,
+    holder: null,
+    releasing: null,
+    releasingSince: null,
+    vacant: {
+      scope: departed.scope,
+      kind: departed.kind,
+      claimed: departed.claimed,
+      rank: leaseClass(departed.kind, { headless: input.headless, claimed: departed.claimed }),
+      since: input.now,
+    },
+  };
+}
+
+/**
  * Moves the lease toward who should hold it.
  *
+ * - While the lease is vacant (the holder said `bye`), a viewer of the same kind and device scope
+ *   (its reloaded page) is granted it directly. A viewer that outranks the departed holder's class
+ *   (for example a claim elsewhere) ends the wait and the usual pick applies. Anyone else waits;
+ *   after 3 s the usual pick applies.
  * - While a holder is releasing, nothing moves until it is gone or 3 s passed (`released`
  *   finishes earlier through `acceptRelease`); then the lease goes to the best viewer other than
  *   the one that released, which is reloading as a view.
@@ -106,6 +154,7 @@ export type ReconcileInput = {
  * - A live holder that must yield is asked to release: `holder = null, releasing = holder`.
  */
 export function reconcileLease(lease: LeaseState, input: ReconcileInput): LeaseState {
+  if (lease.vacant !== null) return reconcileVacancy(lease, lease.vacant, input);
   const registered = new Set(input.candidates.map((candidate) => candidate.viewerId));
   if (lease.releasing !== null) {
     const since = lease.releasingSince ?? input.now;
@@ -126,6 +175,26 @@ export function reconcileLease(lease: LeaseState, input: ReconcileInput): LeaseS
   return { ...lease, holder: null, releasing: lease.holder, releasingSince: input.now };
 }
 
+function reconcileVacancy(
+  lease: LeaseState,
+  vacant: LeaseVacancy,
+  input: ReconcileInput
+): LeaseState {
+  if (input.now - vacant.since >= LEASE_VACANCY_GRACE_MS) return grantNext(lease, input, null);
+  const returning = input.candidates
+    .filter((candidate) => candidate.kind === vacant.kind && candidate.scope === vacant.scope)
+    .sort((a, b) => b.attachedAt - a.attachedAt)[0];
+  if (returning) return grant(lease, returning.viewerId);
+  const outranks = input.candidates.some(
+    (candidate) =>
+      leaseClass(candidate.kind, {
+        headless: input.headless,
+        claimed: candidate.viewerId === input.claimant,
+      }) > vacant.rank
+  );
+  return outranks ? grantNext(lease, input, null) : lease;
+}
+
 /**
  * The old holder says it stopped. Accepted only from the viewer being released and for the epoch
  * it held; the lease then moves at once.
@@ -140,20 +209,34 @@ export function acceptRelease(
   return grantNext(lease, input, viewerId);
 }
 
-/** When the pending release times out, or null when none is pending. */
-export function releaseDeadline(lease: LeaseState): number | null {
+/** When a pending release or vacancy ends, or null when neither is pending. */
+export function leaseDeadline(lease: LeaseState): number | null {
+  if (lease.vacant !== null) return lease.vacant.since + LEASE_VACANCY_GRACE_MS;
   if (lease.releasing === null || lease.releasingSince === null) return null;
   return lease.releasingSince + LEASE_RELEASE_TIMEOUT_MS;
 }
 
+function grant(lease: LeaseState, holder: string | null): LeaseState {
+  if (holder === null) {
+    return {
+      epoch: lease.epoch,
+      holder: null,
+      releasing: null,
+      releasingSince: null,
+      vacant: null,
+    };
+  }
+  return { epoch: lease.epoch + 1, holder, releasing: null, releasingSince: null, vacant: null };
+}
+
 function grantNext(lease: LeaseState, input: ReconcileInput, exclude: string | null): LeaseState {
-  const next = pickHolder({
-    candidates: input.candidates.filter((candidate) => candidate.viewerId !== exclude),
-    holder: null,
-    claimant: input.claimant,
-    headless: input.headless,
-  });
-  if (next === null)
-    return { epoch: lease.epoch, holder: null, releasing: null, releasingSince: null };
-  return { epoch: lease.epoch + 1, holder: next, releasing: null, releasingSince: null };
+  return grant(
+    lease,
+    pickHolder({
+      candidates: input.candidates.filter((candidate) => candidate.viewerId !== exclude),
+      holder: null,
+      claimant: input.claimant,
+      headless: input.headless,
+    })
+  );
 }

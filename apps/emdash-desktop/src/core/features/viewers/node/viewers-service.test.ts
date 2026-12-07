@@ -156,6 +156,94 @@ describe('ViewersService', () => {
     });
   });
 
+  describe('reload grace after the holder says bye', () => {
+    function headlessWithPcBrain() {
+      const env = setup({ headless: true });
+      env.hello('pc', owner('dev-pc', 'desktop', 'c-pc'));
+      env.hello('host');
+      env.hello('ipad', owner('dev-ipad', 'web'));
+      expect(env.service.current()).toMatchObject({ holder: 'pc', epoch: 1 });
+      env.states.length = 0;
+      return env;
+    }
+
+    it('gives the lease straight back to the same device page within 3 s', async () => {
+      const { clock, service, states, hello } = headlessWithPcBrain();
+      service.bye('pc');
+      expect(service.current()).toMatchObject({ holder: null, releasing: null, epoch: 1 });
+      await clock.advanceBy(1_500);
+      hello('pc-reloaded', owner('dev-pc', 'desktop', 'c-pc-2'));
+      expect(service.current()).toMatchObject({ holder: 'pc-reloaded', epoch: 2 });
+      // Nobody else was asked to release (and so reload), and nobody else held it meanwhile.
+      expect(states.every((state) => state.releasing === null)).toBe(true);
+      expect(states.map((state) => state.holder)).not.toContain('host');
+      await clock.advanceBy(10_000);
+      expect(service.current()).toMatchObject({ holder: 'pc-reloaded', epoch: 2 });
+    });
+
+    it('grants the next best after 3 s when the page does not come back', async () => {
+      const { clock, service } = headlessWithPcBrain();
+      service.bye('pc');
+      await clock.advanceBy(2_999);
+      expect(service.current().holder).toBeNull();
+      await clock.advanceBy(1);
+      expect(service.current()).toMatchObject({ holder: 'host', epoch: 2 });
+    });
+
+    it('does not let another device of the same or a lower class take it during the wait', async () => {
+      const { clock, service, hello } = headlessWithPcBrain();
+      service.bye('pc');
+      hello('laptop', owner('dev-laptop', 'desktop'));
+      await clock.advanceBy(2_000);
+      expect(service.current().holder).toBeNull();
+      await clock.advanceBy(1_000);
+      // After the wait the usual pick applies: the desktop client outranks the host window.
+      expect(service.current()).toMatchObject({ holder: 'laptop', epoch: 2 });
+    });
+
+    it('lets a viewer that outranks the departed holder end the wait', () => {
+      const { service } = headlessWithPcBrain();
+      service.bye('pc');
+      service.claim('ipad', true);
+      expect(service.current()).toMatchObject({ holder: 'ipad', epoch: 2, claimant: 'ipad' });
+    });
+
+    it("carries a claimant's claim over to its reloaded page", () => {
+      const { service, hello } = setup();
+      hello('host');
+      hello('ipad', owner('dev-ipad', 'web', 'c1'));
+      service.claim('ipad', true);
+      service.released('host', 1);
+      expect(service.current()).toMatchObject({ holder: 'ipad', epoch: 2 });
+      service.bye('ipad');
+      hello('ipad-2', owner('dev-ipad', 'web', 'c2'));
+      expect(service.current()).toMatchObject({
+        holder: 'ipad-2',
+        epoch: 3,
+        claimant: 'ipad-2',
+        releasing: null,
+      });
+    });
+
+    it('keeps the 30 s rule for a holder whose connection closed', async () => {
+      const { clock, service } = headlessWithPcBrain();
+      service.connectionClosed('c-pc');
+      await clock.advanceBy(3_000);
+      expect(service.current().holder).toBe('pc');
+    });
+
+    it('fails nothing when a view sends during the wait; the command reaches the new page', async () => {
+      const { clock, service, inbox, hello } = headlessWithPcBrain();
+      service.bye('pc');
+      const answer = service.send('ipad', 'conductor', 'hello');
+      await clock.advanceBy(1_000);
+      hello('pc-reloaded', owner('dev-pc', 'desktop', 'c-pc-2'));
+      expect(inbox.at(-1)?.to).toBe('pc-reloaded');
+      service.reply('pc-reloaded', inbox.at(-1)!.event.id, true, 'ok');
+      await expect(answer).resolves.toEqual({ success: true, data: 'ok' });
+    });
+  });
+
   describe('relay fencing', () => {
     it('accepts publish only from the holder at its epoch, and clears the mirror on a grant', () => {
       const { service, hello } = setup();

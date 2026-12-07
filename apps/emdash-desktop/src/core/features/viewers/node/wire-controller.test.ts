@@ -145,12 +145,20 @@ describe('viewers wire controller', () => {
   });
 
   it('promotes the other viewer in place when the holder goes', async () => {
-    const { service, host, tablet, states } = setup();
+    const { clock, service, host, tablet, states } = setup();
     await host.hello({ viewerId: 'h', name: 'Host', platform: 'linux' });
     await tablet.hello({ viewerId: 't', name: 'iPad', platform: 'iOS' });
     await host.bye({ viewerId: 'h' });
-    const state = service.current();
-    expect(state).toMatchObject({ holder: 't', epoch: 2, releasing: null });
+    // The lease waits 3 s for the brain's page to come back, then moves.
+    expect(service.current()).toMatchObject({ holder: null, epoch: 1 });
+    await clock.advanceBy(3_000);
+    expect(service.current()).toMatchObject({ holder: 't', epoch: 2, releasing: null });
+    // A crashed host window is replaced at once.
+    await host.hello({ viewerId: 'h2', name: 'Host', platform: 'linux' });
+    await tablet.released({ viewerId: 't', epoch: 2 });
+    expect(service.current()).toMatchObject({ holder: 'h2', epoch: 3 });
+    service.hostWindowGone();
+    expect(service.current()).toMatchObject({ holder: 't', epoch: 4 });
     expectOneHolderAtEveryEmission(states);
   });
 
