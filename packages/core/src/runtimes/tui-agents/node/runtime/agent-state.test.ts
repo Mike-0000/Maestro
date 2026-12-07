@@ -864,6 +864,63 @@ describe('TuiAgentStates', () => {
       expect(state()).toMatchObject({ status: 'working', source: 'hook' });
     });
 
+    const shown = (notificationType: 'permission_prompt' | 'elicitation_dialog') =>
+      ({ kind: 'prompt', type: 'shown', notificationType, message: 'needs you' }) as const;
+
+    it('shows a prompt the moment the provider reports it appeared', () => {
+      const { tracker, state } = setup();
+      tracker.applyCanonicalEvent('conv-1', 'claude', start);
+      tracker.applyCanonicalEvent('conv-1', 'claude', shown('permission_prompt'));
+
+      expect(state()).toMatchObject({
+        status: 'awaiting-input',
+        notificationType: 'permission_prompt',
+        message: 'needs you',
+      });
+    });
+
+    it('drops the delayed notice of a prompt already answered', () => {
+      const { tracker, state } = setup();
+      tracker.applyCanonicalEvent('conv-1', 'claude', start);
+      tracker.applyCanonicalEvent('conv-1', 'claude', shown('permission_prompt'));
+      vi.advanceTimersByTime(1_000);
+      tracker.markInputSubmitted('conv-1', claude, '\r');
+      tracker.markOutput('conv-1');
+
+      vi.advanceTimersByTime(500);
+      tracker.applyCanonicalEvent('conv-1', 'claude', prompt('permission_prompt'));
+
+      expect(state()?.status).toBe('working');
+    });
+
+    it('drops the delayed notice of a prompt dismissed with Esc', () => {
+      const { tracker, state } = setup();
+      tracker.applyCanonicalEvent('conv-1', 'claude', start);
+      tracker.applyCanonicalEvent('conv-1', 'claude', shown('permission_prompt'));
+      tracker.markInputSubmitted('conv-1', claude, '\x1b');
+      vi.advanceTimersByTime(3_000);
+      expect(state()).toMatchObject({ status: 'idle', source: 'input' });
+
+      tracker.applyCanonicalEvent('conv-1', 'claude', prompt('permission_prompt'));
+      expect(state()?.status).toBe('idle');
+    });
+
+    it('keeps the notice of a later prompt, and a notice long after the last answer', () => {
+      const { tracker, state } = setup();
+      tracker.applyCanonicalEvent('conv-1', 'claude', start);
+      tracker.applyCanonicalEvent('conv-1', 'claude', shown('permission_prompt'));
+      tracker.markInputSubmitted('conv-1', claude, '\r');
+      tracker.applyCanonicalEvent('conv-1', 'claude', shown('permission_prompt'));
+      tracker.applyCanonicalEvent('conv-1', 'claude', prompt('permission_prompt'));
+      expect(state()?.status).toBe('awaiting-input');
+
+      tracker.markInputSubmitted('conv-1', claude, '\r');
+      tracker.applyCanonicalEvent('conv-1', 'claude', { kind: 'status', type: 'start' });
+      vi.advanceTimersByTime(30_000);
+      tracker.applyCanonicalEvent('conv-1', 'claude', prompt('permission_prompt'));
+      expect(state()?.status).toBe('awaiting-input');
+    });
+
     it('ignores Enter and answer hooks when no prompt is showing', () => {
       const { tracker, state } = setup();
       tracker.applyCanonicalEvent('conv-1', 'claude', start);

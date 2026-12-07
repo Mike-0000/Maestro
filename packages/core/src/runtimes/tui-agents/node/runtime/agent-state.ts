@@ -38,6 +38,9 @@ const TURN_END_POLL_MS = 500;
 /** An agent still drawing this long after the key kept working: its own hooks will report. */
 const TURN_END_GIVE_UP_MS = 60_000;
 
+/** Claude's notice of a prompt trails it by about six seconds; past this, a notice is new. */
+const ANSWERED_PROMPT_NOTICE_MS = 20_000;
+
 const ATTENTION_NOTIFICATION_TYPES = new Set([
   'permission_prompt',
   'idle_prompt',
@@ -87,6 +90,9 @@ export class TuiAgentStates {
   /** Turns that input may have ended, waiting for the terminal to go quiet. */
   private readonly turnEndChecks = new Map<string, ReturnType<typeof setTimeout>>();
 
+  /** The latest prompt the provider reported as it appeared, and when it was answered. */
+  private readonly promptTimes = new Map<string, { shownAt: number; answeredAt?: number }>();
+
   constructor(
     private readonly sessions: TuiSessionsListModel,
     private readonly agentStates: TuiAgentStatesListModel,
@@ -128,7 +134,18 @@ export class TuiAgentStates {
       return;
     }
     if (event.kind === 'prompt') {
-      if (event.type === 'answered') this.answerPrompt(conversationId, 'hook');
+      if (event.type === 'answered') {
+        this.answerPrompt(conversationId, 'hook');
+        return;
+      }
+      this.promptTimes.set(conversationId, { shownAt: this.now() });
+      this.setStatus(conversationId, {
+        providerId,
+        source: 'hook',
+        status: 'awaiting-input',
+        notificationType: event.notificationType,
+        message: event.message,
+      });
       return;
     }
 
@@ -211,6 +228,15 @@ export class TuiAgentStates {
     if (event.notificationType === 'idle_prompt' && this.repeatsFinishedTurn(conversationId)) {
       return;
     }
+    // The provider announced this prompt when it appeared, and the developer answered it before
+    // this delayed notice came: it would put back a prompt that is gone.
+    if (
+      (event.notificationType === 'permission_prompt' ||
+        event.notificationType === 'elicitation_dialog') &&
+      this.reportsAnsweredPrompt(conversationId)
+    ) {
+      return;
+    }
 
     const status =
       event.notificationType && ATTENTION_NOTIFICATION_TYPES.has(event.notificationType)
@@ -237,6 +263,8 @@ export class TuiAgentStates {
         this.scheduleSubAgentsPublish(conversationId);
       }
       if (reportsStop(provider) && this.inTurn(conversationId)) {
+        // Esc on a prompt dismisses it: its delayed notice must not bring it back.
+        if (blockedOn(this.current(conversationId))) this.markPromptAnswered(conversationId);
         this.checkTurnEnded(conversationId);
       }
     }
@@ -258,6 +286,18 @@ export class TuiAgentStates {
     this.setStatus(conversationId, { status: 'working', source: 'input' });
   }
 
+  private markPromptAnswered(conversationId: string): void {
+    const prompt = this.promptTimes.get(conversationId);
+    if (prompt) prompt.answeredAt = this.now();
+  }
+
+  /** True when the last prompt the provider reported has just been answered. */
+  private reportsAnsweredPrompt(conversationId: string): boolean {
+    const prompt = this.promptTimes.get(conversationId);
+    if (prompt?.answeredAt === undefined) return false;
+    return this.now() - prompt.answeredAt < ANSWERED_PROMPT_NOTICE_MS;
+  }
+
   /** Records that the agent's terminal printed something. */
   markOutput(conversationId: string): void {
     this.lastOutputAt.set(conversationId, this.now());
@@ -277,6 +317,7 @@ export class TuiAgentStates {
   private answerPrompt(conversationId: string, source: 'hook' | 'input'): boolean {
     const state = this.current(conversationId);
     if (blockedOn(state) === undefined) return false;
+    this.markPromptAnswered(conversationId);
     const awaiting = this.awaitsBackgroundWork(conversationId);
     this.setStatus(conversationId, {
       providerId: state?.providerId,
@@ -397,6 +438,7 @@ export class TuiAgentStates {
 
   private forgetTerminal(conversationId: string): void {
     this.cancelTurnEndCheck(conversationId);
+    this.promptTimes.delete(conversationId);
     this.lastOutputAt.delete(conversationId);
     this.hookCounts.delete(conversationId);
   }

@@ -36,6 +36,9 @@ export const CLAUDE_SETTINGS_PATH = 'settings.json';
  *   `parseClaudeSubagentEvent`).
  * - `PostToolUse` for `AskUserQuestion` (the only tool its matcher names) fires once the user
  *   has answered the question, the only sign the session stopped waiting on them.
+ * - `PermissionRequest` fires the moment a permission dialog (or an `AskUserQuestion` question)
+ *   appears. The `Notification` for the same dialog follows about six seconds later, even when
+ *   the user has answered by then. The hook returns nothing, so Claude shows its dialog as usual.
  */
 function parseClaudeHookEvent(
   eventType: string,
@@ -47,6 +50,7 @@ function parseClaudeHookEvent(
   if (eventType === 'question-answered') {
     return { kind: 'prompt', type: 'answered', notificationType: 'elicitation_dialog' };
   }
+  if (eventType === 'permission-request') return parseClaudePermissionRequest(body);
   const event = parseClaudeStatusEvent(eventType, body);
   if (event.kind !== 'status') return event;
   const providerSessionId = extractProviderSessionId(body);
@@ -77,6 +81,25 @@ function parseClaudeStatusEvent(
     return { ...event, initiator: 'background' };
   }
   return event;
+}
+
+/** A dialog Claude just showed: a question for the user, or a permission to use a tool. */
+function parseClaudePermissionRequest(body: Record<string, unknown>): CanonicalHookEvent {
+  const tool = nonEmptyString(body.tool_name);
+  if (tool === 'AskUserQuestion') {
+    return {
+      kind: 'prompt',
+      type: 'shown',
+      notificationType: 'elicitation_dialog',
+      message: 'Claude has a question for you',
+    };
+  }
+  return {
+    kind: 'prompt',
+    type: 'shown',
+    notificationType: 'permission_prompt',
+    message: tool ? `Claude needs your permission to use ${tool}` : 'Claude needs your permission',
+  };
 }
 
 /** The `StopFailure` error kind with its details, such as "rate_limit: 429 Too Many Requests". */
@@ -270,6 +293,8 @@ export function buildClaudeHookConfig() {
       // before these were installed has none: Claude reads its hooks when it starts.
       { hookKey: 'SubagentStart', command: makeStdinHookCommand('subagent-start') },
       { hookKey: 'SubagentStop', command: makeStdinHookCommand('subagent-stop') },
+      // Fires only when a dialog appears, never in bypass-permissions mode.
+      { hookKey: 'PermissionRequest', command: makeStdinHookCommand('permission-request') },
       // Limited to the question tool: a hook on every tool call would start a process per call.
       {
         hookKey: 'PostToolUse',
