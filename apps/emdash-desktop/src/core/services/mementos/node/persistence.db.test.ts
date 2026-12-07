@@ -121,6 +121,58 @@ describe('MementoPersistenceService', () => {
     expect(service.snapshot().map(({ key }) => key)).toEqual(['recent-2', 'recent-3']);
   });
 
+  it('gives device-scoped ids their definition retention, per device', async () => {
+    const handle = await mementosSqliteStore.openTemp();
+    service = new MementoPersistenceService(handle);
+    for (const mementoId of ['tasks.drawer', 'tasks.drawer@device-1']) {
+      for (const [subjectKey, updatedAt] of [
+        ['old', 10],
+        ['recent-1', 80],
+        ['recent-2', 90],
+        ['recent-3', 100],
+      ] as const) {
+        service.upsert(
+          { mementoId, kind: 'task', key: subjectKey },
+          { version: '1', data: '{}', updatedAt }
+        );
+      }
+    }
+    // Unknown ids keep the long default retention: nothing of these is swept.
+    service.upsert(
+      { mementoId: 'other@device-1', kind: 'task', key: 'old' },
+      { version: '1', data: '{}', updatedAt: 10 }
+    );
+
+    expect(service.sweep([{ mementoId: 'tasks.drawer', maxAge: 50, maxEntries: 2 }], 110)).toBe(4);
+    expect(service.snapshot().map(({ mementoId, key }) => `${mementoId}:${key}`)).toEqual([
+      'other@device-1:old',
+      'tasks.drawer:recent-2',
+      'tasks.drawer:recent-3',
+      'tasks.drawer@device-1:recent-2',
+      'tasks.drawer@device-1:recent-3',
+    ]);
+  });
+
+  it('deletes device-scoped rows of orphaned subjects', async () => {
+    const handle = await mementosSqliteStore.openTemp();
+    service = new MementoPersistenceService(handle);
+    for (const mementoId of ['tasks.drawer', 'tasks.drawer@device-1', 'tasks.drawer@device-2']) {
+      for (const key of ['keep', 'gone']) {
+        service.upsert(
+          { mementoId, kind: 'task', key },
+          { version: '1', data: '{}', updatedAt: 1 }
+        );
+      }
+    }
+
+    expect(service.deleteOrphans('task', ['keep']).deleted).toBe(3);
+    expect(service.snapshot().map(({ mementoId, key }) => `${mementoId}:${key}`)).toEqual([
+      'tasks.drawer:keep',
+      'tasks.drawer@device-1:keep',
+      'tasks.drawer@device-2:keep',
+    ]);
+  });
+
   it('rebuilds the derived database when its schema fingerprint changes', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'emdash-mementos-rebuild-'));
     const databasePath = join(directory, 'mementos.db');

@@ -19,6 +19,7 @@ export type WorkbenchSidebarState = typeof workbenchSidebarSchema.Type;
 
 export const workbenchSidebarMemento = defineMemento({
   id: 'workbench.sidebar',
+  scope: 'device',
   subject: appSubject,
   schema: workbenchSidebarSchema,
   default: {
@@ -42,6 +43,7 @@ export type WorkbenchPanelLayoutsState = typeof workbenchPanelLayoutsSchema.Type
 
 export const workbenchPanelLayoutsMemento = defineMemento({
   id: 'workbench.panel-layouts',
+  scope: 'device',
   subject: appSubject,
   schema: workbenchPanelLayoutsSchema,
   default: {

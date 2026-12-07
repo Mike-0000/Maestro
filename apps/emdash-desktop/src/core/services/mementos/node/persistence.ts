@@ -5,6 +5,7 @@ import {
   betterSqlite3Driver,
 } from '@emdash/core/primitives/sqlite-store/node';
 import {
+  baseMementoId,
   DEFAULT_PERSISTED_MAX_AGE,
   DEFAULT_PERSISTED_MAX_ENTRIES,
   type MementoModelKey,
@@ -173,11 +174,13 @@ export class MementoPersistenceService {
     return this.handle.transaction(() => {
       let deleted = 0;
       for (const mementoId of mementoIds) {
-        const policy = policyByMemento.get(mementoId) ?? {
-          mementoId,
-          maxAge: DEFAULT_PERSISTED_MAX_AGE,
-          maxEntries: DEFAULT_PERSISTED_MAX_ENTRIES,
-        };
+        // A device-scoped id (`<id>@<scope>`) keeps its definition's retention, per device.
+        const policy = policyByMemento.get(mementoId) ??
+          policyByMemento.get(baseMementoId(mementoId)) ?? {
+            mementoId,
+            maxAge: DEFAULT_PERSISTED_MAX_AGE,
+            maxEntries: DEFAULT_PERSISTED_MAX_ENTRIES,
+          };
 
         deleted += toNumber(
           this.handle.connection.run(

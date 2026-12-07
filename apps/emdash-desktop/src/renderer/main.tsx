@@ -6,8 +6,12 @@ import {
   pinTopMode,
 } from '@emdash/chat-ui';
 import ReactDOM from 'react-dom/client';
+import { composeCanvasBoardHandle } from '@core/features/canvas/api/browser/stores/board-handle';
 import { getCanvasStore } from '@core/features/canvas/contributions/browser/app-stores';
-import { canvasBoardMemento } from '@core/features/canvas/contributions/mementos';
+import {
+  canvasBoardMemento,
+  canvasViewMemento,
+} from '@core/features/canvas/contributions/mementos';
 import { canvasViewDef } from '@core/features/canvas/contributions/views';
 import { runClientGate } from '@core/features/client-mode/browser/run-client-gate';
 import { installChatUiRuntime } from '@core/features/conversations/api/browser/chat/chat-ui-runtime';
@@ -17,6 +21,7 @@ import { monacoBootstrap } from '@core/features/editor/browser/monaco/monaco-boo
 import { getProjectManagerStore } from '@core/features/projects/api/browser/stores/project-selectors';
 import { prefetchAppSettingsKey } from '@core/features/settings/api/browser/use-app-settings-key';
 import { initSoundPlayer, soundPlayer } from '@core/features/settings/browser/sound-player';
+import { brainRole } from '@core/features/viewers/api/browser/brain-role';
 import { FramelessTitlebarOverlay } from '@core/features/workbench/browser/window-controls';
 import { getSidebarStore } from '@core/features/workbench/contributions/browser/app-stores';
 import { workbenchSidebarMemento } from '@core/features/workbench/contributions/mementos';
@@ -43,6 +48,7 @@ import { getNavigation } from '@core/primitives/navigation/browser/navigation-se
 import { setNotificationSoundPlayer } from '@core/primitives/notifications/browser/notification-sound';
 import { createAppScope } from '@core/primitives/scoped-stores/browser';
 import { appSubject } from '@core/primitives/subjects/api';
+import { deviceScope } from '@core/primitives/viewer/browser/viewer-identity';
 import { assertViewRuntimesComplete, registerViewRuntime } from '@core/primitives/views/react';
 import { ErrorBoundary } from '@renderer/error-boundary';
 import {
@@ -127,12 +133,18 @@ async function bootstrap() {
   initStallLog();
   configureDevPerfClient(async () => (await getDesktopWireClient()).devPerf);
 
+  // Per-device presentation state is keyed by this viewer's device scope: 'host' at once for
+  // the host window; a client learns its scope from the viewer session's hello, which the app
+  // scope above has already started (it needs only the wire, never mementos).
+  const scope = await awaitDeviceScope();
+
   // Stores may acquire memento spaces while project data loads, so initialize
   // the singleton before starting any store construction.
   configureMementos({
     getWireClient: getMementosWireClient,
     catalog: mementoCatalog,
     onError: (error) => log.error('Memento operation failed:', error),
+    deviceScope: scope,
   });
   const mementoClient = await initMementos();
   bootMark('mementos-initialized');
@@ -147,7 +159,11 @@ async function bootstrap() {
   const historyHandle = appSpace.handle(workbenchHistoryMemento);
   const legacyNavigationHandle = appSpace.handle(workbenchNavigationMemento);
   const sidebarHandle = appSpace.handle(workbenchSidebarMemento);
-  const canvasHandle = appSpace.handle(canvasBoardMemento);
+  // The canvas sees one board: the shared `canvas.board` with this device's `canvas.view` over it.
+  const canvasHandle = composeCanvasBoardHandle(
+    appSpace.handle(canvasBoardMemento),
+    appSpace.handle(canvasViewMemento)
+  );
   const projectsLoaded = getProjectManagerStore()
     .load()
     .then(() => bootMark('projects-loaded'));
@@ -159,7 +175,8 @@ async function bootstrap() {
     bootMark('memento-handles-ready');
     getNavigation().attachMemento(historyHandle, legacyNavigationHandle);
     getSidebarStore().attachMemento(sidebarHandle);
-    getCanvasStore().attachMemento(canvasHandle);
+    // Automatic writes to the shared board run on the brain only.
+    getCanvasStore().attachMemento(canvasHandle, { brain: brainRole });
     if (getCanvasStore().openOnLaunch) getNavigation().navigate(canvasViewDef({}));
     wireNavigationTelemetry(getNavigation());
   });
@@ -202,6 +219,23 @@ async function bootstrap() {
   dismissBootSplash();
   bootMark('app-content-ready', { gate: outcome });
   window.electronAPI.reportBootUsable();
+}
+
+const DEVICE_SCOPE_SLOW_MS = 10_000;
+
+/** This viewer's device scope; logs once if a client's hello is slow to answer. */
+async function awaitDeviceScope(): Promise<string> {
+  if (!isClientMode()) return await deviceScope();
+  const slow = setTimeout(() => {
+    log.warn('Still waiting for the host to answer hello; mementos are not loaded yet');
+  }, DEVICE_SCOPE_SLOW_MS);
+  try {
+    const scope = await deviceScope();
+    bootMark('device-scope-known');
+    return scope;
+  } finally {
+    clearTimeout(slow);
+  }
 }
 
 bootstrap().catch((error: unknown) => {

@@ -3,8 +3,10 @@ import { describe, expect, expectTypeOf, it } from 'vitest';
 import { z } from 'zod';
 import { defineSubject } from '@core/primitives/subjects/api';
 import {
+  baseMementoId,
   days,
   defineMemento,
+  scopedMementoId,
   DEFAULT_PERSISTED_MAX_ENTRIES,
   DEFAULT_TRANSIENT_MAX_ENTRIES,
   type MementoValue,
@@ -91,5 +93,56 @@ describe('defineMemento', () => {
         default: { version: '1' as const, open: false },
       })
     ).toThrow('must not be empty');
+  });
+
+  it('is shared unless it says it belongs to the device', () => {
+    const shared = defineMemento({
+      id: 'tasks.drawer',
+      subject: taskSubject,
+      schema: drawerSchema,
+      default: { version: '1' as const, open: false },
+    });
+    const device = defineMemento({
+      id: 'tasks.layout',
+      scope: 'device',
+      subject: taskSubject,
+      schema: drawerSchema,
+      default: { version: '1' as const, open: false },
+    });
+
+    expect(shared.scope).toBe('shared');
+    expect(device.scope).toBe('device');
+  });
+
+  it('rejects ids that contain the device scope separator', () => {
+    expect(() =>
+      defineMemento({
+        id: 'tasks.drawer@x',
+        subject: taskSubject,
+        schema: drawerSchema,
+        default: { version: '1' as const, open: false },
+      })
+    ).toThrow("must not contain '@'");
+  });
+});
+
+describe('scopedMementoId', () => {
+  it('keys a device-scoped memento by device, the host window by the plain id', () => {
+    const device = { id: 'workbench.sidebar', scope: 'device' as const };
+
+    expect(scopedMementoId(device, 'host')).toBe('workbench.sidebar');
+    expect(scopedMementoId(device, 'device-1')).toBe('workbench.sidebar@device-1');
+  });
+
+  it('keeps shared mementos under the plain id on every device', () => {
+    expect(scopedMementoId({ id: 'canvas.board', scope: 'shared' }, 'device-1')).toBe(
+      'canvas.board'
+    );
+    expect(scopedMementoId({ id: 'canvas.board' }, 'device-1')).toBe('canvas.board');
+  });
+
+  it('finds the definition id of a stored id', () => {
+    expect(baseMementoId('workbench.sidebar@device-1')).toBe('workbench.sidebar');
+    expect(baseMementoId('workbench.sidebar')).toBe('workbench.sidebar');
   });
 });

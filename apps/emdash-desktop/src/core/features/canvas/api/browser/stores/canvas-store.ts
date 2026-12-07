@@ -447,6 +447,22 @@ const ATTENTION_STATUSES: ReadonlySet<AgentStatus> = new Set([
   'completed',
 ]);
 
+/**
+ * Whether this page runs the automatic writers of the shared board (placement, names, desk
+ * repairs). Several viewers show one board; only the brain writes it on its own, so they do not
+ * fight. `whenBrain` starts work when the page is or becomes the brain and returns how to stop it.
+ */
+export interface CanvasBrainGate {
+  readonly isBrain: boolean;
+  whenBrain(start: () => (() => void) | void): () => void;
+}
+
+/** A page that is the only viewer: always the brain (tests, and before a gate is given). */
+const SOLE_VIEWER: CanvasBrainGate = {
+  isBrain: true,
+  whenBrain: (start) => start() ?? (() => {}),
+};
+
 export function needsAttention(entry: Pick<AgentTileEntry, 'status' | 'seen'>): boolean {
   return ATTENTION_STATUSES.has(entry.status) && !entry.seen;
 }
@@ -459,6 +475,7 @@ export function needsAttention(entry: Pick<AgentTileEntry, 'status' | 'seen'>): 
  */
 export class CanvasStore {
   private _handle: MementoHandle<CanvasBoardState> | undefined;
+  private brain: CanvasBrainGate = SOLE_VIEWER;
   private _fallbackState: CanvasBoardState = canvasBoardMemento.default;
   /** Most-recently focused tile ids, most recent first. Ephemeral. */
   focusOrder: string[] = [];
@@ -745,11 +762,14 @@ export class CanvasStore {
   }
 
   private startLayoutTracking(): void {
-    // Assign geometry and spoken names to agents as they appear, so placement is stable.
     this.disposers.push(
+      // Every viewer keeps its own notes on which agents it has seen; the brain does so as part of
+      // placing and naming them.
       reaction(
         () => this.agentEntries.map((entry) => entry.tileId).join('|'),
-        () => this.ensureLayout(),
+        () => {
+          if (!this.brain.isBrain) this.noteRoster();
+        },
         { fireImmediately: true }
       ),
       reaction(
@@ -759,15 +779,6 @@ export class CanvasStore {
             .map((entry) => entry.tileId)
             .join('|'),
         () => this.trackAttention(),
-        { fireImmediately: true }
-      ),
-      // Canvas Pro: a window on no desk would never be seen, so it joins one.
-      reaction(
-        () =>
-          this.proMode
-            ? [deskIds(this.layoutState).length, ...this.looseTileIds()].join('|')
-            : 'classic',
-        () => this.homeStrays(),
         { fireImmediately: true }
       ),
       // Canvas Pro: the page in view moved under a camera that is locked on it (another page, a
@@ -783,6 +794,39 @@ export class CanvasStore {
         },
         { equals: comparer.structural }
       ),
+      // A gathering desk collects the windows with its status for as long as it shows. Visitors
+      // are this viewer's own (never written to the board), so every viewer gathers for itself.
+      reaction(
+        () => this.gatherKey(),
+        (key) => {
+          if (key) this.gatherVisitors();
+        },
+        { fireImmediately: true }
+      ),
+      // The automatic writers of the shared board run on the brain only (and once when a page
+      // becomes the brain), so viewers never take turns rewriting it.
+      this.brain.whenBrain(() => this.startBoardKeeping())
+    );
+  }
+
+  /** The brain's automatic writes to the shared board. Returns how to stop them. */
+  private startBoardKeeping(): () => void {
+    const disposers = [
+      // Assign geometry and spoken names to agents as they appear, so placement is stable.
+      reaction(
+        () => this.agentEntries.map((entry) => entry.tileId).join('|'),
+        () => this.ensureLayout(),
+        { fireImmediately: true }
+      ),
+      // Canvas Pro: a window on no desk would never be seen, so it joins one.
+      reaction(
+        () =>
+          this.proMode
+            ? [deskIds(this.layoutState).length, ...this.looseTileIds()].join('|')
+            : 'classic',
+        () => this.homeStrays(),
+        { fireImmediately: true }
+      ),
       // Canvas Pro: the desk in view always holds the desk rules. Every planned change keeps
       // them; this repairs what was not planned (an undo, a frame dragged, an older canvas).
       reaction(
@@ -794,15 +838,10 @@ export class CanvasStore {
         (drift) => this.repairDesk(drift),
         { fireImmediately: true }
       ),
-      // A gathering desk collects the windows with its status for as long as it shows.
-      reaction(
-        () => this.gatherKey(),
-        (key) => {
-          if (key) this.gatherVisitors();
-        },
-        { fireImmediately: true }
-      )
-    );
+    ];
+    return () => {
+      for (const dispose of disposers) dispose();
+    };
   }
 
   dispose(): void {
@@ -815,9 +854,13 @@ export class CanvasStore {
    * Attached from the renderer bootstrap once mementos are ready. Layout tracking starts only then,
    * so placement and spoken names build on stored state rather than the default.
    */
-  attachMemento(handle: MementoHandle<CanvasBoardState>): void {
+  attachMemento(
+    handle: MementoHandle<CanvasBoardState>,
+    options: { brain?: CanvasBrainGate } = {}
+  ): void {
     if (this._handle) throw new Error('Canvas memento is already attached');
     this._handle = handle;
+    if (options.brain) this.brain = options.brain;
     if (!this.disposed) this.startLayoutTracking();
   }
 
@@ -1206,14 +1249,7 @@ export class CanvasStore {
       ...unnamed.filter((entry) => !named(entry)),
       ...duplicates,
     ];
-    for (const entry of this.agentEntries) {
-      // An agent that exists holds its name by existing; the claim made for it has done its job.
-      this.claimedNames.delete(entry.conversationId);
-      this.seenAgents.set(entry.conversationId, {
-        projectId: entry.projectId,
-        taskId: entry.taskId,
-      });
-    }
+    this.noteRoster();
     if (
       missing.length === 0 &&
       unnamed.length === 0 &&
@@ -1272,6 +1308,18 @@ export class CanvasStore {
           projectName: entry.projectName,
         }))
       );
+    }
+  }
+
+  /** Notes the agents on the roster now: seen this session, their claimed names taken up. */
+  private noteRoster(): void {
+    for (const entry of this.agentEntries) {
+      // An agent that exists holds its name by existing; the claim made for it has done its job.
+      this.claimedNames.delete(entry.conversationId);
+      this.seenAgents.set(entry.conversationId, {
+        projectId: entry.projectId,
+        taskId: entry.taskId,
+      });
     }
   }
 
@@ -2377,11 +2425,15 @@ export class CanvasStore {
     this.refitTimer = setTimeout(() => {
       this.refitTimer = null;
       if (this.disposed) return;
+      // Re-laying the board out for this window's size is a write to the shared board: only the
+      // brain makes it. A view still frames its own camera again.
       if (this.proMode) {
         const inView = this.activeDeskId;
-        if (inView) this.settleDesk(inView);
-      } else {
+        if (inView && this.brain.isBrain) this.settleDesk(inView);
+      } else if (this.brain.isBrain) {
         this.refitScope();
+      } else if (this.focusedRegionId) {
+        this.requestFrame(this.focusedRegionId);
       }
     }, REFIT_DELAY_MS);
   }

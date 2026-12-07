@@ -1,4 +1,7 @@
-import { canvasBoardMemento } from '@core/features/canvas/contributions/mementos';
+import {
+  canvasBoardMemento,
+  canvasViewMemento,
+} from '@core/features/canvas/contributions/mementos';
 import { chatViewChoiceMemento } from '@core/features/conductor/contributions/mementos';
 import {
   acpDraftMemento,
@@ -47,6 +50,7 @@ export const mementoCatalog: readonly MementoCatalogEntry[] = [
   workbenchSidebarMemento,
   workbenchHistoryMemento,
   canvasBoardMemento,
+  canvasViewMemento,
   chatViewChoiceMemento,
 ];
 

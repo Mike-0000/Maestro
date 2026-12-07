@@ -20,6 +20,7 @@ export type WorkbenchNavigationState = typeof workbenchNavigationSchema.Type;
 
 export const workbenchNavigationMemento = defineMemento({
   id: 'workbench.navigation',
+  scope: 'device',
   subject: appSubject,
   schema: workbenchNavigationSchema,
   default: {
@@ -49,6 +50,7 @@ export type WorkbenchHistoryState = typeof workbenchHistorySchema.Type;
 
 export const workbenchHistoryMemento = defineMemento({
   id: 'workbench.history',
+  scope: 'device',
   subject: appSubject,
   schema: workbenchHistorySchema,
   default: {
