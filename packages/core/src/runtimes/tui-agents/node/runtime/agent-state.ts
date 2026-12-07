@@ -1,6 +1,6 @@
 import type { Logger } from '@emdash/shared/logger';
 import { peek } from '@emdash/wire/state';
-import type { TuiAgentState } from '#runtimes/tui-agents/api';
+import { endsInQuestion, type TuiAgentState } from '#runtimes/tui-agents/api';
 import {
   produceCell,
   type TuiAgentStatesListModel,
@@ -179,6 +179,12 @@ export class TuiAgentStates {
     // The provider's idle reminder fires while it waits on background work too; the user has
     // nothing to answer yet. Permission and elicitation prompts still surface.
     if (event.notificationType === 'idle_prompt' && this.awaitsBackgroundWork(conversationId)) {
+      return;
+    }
+    // The reminder that follows a finished turn adds nothing unless the turn ended on a question.
+    // Kept, it would replace 'completed' in the stored state, and a restored snapshot (restart,
+    // worker recovery, host reattach) would then read every finished chat as needing input.
+    if (event.notificationType === 'idle_prompt' && this.repeatsFinishedTurn(conversationId)) {
       return;
     }
 
@@ -390,6 +396,12 @@ export class TuiAgentStates {
     const work = this.backgroundWork.get(conversationId);
     if (!work) return undefined;
     return countAgents(work.inFlight.filter((item) => !work.acknowledged.has(item.id)));
+  }
+
+  /** True when the agent's last turn finished without asking the developer anything. */
+  private repeatsFinishedTurn(conversationId: string): boolean {
+    const state = this.current(conversationId);
+    return state?.status === 'completed' && !endsInQuestion(state.lastAssistantMessage ?? '');
   }
 
   /**

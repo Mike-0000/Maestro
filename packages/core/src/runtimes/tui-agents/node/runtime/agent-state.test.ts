@@ -230,12 +230,51 @@ describe('TuiAgentStates', () => {
       expect(peek(agentStates.states.list)['conv-1']?.status).toBe('working');
     });
 
-    it('still reports the idle reminder when no background work is awaited', () => {
-      const { tracker, agentStates } = createTracker();
+    it('keeps a finished turn completed through the idle reminder that follows it', () => {
+      const { tracker, agentStates, onAgentStateChanged } = createTracker();
 
       tracker.applyCanonicalEvent('conv-1', 'claude', start);
       tracker.applyCanonicalEvent('conv-1', 'claude', stop([]));
       tracker.applyCanonicalEvent('conv-1', 'claude', {
+        kind: 'status',
+        type: 'notification',
+        notificationType: 'idle_prompt',
+      });
+
+      // The stored state is what a restart restores: it must still read as finished.
+      expect(peek(agentStates.states.list)['conv-1']).toMatchObject({
+        status: 'completed',
+        lastAssistantMessage: 'report',
+      });
+      expect(statuses(onAgentStateChanged)).toEqual(['working', 'completed']);
+    });
+
+    it('reports the idle reminder after a turn that ended on a question', () => {
+      const { tracker, agentStates } = createTracker();
+
+      tracker.applyCanonicalEvent('conv-1', 'claude', start);
+      tracker.applyCanonicalEvent('conv-1', 'claude', {
+        kind: 'status',
+        type: 'stop',
+        lastAssistantMessage: 'Which colour do you prefer, red or blue?',
+      });
+      tracker.applyCanonicalEvent('conv-1', 'claude', {
+        kind: 'status',
+        type: 'notification',
+        notificationType: 'idle_prompt',
+      });
+
+      expect(peek(agentStates.states.list)['conv-1']).toMatchObject({
+        status: 'awaiting-input',
+        notificationType: 'idle_prompt',
+      });
+    });
+
+    it('still reports an idle reminder that no finished turn precedes', () => {
+      const { tracker, agentStates } = createTracker();
+
+      tracker.applyCanonicalEvent('conv-1', 'opencode', start);
+      tracker.applyCanonicalEvent('conv-1', 'opencode', {
         kind: 'status',
         type: 'notification',
         notificationType: 'idle_prompt',

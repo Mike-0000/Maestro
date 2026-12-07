@@ -1,4 +1,4 @@
-import { isAttentionNotification } from '@emdash/core/runtimes/tui-agents/api';
+import { endsInQuestion, isAttentionNotification } from '@emdash/core/runtimes/tui-agents/api';
 import { redactSecrets } from '@emdash/shared/logger';
 import { and, eq, inArray } from 'drizzle-orm';
 import {
@@ -629,13 +629,6 @@ async function turnEndReply(turnEnd: TurnEnd): Promise<string> {
   if (!turnEnd.loadReply) return '';
   const loaded = await withTimeout(turnEnd.loadReply(), VERDICT_TIMEOUT_MS).catch(() => null);
   return loaded?.trim() ?? '';
-}
-
-/** Whether a reply ends by asking something: its last sentence ends in a question mark. */
-export function endsInQuestion(reply: string): boolean {
-  // Closing quotes, brackets and Markdown emphasis may follow the mark.
-  const text = reply.replace(/[\s*_`"'\u201d\u2019)\]]+$/u, '');
-  return text.endsWith('?') || text.endsWith('\uff1f');
 }
 
 /** A finished turn that waits on the developer: an attention notification that keeps the reply. */
