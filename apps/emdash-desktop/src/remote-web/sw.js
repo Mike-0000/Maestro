@@ -31,6 +31,17 @@ function isLive(url) {
   );
 }
 
+// The full desktop UI the host serves to browsers (`WEB_CLIENT_PATHS` in
+// src/core/features/web-client/api/web-client-paths.ts) is another app on this origin: it is never
+// answered with this app's shell, and nothing of it is cached here.
+function isOtherApp(url) {
+  return (
+    url.pathname === '/app' ||
+    url.pathname.startsWith('/app/') ||
+    url.pathname.startsWith('/owner/')
+  );
+}
+
 self.addEventListener('install', (event) => {
   event.waitUntil(
     caches
@@ -61,7 +72,7 @@ self.addEventListener('fetch', (event) => {
   const request = event.request;
   if (request.method !== 'GET') return;
   const url = new URL(request.url);
-  if (url.origin !== self.location.origin || isLive(url)) return;
+  if (url.origin !== self.location.origin || isLive(url) || isOtherApp(url)) return;
 
   // Every in-app URL (/, /agent/…) is the same document, answered from the cached shell. The
   // cached document and its assets always come from one build; a newer build arrives as a new

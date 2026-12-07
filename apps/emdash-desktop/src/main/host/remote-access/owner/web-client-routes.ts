@@ -120,8 +120,13 @@ export function createWebClientRoutes(options: WebClientRoutesOptions): WebClien
       sendJson(response, 200, await status(request));
       return true;
     }
-    // Off means absent: the listener's own handling answers.
-    if (!enabled()) return false;
+    if (!enabled()) {
+      // A page load says the feature is off instead of falling through to the remote web app's
+      // own page, which would look like the full UI had not changed. Everything else stays absent.
+      if (!isApp || (request.method !== 'GET' && request.method !== 'HEAD')) return false;
+      sendTurnedOffPage(request, response);
+      return true;
+    }
     if (isApp) {
       if (request.method !== 'GET' && request.method !== 'HEAD') {
         sendJson(response, 405, { error: 'method-not-allowed' });
@@ -390,6 +395,54 @@ export function isLoopbackHostHeader(host: string | undefined): boolean {
   if (hostname === 'localhost' || hostname.endsWith('.localhost')) return true;
   if (hostname === '[::1]') return true;
   return /^127(\.\d{1,3}){3}$/u.test(hostname);
+}
+
+/** The page `/app/` shows while owner access or its browser setting is off. Static, no script. */
+export const TURNED_OFF_PAGE = `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Maestro: turned off on this host</title>
+<link rel="icon" type="image/svg+xml" href="/icons/icon.svg" />
+<style>
+  :root { color-scheme: light dark; font-family: system-ui, -apple-system, "Segoe UI", sans-serif; }
+  body { margin: 0; min-height: 100vh; display: grid; place-items: center; padding: 24px;
+    box-sizing: border-box; background: Canvas; color: CanvasText; }
+  main { max-width: 440px; line-height: 1.5; }
+  h1 { font-size: 1.25rem; margin: 0 0 12px; }
+  p { margin: 0 0 12px; opacity: 0.85; }
+  ol { margin: 0 0 16px; padding-left: 20px; }
+  a { color: LinkText; }
+</style>
+</head>
+<body>
+<main>
+  <h1>The full Maestro app is turned off on this host</h1>
+  <p>To use it from this browser, on the computer running Maestro:</p>
+  <ol>
+    <li>Open Settings, then Remote access.</li>
+    <li>Turn on full access, then Also allow browsers.</li>
+    <li>Issue a full-access pairing code, then reload this page.</li>
+  </ol>
+  <p><a href="/">Open the Maestro web app instead</a></p>
+</main>
+</body>
+</html>
+`;
+
+function sendTurnedOffPage(request: IncomingMessage, response: ServerResponse): void {
+  response.statusCode = 503;
+  response.setHeader('Content-Type', 'text/html; charset=utf-8');
+  response.setHeader('Cache-Control', 'no-store');
+  response.setHeader(
+    'Content-Security-Policy',
+    "default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+  );
+  response.setHeader('X-Content-Type-Options', 'nosniff');
+  response.setHeader('Referrer-Policy', 'no-referrer');
+  response.setHeader('X-Frame-Options', 'DENY');
+  response.end(request.method === 'HEAD' ? undefined : TURNED_OFF_PAGE);
 }
 
 function readCookie(request: IncomingMessage, name: string): string | undefined {
