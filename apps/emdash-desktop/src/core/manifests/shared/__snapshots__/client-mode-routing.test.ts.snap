@@ -181,6 +181,7 @@ exports[`desktop wire surface > matches the recorded endpoint paths 1`] = `
   "terminals.sendInput",
   "terminals.resize",
   "terminals.kill",
+  "terminals.changes",
   "mementos.memento",
   "mementos.deleteBySubject",
   "mementos.deleteAll",

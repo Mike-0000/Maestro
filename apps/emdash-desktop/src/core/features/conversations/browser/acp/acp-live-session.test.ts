@@ -116,3 +116,37 @@ describe('AcpLiveSession.loadHistory', () => {
     });
   });
 });
+
+describe('AcpLiveSession.resolvePermission', () => {
+  function sessionWith(resolvePermission: ReturnType<typeof vi.fn>): AcpLiveSession {
+    return Object.assign(Object.create(AcpLiveSession.prototype), {
+      conversationId: 'conversation-1',
+      client: { resolvePermission },
+    }) as AcpLiveSession;
+  }
+
+  it('treats a permission another viewer answered first as answered', async () => {
+    const resolvePermission = vi.fn(async () => ({
+      success: false,
+      error: { type: 'invalid_state', message: "No resolver for requestId 'r1'" },
+    }));
+    await expect(sessionWith(resolvePermission).resolvePermission('r1', 'allow')).resolves.toEqual({
+      success: true,
+      data: undefined,
+    });
+    expect(resolvePermission).toHaveBeenCalledWith({
+      conversationId: 'conversation-1',
+      requestId: 'r1',
+      optionId: 'allow',
+    });
+  });
+
+  it('passes other failures through', async () => {
+    const error = { type: 'host-unavailable', message: 'gone' };
+    const resolvePermission = vi.fn(async () => ({ success: false, error }));
+    await expect(sessionWith(resolvePermission).resolvePermission('r1', 'allow')).resolves.toEqual({
+      success: false,
+      error,
+    });
+  });
+});

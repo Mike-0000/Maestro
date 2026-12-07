@@ -12,6 +12,9 @@ import { cssColorToHex, cssVar } from '@core/primitives/styling/browser/cssVars'
 import { decodeOsc52ClipboardData } from '../../../browser/pty/pty-clipboard';
 import { ensureXtermHost } from '../../../browser/pty/xterm-host';
 import { attachWebglRenderer } from './canvas-webgl';
+import { PtySizeSync, type PtyGrid } from './pty-size-sync';
+import { installTerminalQueryGuard } from './terminal-query-guard';
+import { getCellMetrics } from './xterm-cell-metrics';
 
 /**
  * Task-terminal scrollback. The main side retains only 1 MB of output per PTY
@@ -148,6 +151,12 @@ export class FrontendPty {
   private offData: (() => void) | null = null;
   private webglRefCount = 0;
   private detachWebgl: (() => void) | null = null;
+  /** Who sizes this PTY among the host's viewers; see `PtySizeSync`. */
+  private readonly sizeSync: PtySizeSync;
+  private readonly queryGuard: { dispose(): void };
+  /** The published size this viewer shows scaled down (it does not drive the PTY), or null. */
+  private scaledGrid: PtyGrid | null = null;
+  private scaleObserver: ResizeObserver | null = null;
 
   constructor(
     readonly sessionId: string,
@@ -216,6 +225,14 @@ export class FrontendPty {
       return true;
     });
 
+    // Of several viewers showing this PTY, only the one that drives its size answers queries.
+    this.queryGuard = installTerminalQueryGuard(this.terminal, () => this.answersQueries);
+    this.sizeSync = new PtySizeSync(sessionId, {
+      resizeGrid: (cols, rows) => this.resizeGrid(cols, rows),
+      resizeBackend: (cols, rows) => this.resizeBackend(cols, rows),
+      showScaled: (grid) => this.showScaled(grid),
+    });
+
     this.terminal.open(this.ownedContainer);
 
     // xterm v6 insets .xterm-screen by padding on the .xterm element and subtracts
@@ -244,6 +261,7 @@ export class FrontendPty {
     this.theme = theme;
     this.applyTerminalTheme(buildTheme(theme));
     this.applyElementTheme(theme);
+    if (this.scaledGrid) this.fitScale();
   }
 
   /** Re-resolves CSS theme variables (app theme changed) and repaints only if colors changed. */
@@ -295,8 +313,110 @@ export class FrontendPty {
     this.connector.sendInput?.(data);
   }
 
+  /** Resizes the PTY itself. Only `PtySizeSync` calls this, and only while this viewer drives. */
   resizeBackend(cols: number, rows: number): void {
     this.connector.resize?.(cols, rows);
+  }
+
+  /**
+   * True when this viewer answers the PTY's terminal queries (it drives the PTY's size, or no
+   * viewer does and this one is responsible). Handlers that answer queries themselves check it.
+   */
+  get answersQueries(): boolean {
+    return this.sizeSync.answersQueries;
+  }
+
+  /**
+   * The pane's grid for this terminal changed. Fits the xterm grid when this viewer drives the
+   * PTY; a viewer that does not keeps the PTY's size and shows it scaled to fit.
+   */
+  fitGrid(cols: number, rows: number): void {
+    this.sizeSync.fit({ cols, rows });
+  }
+
+  /**
+   * Asks for the PTY to be `cols` x `rows` (the pane controller's debounced broadcast). Resizes
+   * the PTY when this viewer drives it; otherwise the terminal follows the driver's size.
+   */
+  requestSize(cols: number, rows: number): void {
+    this.sizeSync.request({ cols, rows });
+  }
+
+  private resizeGrid(cols: number, rows: number): void {
+    if (this.terminal.cols !== cols || this.terminal.rows !== rows) {
+      try {
+        this.terminal.resize(cols, rows);
+      } catch (error) {
+        log.warn('FrontendPty: grid resize failed', { sessionId: this.sessionId, error });
+      }
+    }
+    if (this.scaledGrid) this.fitScale();
+  }
+
+  /**
+   * Shows the grid at its own size, centred and scaled down (never up) to fit the pane, with
+   * the terminal background around it; null restores the normal fill-the-pane layout.
+   */
+  private showScaled(grid: PtyGrid | null): void {
+    const element = this.terminal.element;
+    if (!grid) {
+      if (!this.scaledGrid) return;
+      this.scaledGrid = null;
+      this.scaleObserver?.disconnect();
+      this.scaleObserver = null;
+      Object.assign(this.ownedContainer.style, {
+        display: '',
+        alignItems: '',
+        justifyContent: '',
+        overflow: '',
+        backgroundColor: '',
+      });
+      if (element) {
+        Object.assign(element.style, {
+          width: '100%',
+          height: '100%',
+          flex: '',
+          transform: '',
+          transformOrigin: '',
+        });
+      }
+      return;
+    }
+    const wasScaled = this.scaledGrid !== null;
+    this.scaledGrid = grid;
+    if (!wasScaled) {
+      Object.assign(this.ownedContainer.style, {
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        overflow: 'hidden',
+        backgroundColor: this.theme?.override?.background ?? 'var(--xterm-bg)',
+      });
+      if (element) Object.assign(element.style, { flex: '0 0 auto', transformOrigin: 'center' });
+      const Observer = this.ownedContainer.ownerDocument.defaultView?.ResizeObserver;
+      if (Observer) {
+        this.scaleObserver = new Observer(() => this.fitScale());
+        this.scaleObserver.observe(this.ownedContainer);
+      }
+    }
+    this.fitScale();
+  }
+
+  private fitScale(): void {
+    const element = this.terminal.element;
+    const cell = getCellMetrics(this.terminal);
+    if (!this.scaledGrid || !element || !cell) return;
+    const paddingBottom = this.theme?.paddingBottom ?? TERMINAL_PADDING_PX;
+    const width = this.terminal.cols * cell.width + 2 * TERMINAL_PADDING_PX;
+    const height = this.terminal.rows * cell.height + TERMINAL_PADDING_PX + paddingBottom;
+    element.style.width = `${width}px`;
+    element.style.height = `${height}px`;
+    const availableWidth = this.ownedContainer.clientWidth;
+    const availableHeight = this.ownedContainer.clientHeight;
+    // Parked off-screen (1 px host): keep the last scale until it is shown again.
+    if (availableWidth <= 1 || availableHeight <= 1) return;
+    const scale = Math.min(1, availableWidth / width, availableHeight / height);
+    element.style.transform = scale < 1 ? `scale(${scale})` : '';
   }
 
   /**
@@ -322,14 +442,10 @@ export class FrontendPty {
    * to eliminate the flash caused by a post-mount resize.
    */
   mount(mountTarget: HTMLElement, targetDims?: { cols: number; rows: number }): void {
-    if (
-      targetDims &&
-      (this.terminal.cols !== targetDims.cols || this.terminal.rows !== targetDims.rows)
-    ) {
-      this.terminal.resize(targetDims.cols, targetDims.rows);
-    }
+    if (targetDims) this.fitGrid(targetDims.cols, targetDims.rows);
     mountTarget.appendChild(this.ownedContainer);
     this.followWindow();
+    this.sizeSync.setMounted(true);
     // Force a repaint after reparenting in the DOM.
     const t = this.terminal;
     const view = this.ownedContainer.ownerDocument.defaultView ?? window;
@@ -352,6 +468,7 @@ export class FrontendPty {
    * buffer stays intact for an instant, pixel-faithful restore.
    */
   unmount(): void {
+    this.sizeSync.setMounted(false);
     ensureXtermHost().appendChild(this.ownedContainer);
     this.followWindow();
   }
@@ -380,6 +497,10 @@ export class FrontendPty {
     this.detachWebgl?.();
     this.detachWebgl = null;
     this.webglRefCount = 0;
+    this.sizeSync.dispose();
+    this.queryGuard.dispose();
+    this.scaleObserver?.disconnect();
+    this.scaleObserver = null;
     try {
       this.terminal.dispose();
     } catch {}

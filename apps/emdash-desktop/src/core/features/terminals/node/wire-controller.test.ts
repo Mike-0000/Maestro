@@ -2,6 +2,7 @@ import { hostRef, LOCAL_HOST_REF } from '@emdash/core/primitives/host/api';
 import { err, ok } from '@emdash/shared';
 import type { WireFile, LiveSource } from '@emdash/wire/rpc';
 import { encodeTopic } from '@emdash/wire/rpc';
+import { createTestWire } from '@emdash/wire/testing';
 import { describe, expect, it, vi } from 'vitest';
 import { hostFileRefFromNativePath } from '@core/primitives/desktop-runtime/api';
 import { terminalsContract } from '../api';
@@ -286,6 +287,93 @@ describe('createTerminalsWireController', () => {
 
     unsubscribe?.();
     await lease?.release();
+  });
+});
+
+describe('terminals changes', () => {
+  const terminalRow = {
+    id: 'terminal-1',
+    projectId: identity.projectId,
+    taskId: 'task-1',
+    name: 'Terminal',
+    shellId: 'system',
+    ssh: 0,
+  };
+
+  function setup() {
+    const db = {
+      insert: vi.fn(() => ({ values: () => ({ returning: async () => [terminalRow] }) })),
+      delete: vi.fn(() => ({ where: async () => undefined })),
+      select: vi.fn(() => selecting({ workspaceId: null })),
+      update: vi.fn(() => ({
+        set: () => ({
+          where: () => ({
+            returning: async () => [{ projectId: identity.projectId, taskId: 'task-1' }],
+          }),
+        }),
+      })),
+    };
+    const controller = createTerminalsWireController({
+      ...controllerDeps,
+      db: db as never,
+      runtimes: {
+        client: vi.fn(async () => ok({ terminals: { start: vi.fn(async () => ok(undefined)) } })),
+      } as unknown as TerminalsRuntimeBroker,
+      workspaceIdentity: { resolve: vi.fn(async () => identity) },
+    });
+    return createTestWire(terminalsContract, controller);
+  }
+
+  async function listen(wire: ReturnType<typeof setup>) {
+    const events: unknown[] = [];
+    const unsubscribe = await wire.client.changes.subscribe(undefined, {
+      onEvent: (event) => events.push(event),
+    });
+    return {
+      events,
+      stop: async () => {
+        unsubscribe();
+        await wire.dispose();
+      },
+    };
+  }
+
+  const change = { projectId: identity.projectId, taskId: 'task-1' };
+
+  it('emits the task after a terminal is created', async () => {
+    const wire = setup();
+    const { events, stop } = await listen(wire);
+    const result = await wire.client.create({
+      id: 'terminal-1',
+      projectId: identity.projectId,
+      taskId: 'task-1',
+      name: 'Terminal',
+    });
+    expect(result.success).toBe(true);
+    await vi.waitFor(() => expect(events).toEqual([change]));
+    await stop();
+  });
+
+  it('emits the task after a terminal is deleted', async () => {
+    const wire = setup();
+    const { events, stop } = await listen(wire);
+    await wire.client.delete({
+      projectId: identity.projectId,
+      taskId: 'task-1',
+      terminalId: 'terminal-1',
+    });
+    await vi.waitFor(() => expect(events).toEqual([change]));
+    await stop();
+  });
+
+  it('emits the renamed terminal task', async () => {
+    const wire = setup();
+    const { events, stop } = await listen(wire);
+    await expect(wire.client.rename({ terminalId: 'terminal-1', name: 'Build' })).resolves.toEqual(
+      ok(undefined)
+    );
+    await vi.waitFor(() => expect(events).toEqual([change]));
+    await stop();
   });
 });
 
