@@ -6,7 +6,14 @@ import type {
 import { focusAppFromNotification } from '@main/host/window';
 
 export function createSystemNotificationSink(
-  emitDelivery: EmitNotificationDelivery
+  emitDelivery: EmitNotificationDelivery,
+  options: {
+    /**
+     * The viewer a click on this computer's banner is addressed to (the host window's), so a
+     * client page elsewhere does not navigate too. Unaddressed when omitted or null.
+     */
+    viewerId?: () => string | null;
+  } = {}
 ): NotificationSink {
   const active = new Map<string, Notification>();
 
@@ -34,10 +41,12 @@ export function createSystemNotificationSink(
       banner.on('click', () => {
         focusAppFromNotification();
         release();
+        const viewerId = options.viewerId?.() ?? null;
         emitDelivery({
           type: 'open',
           notificationId: notification.id,
           target: notification.target,
+          ...(viewerId ? { viewerId } : {}),
         });
       });
 

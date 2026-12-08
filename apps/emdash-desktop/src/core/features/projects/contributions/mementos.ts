@@ -20,6 +20,7 @@ export type ProjectViewState = typeof projectViewSchema.Type;
 
 export const projectViewMemento = defineMemento({
   id: 'projects.view',
+  scope: 'device',
   subject: projectSubject,
   schema: projectViewSchema,
   default: {
@@ -49,6 +50,7 @@ export type WorkspaceChromeState = typeof workspaceChromeSchema.Type;
 
 export const workspaceChromeMemento = defineMemento({
   id: 'projects.workspace-chrome',
+  scope: 'device',
   subject: projectSubject,
   schema: workspaceChromeSchema,
   default: {

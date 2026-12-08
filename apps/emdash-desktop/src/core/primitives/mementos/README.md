@@ -318,6 +318,39 @@ Transient handles have the same API, perform no wire calls, and are pinned while
 in use. Unpinned entries are evicted least-recently-used when a definition
 exceeds `maxEntries`.
 
+## Shared and per-device state
+
+Several viewers can show one host at once: the host's own window, desktop
+clients, and browsers. A memento is `shared` by default: every viewer reads and
+writes one value. Presentation state that each device should keep for itself
+(where it is, what it has open, panel sizes) says `scope: 'device'`:
+
+```ts
+export const workbenchSidebarMemento = defineMemento({
+  id: 'workbench.sidebar',
+  scope: 'device',
+  subject: appSubject,
+  schema: workbenchSidebarSchema,
+  default: { version: '1' as const /* ... */ },
+});
+```
+
+The `MementoClient` is given this viewer's device scope (`deviceScope`, from
+`core/primitives/viewer/browser/viewer-identity.ts`): `'host'` for the host
+window, the paired device id for a client. A device-scoped memento is stored
+under `<id>` for the host window, so its rows from before device scopes keep
+working, and under `<id>@<scope>` for any other device. Shared mementos always
+use `<id>`. Transient entries are keyed the same way.
+
+A client reading a device-scoped memento that has no row of its own starts from
+the host window's value (`hasStoredValue` is true). It reads that row once and
+never writes it back: its own row is written only when its value changes.
+`reset` goes to the default, not back to the host's value.
+
+Retention for `<id>@<scope>` is the definition's (looked up by the id before
+`@`), applied to each device separately. Subject deletes and orphan cleanup
+work by subject, so they remove every device's rows.
+
 ## Persistence and cleanup
 
 Persisted rows live in a dedicated derived SQLite store at

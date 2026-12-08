@@ -295,6 +295,34 @@ type TurnStatus = ChatConductorStatus & {
   readonly notify?: boolean;
 };
 
+/**
+ * A view's copy of a session forwards what the developer does to the brain's session, which runs
+ * the conductor (see `view/chat-mirror-session.ts`).
+ */
+export interface ChatSessionRemote {
+  send(text: string, images: readonly ConductorImage[]): void;
+  stop(): void;
+  reset(): Promise<void>;
+  setYolo(on: boolean): void;
+  setAutonomy(on: boolean): void;
+  catchUp(): void;
+  attach(): void;
+  dispose(): void;
+}
+
+/** What a view shows of the brain's session. */
+export type ChatSessionMirror = {
+  readonly status: ChatConductorStatus | null;
+  readonly busy: boolean;
+  readonly activity: string | null;
+  readonly loaded: boolean;
+  readonly attached: boolean;
+  readonly entries: readonly ChatConductorEntry[];
+  readonly chatIds: readonly string[];
+  readonly yolo: boolean;
+  readonly autonomy: boolean;
+};
+
 export interface ChatConductorPorts {
   /** One model call; `yolo` sends the YOLO rules with the prompt. */
   runTurn(messages: Message[], options: { yolo: boolean }): Promise<ChatTurnResult>;
@@ -582,10 +610,18 @@ export class ChatConductorSession {
   private dirty = false;
   private caughtUp = false;
   private disposed = false;
+  /** On a view: the brain's chat ids for this task, as last mirrored. */
+  private mirroredChatIds: string[] | null = null;
 
+  /**
+   * `remote`: this is a view's copy of the brain's session. It runs nothing: it shows what the
+   * brain publishes (`applyMirror`) and forwards the developer's actions; draft and images stay
+   * on this page.
+   */
   constructor(
     readonly taskId: string,
-    private readonly ports: ChatConductorPorts
+    private readonly ports: ChatConductorPorts,
+    private readonly remote: ChatSessionRemote | null = null
   ) {
     this.yolo = ports.defaultYolo?.() ?? false;
     this.autonomy = ports.defaultAutonomy() || this.yolo;
@@ -607,7 +643,33 @@ export class ChatConductorSession {
       addImages: action,
       removeImage: action,
       clearImages: action,
+      applyMirror: action,
     });
+  }
+
+  /** A view's copy of the brain's session. */
+  get mirrored(): boolean {
+    return this.remote !== null;
+  }
+
+  /** The brain's session as it stands, on a view; null while the brain published none. */
+  applyMirror(mirror: ChatSessionMirror | null): void {
+    if (!this.remote) return;
+    if (!mirror) {
+      this.loaded = false;
+      this.busy = false;
+      this.activity = null;
+      return;
+    }
+    this.entries = [...mirror.entries];
+    this.status = mirror.status;
+    this.busy = mirror.busy;
+    this.activity = mirror.activity;
+    this.loaded = mirror.loaded;
+    this.attached = mirror.attached;
+    this.yolo = mirror.yolo;
+    this.autonomy = mirror.autonomy;
+    this.mirroredChatIds = [...mirror.chatIds];
   }
 
   /**
@@ -626,6 +688,7 @@ export class ChatConductorSession {
 
   /** The task's loaded chats (conversation ids), for views that show something per chat. */
   get chatIds(): string[] {
+    if (this.remote && this.mirroredChatIds) return this.mirroredChatIds;
     return this.ports.agent.chats().map((chat) => chat.id);
   }
 
@@ -636,6 +699,8 @@ export class ChatConductorSession {
 
   /** Reads the saved thread once, and takes in the own threads of the task's loaded chats. */
   load(): Promise<void> {
+    // A view's copy is loaded by the brain's mirror.
+    if (this.remote) return Promise.resolve();
     this.loading ??= (async () => {
       let thread: ConductorTaskThread | null = null;
       try {
@@ -671,6 +736,7 @@ export class ChatConductorSession {
    * with it, and not always before its conductor. Safe to call again.
    */
   async adoptLoadedChats(): Promise<void> {
+    if (this.remote) return;
     await this.load();
     if (this.disposed) return;
     const legacy = await this.ports.readLegacy(this.adopted).catch(() => [] as LegacyThread[]);
@@ -730,6 +796,11 @@ export class ChatConductorSession {
    * that catch-up when it could not run before.
    */
   async attach(): Promise<void> {
+    // On a view: the brain's session follows the task's chats while this one shows it.
+    if (this.remote) {
+      if (!this.disposed) this.remote.attach();
+      return;
+    }
     await this.load();
     if (this.disposed) return;
     if (!this.attached) {
@@ -767,6 +838,10 @@ export class ChatConductorSession {
     const said = text.trim();
     const attached = images.slice(0, MAX_CONDUCTOR_IMAGES);
     if ((!said && attached.length === 0) || this.disposed) return;
+    if (this.remote) {
+      this.remote.send(said, attached);
+      return;
+    }
     this.addEntry({
       kind: 'developer',
       text: said,
@@ -783,6 +858,10 @@ export class ChatConductorSession {
   /** Asks for a summary of where the task stands. */
   catchUp(): void {
     if (this.disposed) return;
+    if (this.remote) {
+      this.remote.catchUp();
+      return;
+    }
     if (!this.isEmpty) {
       this.send(CATCH_UP_REQUEST);
       return;
@@ -813,6 +892,13 @@ export class ChatConductorSession {
   /** Turning autonomy off turns YOLO mode off too: YOLO is a level of acting on their behalf. */
   setAutonomy(on: boolean): void {
     if (this.autonomy === on) return;
+    if (this.remote) {
+      // Shown at once; the brain's mirror confirms it.
+      this.autonomy = on;
+      if (!on) this.yolo = false;
+      this.remote.setAutonomy(on);
+      return;
+    }
     this.autonomy = on;
     if (!on) this.yolo = false;
     this.persist();
@@ -821,6 +907,12 @@ export class ChatConductorSession {
   /** Turning YOLO mode on turns autonomy on too; turning it off leaves autonomy as it is. */
   setYolo(on: boolean): void {
     if (this.yolo === on) return;
+    if (this.remote) {
+      this.yolo = on;
+      if (on) this.autonomy = true;
+      this.remote.setYolo(on);
+      return;
+    }
     this.yolo = on;
     if (on) this.autonomy = true;
     this.persist();
@@ -828,6 +920,10 @@ export class ChatConductorSession {
 
   /** Ends the running turn at its next step. Tools already called still get their results. */
   stop(): void {
+    if (this.remote) {
+      if (this.busy) this.remote.stop();
+      return;
+    }
     if (this.busy) this.stopRequested = true;
   }
 
@@ -838,6 +934,7 @@ export class ChatConductorSession {
    * is not one of the task's): the caller hands it back to main.
    */
   decide(request: DecisionRequest): boolean {
+    if (this.remote) return false;
     if (this.disposed || !this.loaded || !this.attached || !this.ports.ready()) return false;
     if (!this.ports.agent.chats().some((chat) => chat.id === request.conversationId)) return false;
     const state = this.chatState(request.conversationId);
@@ -886,6 +983,10 @@ export class ChatConductorSession {
 
   /** Clears the thread and its saved copy. The conductor keeps following the task's chats. */
   async reset(): Promise<void> {
+    if (this.remote) {
+      await this.remote.reset();
+      return;
+    }
     this.epoch++;
     this.stopRequested = true;
     this.releaseDecisions('the developer cleared the thread');
@@ -918,8 +1019,18 @@ export class ChatConductorSession {
     return this.saving;
   }
 
-  dispose(): void {
-    this.releaseDecisions('the conductor closed');
+  /**
+   * Stops this conductor. `handover`: the brain moved to another page, whose conductor claims the
+   * held decisions anew, so they are not handed back to main's rules here.
+   */
+  dispose({ handover = false }: { handover?: boolean } = {}): void {
+    if (this.remote) {
+      this.disposed = true;
+      this.remote.dispose();
+      return;
+    }
+    if (handover) this.pendingDecisions.clear();
+    else this.releaseDecisions('the conductor closed');
     this.disposed = true;
     this.epoch++;
     this.stopWatch?.();

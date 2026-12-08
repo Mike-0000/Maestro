@@ -18,15 +18,23 @@ import {
   type OwnerAttachInput,
   type OwnerHostInfo,
 } from '@core/features/client-mode/api/owner-contract';
+import {
+  runWithWireCaller,
+  type WireCaller,
+} from '@core/primitives/wire-caller/node/caller-context';
 import type { OwnerRequestContext } from './owner-auth';
 import { OWNER_DESKTOP_PREFIX, refusedLiveLease, refusedLiveSource } from './owner-desktop-filter';
 
 // One owner link per WebSocket connection. Each connection gets its own controller: `session.*`
 // is the handshake, and nothing under `bridge.*` or `desktop.*` answers until `session.attach`
-// succeeded on that very connection. At most one connection is attached at a time across all
-// owner devices. The host-update verbs answer before `attach` too: a client blocked on a build
-// mismatch cannot attach, and asking the host to update is how it gets unblocked. The caller is
-// already an authenticated owner device.
+// succeeded on that very connection. Any number of connections may be attached at once, from any
+// number of owner devices; every one is served. The host-update verbs answer before `attach` too:
+// a client blocked on a build mismatch cannot attach, and asking the host to update is how it
+// gets unblocked. The caller is already an authenticated owner device.
+//
+// Every `bridge.*` and `desktop.*` call runs with the connection as its Wire caller
+// (`runWithWireCaller`), so host code can tell which client asked (the viewers domain, the
+// external opener).
 
 const SESSION_PREFIX = 'session.';
 const BRIDGE_PREFIX = 'bridge.';
@@ -38,8 +46,6 @@ const OPEN_SESSION_PATHS = new Set([
   'hostUpdateState',
   'requestHostUpdate',
 ]);
-/** How long a superseded connection stays open so its `superseded` event reaches the client. */
-const SUPERSEDE_CLOSE_DELAY_MS = 250;
 
 export type OwnerClock = {
   now(): number;
@@ -57,12 +63,17 @@ export const systemOwnerClock: OwnerClock = {
   clearTimeout: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
 };
 
-/** The owner client attached right now. */
+/** Which route accepted the socket: the desktop client's `/owner/wire` or a browser's. */
+export type OwnerClientKind = 'desktop' | 'web';
+
+/** One attached owner connection. */
 export type AttachedOwner = {
+  connectionId: string;
   sessionId: string;
   deviceId: string;
   clientName: string;
   clientPlatform: string;
+  client: OwnerClientKind;
   since: number;
   context: OwnerRequestContext;
 };
@@ -72,6 +83,14 @@ export type OwnerConnectionIdentity = {
   deviceId: string;
   deviceName: string;
   context: OwnerRequestContext;
+  client: OwnerClientKind;
+};
+
+/** The set of attached connections changed: one joined or one left. */
+export type OwnerAttachedChange = {
+  attached: AttachedOwner[];
+  joined?: AttachedOwner;
+  left?: AttachedOwner;
 };
 
 export type OwnerSessionDependencies = {
@@ -83,9 +102,8 @@ export type OwnerSessionDependencies = {
   /** Changes every time the host process starts. */
   hostBootId: string;
   hostInfo(): OwnerHostInfo;
-  brainEpoch(): number;
-  /** The `bridge.*` mount (paths without the prefix). */
-  bridge: Controller;
+  /** The `bridge.*` mount (paths without the prefix), one controller per connection. */
+  bridge: { connect(connectionId: string): Controller };
   /** The `desktop.*` mount (full `desktop.` paths); see `createOwnerDesktopFilter`. */
   desktop: Controller;
   /** The host's own updater (the unattended update policy); `unsupported` without it. */
@@ -93,8 +111,10 @@ export type OwnerSessionDependencies = {
     state(): HostUpdateState;
     request(request: HostUpdateRequest): Promise<Result<void, HostUpdateError>>;
   };
-  /** The attached owner changed (attach, takeover, or detach). */
-  onActiveChanged(active: AttachedOwner | null, previous: AttachedOwner | null): void;
+  /** A connection attached or an attached connection left. */
+  onAttachedChanged(change: OwnerAttachedChange): void;
+  /** A connection closed, attached or not. */
+  onConnectionClosed?(connectionId: string): void;
   logger: Logger;
   clock?: OwnerClock;
 };
@@ -106,13 +126,13 @@ type OwnerConnection = {
   readonly events: EventStreamHost<typeof ownerSessionContract.events>;
   /** `data` is null only while `attach` is still assembling it. */
   attached: { owner: AttachedOwner; data: OwnerAttachData | null } | undefined;
+  /** The connection's `bridge.*` mount, made on attach so an unattached socket gets none. */
+  bridge: Controller | undefined;
   closed: boolean;
-  closeTimer: unknown;
 };
 
 export class OwnerSessions {
   private readonly connections = new Set<OwnerConnection>();
-  private active: OwnerConnection | undefined;
   private readonly clock: OwnerClock;
 
   constructor(private readonly deps: OwnerSessionDependencies) {
@@ -127,14 +147,15 @@ export class OwnerSessions {
       transport,
       events: createEventStreamHost(ownerSessionContract.events),
       attached: undefined,
+      bridge: undefined,
       closed: false,
-      closeTimer: undefined,
     };
     this.connections.add(connection);
     const controller = this.connectionController(connection);
     const stopServing = serve(transport, controller);
     this.deps.logger.info('Owner link opened', {
       deviceId: identity.deviceId,
+      client: identity.client,
       via: identity.context.via,
       login: identity.context.login,
     });
@@ -145,13 +166,18 @@ export class OwnerSessions {
     });
   }
 
-  /** The attached owner client, if any. */
-  attached(): AttachedOwner | null {
-    return this.active?.attached?.owner ?? null;
+  /** Every attached connection, oldest first. */
+  attached(): AttachedOwner[] {
+    const owners: AttachedOwner[] = [];
+    for (const connection of this.connections) {
+      if (connection.attached && !connection.closed) owners.push(connection.attached.owner);
+    }
+    return owners;
   }
 
+  /** The device holds at least one attached connection. */
   isAttached(deviceId: string): boolean {
-    return this.active?.identity.deviceId === deviceId;
+    return this.attached().some((owner) => owner.deviceId === deviceId);
   }
 
   connectionCount(deviceId: string): number {
@@ -162,11 +188,15 @@ export class OwnerSessions {
     return count;
   }
 
-  /** Closes every connection `predicate` selects. */
-  closeWhere(predicate: (identity: OwnerConnectionIdentity) => boolean): void {
+  /** Closes every connection `predicate` selects; returns who they were. */
+  closeWhere(predicate: (identity: OwnerConnectionIdentity) => boolean): OwnerConnectionIdentity[] {
+    const closed: OwnerConnectionIdentity[] = [];
     for (const connection of [...this.connections]) {
-      if (predicate(connection.identity)) this.close(connection);
+      if (!predicate(connection.identity)) continue;
+      closed.push(connection.identity);
+      this.close(connection);
     }
+    return closed;
   }
 
   closeDevice(deviceId: string): void {
@@ -177,9 +207,13 @@ export class OwnerSessions {
     this.closeWhere(() => true);
   }
 
-  /** Tells the attached client the host is about to quit. */
+  /** Tells every attached client the host is about to quit. */
   notifyHostQuitting(reason: 'update' | 'quit'): void {
-    this.active?.events.emit(undefined, { type: 'host-quitting', reason });
+    for (const connection of this.connections) {
+      if (connection.attached && !connection.closed) {
+        connection.events.emit(undefined, { type: 'host-quitting', reason });
+      }
+    }
   }
 
   dispose(): void {
@@ -199,30 +233,53 @@ export class OwnerSessions {
           message: 'This host does not install updates on request.',
         }),
     });
-    const { bridge, desktop } = this.deps;
-    const isAttached = (): boolean => this.active === connection && !connection.closed;
+    const { desktop } = this.deps;
+    /** This connection attached; nothing else counts. */
+    const isAttached = (): boolean => !connection.closed && Boolean(connection.attached?.data);
+    const callerOf = (): WireCaller | undefined => {
+      const owner = connection.attached?.owner;
+      if (!owner) return undefined;
+      return {
+        kind: 'owner',
+        connectionId: connection.id,
+        sessionId: owner.sessionId,
+        deviceId: connection.identity.deviceId,
+        deviceName: connection.identity.deviceName,
+        client: connection.identity.client,
+      };
+    };
+    /** Session calls run as before; attached-only calls run as this connection. */
+    const asCaller = <T>(open: boolean, fn: () => T): T => {
+      const caller = open ? undefined : callerOf();
+      return caller ? runWithWireCaller(caller, fn) : fn();
+    };
 
     return {
       async call(path, input, meta) {
         const target = route(path);
         if (!target) throw unknownPath(path);
         if (!target.open && !isAttached()) throw notAttached(path);
-        return await target.controller.call(target.path, input, meta);
+        return await asCaller(target.open, () => target.controller.call(target.path, input, meta));
       },
       resolveLive(topic) {
         const target = route(refIdOf(topic));
         if (!target) return refusedLiveSource(topic, unknownPath(topic));
         if (!target.open && !isAttached()) return refusedLiveSource(topic, notAttached(topic));
-        return target.controller.resolveLive(rekey(topic, target.path));
+        return asCaller(target.open, () =>
+          target.controller.resolveLive(rekey(topic, target.path))
+        );
       },
       acquireLive(topic) {
         const target = route(refIdOf(topic));
         if (!target) return refusedLiveLease(topic, unknownPath(topic));
         if (!target.open && !isAttached()) return refusedLiveLease(topic, notAttached(topic));
-        return target.controller.acquireLive(rekey(topic, target.path));
+        return asCaller(target.open, () =>
+          target.controller.acquireLive(rekey(topic, target.path))
+        );
       },
       async dispose() {
         connection.events.dispose();
+        await connection.bridge?.dispose?.();
         await session.dispose?.();
       },
     };
@@ -235,6 +292,9 @@ export class OwnerSessions {
         return { controller: session, path: inner, open: OPEN_SESSION_PATHS.has(inner) };
       }
       if (path.startsWith(BRIDGE_PREFIX)) {
+        // Reached only once attached (checked by the caller), when the mount exists.
+        const bridge = connection.bridge;
+        if (!bridge) return { controller: NO_BRIDGE, path, open: false };
         return { controller: bridge, path: path.slice(BRIDGE_PREFIX.length), open: false };
       }
       // The desktop filter takes the full path and enforces the routing table itself.
@@ -247,9 +307,7 @@ export class OwnerSessions {
     connection: OwnerConnection,
     input: OwnerAttachInput
   ): Promise<Result<OwnerAttachData, OwnerAttachError>> {
-    if (connection.attached?.data && this.active === connection) {
-      return ok(connection.attached.data);
-    }
+    if (connection.attached?.data) return ok(connection.attached.data);
     if (!this.deps.enabled()) return err({ type: 'owner-disabled' });
     const hostBuild = await this.deps.hostBuild();
     if (connection.closed) return err({ type: 'owner-disabled' });
@@ -262,70 +320,65 @@ export class OwnerSessions {
       });
       return err({ type: 'build-mismatch', host: hostBuild });
     }
-
-    const previous = this.active;
-    const previousOwner = previous?.attached?.owner ?? null;
-    if (previous && previous !== connection && previousOwner) {
-      // The same device reconnecting (its old socket not yet known to be dead) takes over
-      // without asking; a different device must ask for it.
-      const sameDevice = previousOwner.deviceId === connection.identity.deviceId;
-      if (!input.takeover && !sameDevice) {
-        return err({
-          type: 'busy',
-          clientName: previousOwner.clientName,
-          since: previousOwner.since,
-        });
-      }
-      this.supersede(previous, input.clientName);
-    }
+    // A concurrent attach on this connection finished while the build was resolved.
+    if (connection.attached?.data) return ok(connection.attached.data);
+    // `takeover` is ignored and `busy` never answered: every owner is served at once.
 
     const owner: AttachedOwner = {
+      connectionId: connection.id,
       sessionId: randomUUID(),
       deviceId: connection.identity.deviceId,
       clientName: input.clientName,
       clientPlatform: input.clientPlatform,
+      client: connection.identity.client,
       since: this.clock.now(),
       context: connection.identity.context,
     };
-    this.active = connection;
     connection.attached = { owner, data: null };
-    // The window is suspended here, so the `brainEpoch` read below is current.
-    this.deps.onActiveChanged(owner, previousOwner);
     const data: OwnerAttachData = {
       sessionId: owner.sessionId,
       hostBootId: this.deps.hostBootId,
-      brainEpoch: this.deps.brainEpoch(),
+      // Dormant: the host window is never suspended any more, so there is nothing to count.
+      brainEpoch: 0,
       build: hostBuild,
       host: this.deps.hostInfo(),
     };
     connection.attached.data = data;
+    connection.bridge = this.deps.bridge.connect(connection.id);
+    // One desktop window per device profile: an older desktop connection of the same device is a
+    // reconnect whose old socket is not yet known to be dead. It is closed after the new one
+    // joined, so the device never counts as detached in between (its tunnels stay up).
+    const stale =
+      owner.client === 'desktop'
+        ? [...this.connections].filter(
+            (other) =>
+              other !== connection &&
+              !other.closed &&
+              other.attached !== undefined &&
+              other.identity.client === 'desktop' &&
+              other.identity.deviceId === owner.deviceId
+          )
+        : [];
     this.deps.logger.info('Owner client attached', {
       sessionId: owner.sessionId,
       deviceId: owner.deviceId,
       deviceName: connection.identity.deviceName,
       clientName: owner.clientName,
       clientPlatform: owner.clientPlatform,
+      client: owner.client,
       via: owner.context.via,
       login: owner.context.login,
-      takeover: previous !== undefined && previous !== connection,
+      replaces: stale.length,
     });
+    this.deps.onAttachedChanged({ attached: this.attached(), joined: owner });
+    for (const other of stale) {
+      this.deps.logger.info('Owner client replaced by a reconnect of the same device', {
+        sessionId: other.attached?.owner.sessionId,
+        deviceId: owner.deviceId,
+      });
+      this.close(other);
+    }
     return ok(data);
-  }
-
-  /** Detaches a connection in favour of another and closes it once the client was told. */
-  private supersede(connection: OwnerConnection, by: string): void {
-    const owner = connection.attached?.owner;
-    this.deps.logger.info('Owner client superseded', {
-      sessionId: owner?.sessionId,
-      deviceId: connection.identity.deviceId,
-      by,
-    });
-    if (this.active === connection) this.active = undefined;
-    connection.events.emit(undefined, { type: 'superseded', by });
-    connection.closeTimer = this.clock.setTimeout(
-      () => this.close(connection),
-      SUPERSEDE_CLOSE_DELAY_MS
-    );
   }
 
   private close(connection: OwnerConnection): void {
@@ -338,22 +391,30 @@ export class OwnerSessions {
     }
   }
 
-  /** Drops a connection's bookkeeping; detaches it if it was the attached one. */
+  /** Drops a connection's bookkeeping; reports it as left if it was attached. */
   private forget(connection: OwnerConnection): void {
     if (connection.closed) return;
     connection.closed = true;
-    if (connection.closeTimer !== undefined) this.clock.clearTimeout(connection.closeTimer);
     this.connections.delete(connection);
-    if (this.active !== connection) return;
-    const owner = connection.attached?.owner ?? null;
-    this.active = undefined;
+    this.deps.onConnectionClosed?.(connection.id);
+    const owner = connection.attached?.owner;
+    if (!owner) return;
     this.deps.logger.info('Owner client detached', {
-      sessionId: owner?.sessionId,
+      sessionId: owner.sessionId,
       deviceId: connection.identity.deviceId,
     });
-    this.deps.onActiveChanged(null, owner);
+    this.deps.onAttachedChanged({ attached: this.attached(), left: owner });
   }
 }
+
+/** Stands in for the bridge mount of a connection that has not attached; never reached. */
+const NO_BRIDGE: Controller = {
+  call: async (path) => {
+    throw notAttached(path);
+  },
+  resolveLive: (topic) => refusedLiveSource(topic, notAttached(topic)),
+  acquireLive: (topic) => refusedLiveLease(topic, notAttached(topic)),
+};
 
 function refIdOf(topic: string): string {
   const keyAt = topic.indexOf('|');

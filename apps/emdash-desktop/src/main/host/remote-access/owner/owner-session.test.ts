@@ -7,10 +7,12 @@ import {
   type OwnerAttachInput,
   type OwnerSessionEvent,
 } from '@core/features/client-mode/api/owner-contract';
+import { currentWireCaller } from '@core/primitives/wire-caller/node/caller-context';
 import { createOwnerDesktopFilter } from './owner-desktop-filter';
 import {
   OwnerSessions,
-  type AttachedOwner,
+  type OwnerAttachedChange,
+  type OwnerClientKind,
   type OwnerClock,
   type OwnerSessionDependencies,
 } from './owner-session';
@@ -82,7 +84,9 @@ function setup(
     resolveLive: () => null,
     acquireLive: () => null,
   };
-  const activeChanges: Array<[AttachedOwner | null, AttachedOwner | null]> = [];
+  const changes: OwnerAttachedChange[] = [];
+  const bridgeConnect = vi.fn(() => bridge);
+  const closedConnections: string[] = [];
   const time = manualClock();
   const sessions = new OwnerSessions({
     enabled: () => enabled,
@@ -96,21 +100,26 @@ function setup(
       arch: 'x64',
       homeDir: '/home/me',
     }),
-    brainEpoch: () => 3,
-    bridge,
+    bridge: { connect: bridgeConnect },
     desktop: createOwnerDesktopFilter(desktop),
     hostUpdates: options.hostUpdates,
-    onActiveChanged: (active, previous) => activeChanges.push([active, previous]),
+    onAttachedChanged: (change) => changes.push(change),
+    onConnectionClosed: (connectionId) => closedConnections.push(connectionId),
     logger: logger as never,
     clock: time.clock,
   });
 
-  function open(deviceId: string) {
+  function open(deviceId: string, kind: OwnerClientKind = 'desktop') {
     const pair = memoryTransportPair();
     const closed = vi.fn();
     pair.right.onDisconnect(closed);
     sessions.open(
-      { deviceId, deviceName: deviceId, context: { via: 'loopback', login: null } },
+      {
+        deviceId,
+        deviceName: `${deviceId} name`,
+        context: { via: 'loopback', login: null },
+        client: kind,
+      },
       pair.left
     );
     const connection = connect(pair.right, { callTimeoutMs: 0 });
@@ -126,7 +135,9 @@ function setup(
     sessions,
     desktop,
     bridge,
-    activeChanges,
+    bridgeConnect,
+    changes,
+    closedConnections,
     time,
     open,
     setEnabled: (value: boolean) => {
@@ -147,7 +158,7 @@ describe('owner sessions', () => {
   afterEach(() => vi.clearAllMocks());
 
   it('answers nothing under desktop or bridge until attach succeeded', async () => {
-    const { open, desktop, bridge } = setup();
+    const { open, desktop, bridge, bridgeConnect } = setup();
     const { connection, api } = open('device-a');
 
     expect(await api.session.ping()).toEqual({ at: 1_000 });
@@ -160,6 +171,10 @@ describe('owner sessions', () => {
     expect(desktop.call).not.toHaveBeenCalled();
     expect(desktop.acquireLive).not.toHaveBeenCalled();
     expect(bridge.call).not.toHaveBeenCalled();
+    // No bridge mount exists for an unattached connection.
+    expect(bridgeConnect).not.toHaveBeenCalled();
+    await api.session.attach(attachInput());
+    expect(bridgeConnect).toHaveBeenCalledTimes(1);
   });
 
   it('answers the host-update verbs before attach, even for a mismatched build', async () => {
@@ -175,7 +190,7 @@ describe('owner sessions', () => {
       attachInput({ build: { version: '1.3.9', commit: 'old0000', dev: false } })
     );
     expect(refused.success).toBe(false);
-    expect(sessions.attached()).toBeNull();
+    expect(sessions.attached()).toEqual([]);
 
     expect(await api.session.hostUpdateState()).toEqual({ status: 'downloaded', version: '1.4.1' });
     expect(await api.session.requestHostUpdate({ when: 'now' })).toEqual({
@@ -196,7 +211,7 @@ describe('owner sessions', () => {
   });
 
   it('attaches, then serves host-served desktop paths only', async () => {
-    const { open, desktop, activeChanges, sessions } = setup();
+    const { open, desktop, changes, sessions } = setup();
     const { connection, api } = open('device-a');
 
     const result = await api.session.attach(attachInput());
@@ -205,14 +220,16 @@ describe('owner sessions', () => {
       data: {
         sessionId: expect.any(String),
         hostBootId: 'boot-1',
-        brainEpoch: 3,
+        brainEpoch: 0,
         build: HOST_BUILD,
         host: { id: 'host-1', name: 'vm', platform: 'linux', arch: 'x64', homeDir: '/home/me' },
       },
     });
-    expect(activeChanges).toHaveLength(1);
-    expect(activeChanges[0]?.[0]).toMatchObject({ deviceId: 'device-a', clientName: 'Studio PC' });
-    expect(sessions.attached()).toMatchObject({ deviceId: 'device-a', since: 1_000 });
+    expect(changes).toHaveLength(1);
+    expect(changes[0]?.joined).toMatchObject({ deviceId: 'device-a', clientName: 'Studio PC' });
+    expect(sessions.attached()).toEqual([
+      expect.objectContaining({ deviceId: 'device-a', since: 1_000, client: 'desktop' }),
+    ]);
 
     expect(await connection.call('desktop.host.getPlatform', undefined)).toBe('linux');
     const snapshot = await connection.snapshot(TASKS_TOPIC);
@@ -231,7 +248,7 @@ describe('owner sessions', () => {
     expect(again.success && result.success && again.data.sessionId).toBe(
       result.success && result.data.sessionId
     );
-    expect(activeChanges).toHaveLength(1);
+    expect(changes).toHaveLength(1);
   });
 
   it('refuses a different build and stays unattached', async () => {
@@ -244,7 +261,7 @@ describe('owner sessions', () => {
       success: false,
       error: { type: 'build-mismatch', host: HOST_BUILD },
     });
-    expect(sessions.attached()).toBeNull();
+    expect(sessions.attached()).toEqual([]);
     expect(await wireCode(connection.call('desktop.host.getPlatform', undefined))).toBe(
       'NOT_FOUND'
     );
@@ -268,61 +285,121 @@ describe('owner sessions', () => {
     });
   });
 
-  it('answers busy to a second owner, and hands over on takeover', async () => {
-    const { open, sessions, activeChanges, time } = setup();
+  it('serves two devices at once, never answering busy', async () => {
+    const { open, sessions, changes } = setup();
     const first = open('device-a');
     await first.subscribed;
     await first.api.session.attach(attachInput({ clientName: 'Laptop' }));
-    time.advance(500);
-
     const second = open('device-b');
-    expect(await second.api.session.attach(attachInput({ clientName: 'Desk' }))).toEqual({
-      success: false,
-      error: { type: 'busy', clientName: 'Laptop', since: 1_000 },
-    });
-    expect(sessions.attached()?.deviceId).toBe('device-a');
+    await second.subscribed;
+    const result = await second.api.session.attach(attachInput({ clientName: 'Desk' }));
+    expect(result.success).toBe(true);
 
-    const taken = await second.api.session.attach(
-      attachInput({ clientName: 'Desk', takeover: true })
-    );
-    expect(taken.success).toBe(true);
-    expect(sessions.attached()).toMatchObject({ deviceId: 'device-b', clientName: 'Desk' });
-    await vi.waitFor(() => expect(first.events).toEqual([{ type: 'superseded', by: 'Desk' }]));
-    // The superseded connection loses access at once and is closed shortly after.
-    expect(await wireCode(first.connection.call('desktop.host.getPlatform', undefined))).toBe(
-      'NOT_FOUND'
-    );
-    expect(first.closed).not.toHaveBeenCalled();
-    time.runAll();
-    expect(first.closed).toHaveBeenCalled();
-    // No detach in between: the host window stays suspended through a takeover.
-    expect(activeChanges.map(([active]) => active?.deviceId ?? null)).toEqual([
-      'device-a',
-      'device-b',
-    ]);
+    expect(sessions.attached().map((owner) => owner.deviceId)).toEqual(['device-a', 'device-b']);
+    expect(await first.connection.call('desktop.host.getPlatform', undefined)).toBe('linux');
     expect(await second.connection.call('desktop.host.getPlatform', undefined)).toBe('linux');
+    expect(changes.map((change) => change.attached.length)).toEqual([1, 2]);
+    expect(first.events).toEqual([]);
+    expect(first.closed).not.toHaveBeenCalled();
   });
 
-  it('lets the same device take over its own stale connection', async () => {
+  it('ignores takeover: the attached client is not superseded', async () => {
     const { open, sessions, time } = setup();
+    const first = open('device-a');
+    await first.subscribed;
+    await first.api.session.attach(attachInput());
+    const second = open('device-b');
+    expect((await second.api.session.attach(attachInput({ takeover: true }))).success).toBe(true);
+    time.runAll();
+    expect(first.events).toEqual([]);
+    expect(first.closed).not.toHaveBeenCalled();
+    expect(sessions.attached()).toHaveLength(2);
+  });
+
+  it('closes an older desktop connection of the same device quietly on re-attach', async () => {
+    const { open, sessions, changes } = setup();
     const stale = open('device-a');
+    await stale.subscribed;
     await stale.api.session.attach(attachInput());
     const fresh = open('device-a');
     const result = await fresh.api.session.attach(attachInput());
     expect(result.success).toBe(true);
-    time.runAll();
     expect(stale.closed).toHaveBeenCalled();
+    expect(stale.events).toEqual([]);
     expect(sessions.connectionCount('device-a')).toBe(1);
+    // Joined before the old one left: the device never counted as detached.
+    expect(changes.map((change) => change.attached.length)).toEqual([1, 2, 1]);
+    expect(changes.at(-1)?.left?.deviceId).toBe('device-a');
+    expect(sessions.isAttached('device-a')).toBe(true);
+    expect(await fresh.connection.call('desktop.host.getPlatform', undefined)).toBe('linux');
+  });
+
+  it('lets two web connections of one device coexist', async () => {
+    const { open, sessions } = setup();
+    const tabOne = open('device-a', 'web');
+    const tabTwo = open('device-a', 'web');
+    await tabOne.api.session.attach(attachInput());
+    await tabTwo.api.session.attach(attachInput());
+    expect(tabOne.closed).not.toHaveBeenCalled();
+    expect(sessions.attached().map((owner) => owner.client)).toEqual(['web', 'web']);
+    expect(await tabOne.connection.call('desktop.host.getPlatform', undefined)).toBe('linux');
+    expect(await tabTwo.connection.call('desktop.host.getPlatform', undefined)).toBe('linux');
+  });
+
+  it('keeps serving the other client when one detaches', async () => {
+    const { open, sessions, changes, closedConnections } = setup();
+    const a = open('device-a');
+    const b = open('device-b', 'web');
+    await a.api.session.attach(attachInput());
+    await b.api.session.attach(attachInput());
+    a.pair.disconnect();
+    await vi.waitFor(() => expect(sessions.attached()).toHaveLength(1));
+    expect(changes.at(-1)?.left).toMatchObject({ deviceId: 'device-a' });
+    expect(closedConnections).toHaveLength(1);
+    expect(sessions.isAttached('device-a')).toBe(false);
+    expect(sessions.isAttached('device-b')).toBe(true);
+    expect(await b.connection.call('desktop.host.getPlatform', undefined)).toBe('linux');
+  });
+
+  it('runs desktop and bridge calls as the calling connection', async () => {
+    const { open, desktop, bridge, closedConnections } = setup();
+    const seen: unknown[] = [];
+    vi.mocked(desktop.call).mockImplementation(async () => {
+      seen.push(currentWireCaller());
+      return 'linux';
+    });
+    vi.mocked(bridge.call).mockImplementation(async () => {
+      seen.push(currentWireCaller());
+      return undefined;
+    });
+    const a = open('device-a', 'web');
+    const attached = await a.api.session.attach(attachInput());
+    await a.connection.call('desktop.host.getPlatform', undefined);
+    await a.connection.call('bridge.notificationOpened', {});
+    const caller = {
+      kind: 'owner',
+      connectionId: expect.any(String),
+      sessionId: attached.success ? attached.data.sessionId : 'none',
+      deviceId: 'device-a',
+      deviceName: 'device-a name',
+      client: 'web',
+    };
+    expect(seen).toEqual([caller, caller]);
+    // Session calls carry no caller.
+    expect(currentWireCaller()).toBeUndefined();
+    a.pair.disconnect();
+    await vi.waitFor(() => expect(closedConnections).toHaveLength(1));
+    expect(closedConnections[0]).toBe((seen[0] as { connectionId: string }).connectionId);
   });
 
   it('detaches when the attached connection drops', async () => {
-    const { open, sessions, activeChanges } = setup();
+    const { open, sessions, changes } = setup();
     const { api, pair } = open('device-a');
     await api.session.attach(attachInput());
     pair.disconnect();
-    await vi.waitFor(() => expect(sessions.attached()).toBeNull());
-    expect(activeChanges.at(-1)?.[0]).toBeNull();
-    expect(activeChanges.at(-1)?.[1]).toMatchObject({ deviceId: 'device-a' });
+    await vi.waitFor(() => expect(sessions.attached()).toEqual([]));
+    expect(changes.at(-1)?.attached).toEqual([]);
+    expect(changes.at(-1)?.left).toMatchObject({ deviceId: 'device-a' });
     expect(sessions.connectionCount('device-a')).toBe(0);
   });
 
@@ -331,20 +408,27 @@ describe('owner sessions', () => {
     const a = open('device-a');
     const b = open('device-b');
     await a.api.session.attach(attachInput());
+    await b.api.session.attach(attachInput());
     sessions.closeDevice('device-a');
     expect(a.closed).toHaveBeenCalled();
     expect(b.closed).not.toHaveBeenCalled();
-    expect(sessions.attached()).toBeNull();
+    expect(sessions.attached().map((owner) => owner.deviceId)).toEqual(['device-b']);
     sessions.closeAll();
     expect(b.closed).toHaveBeenCalled();
+    expect(sessions.attached()).toEqual([]);
   });
 
-  it('tells the attached client the host is quitting', async () => {
+  it('tells every attached client the host is quitting', async () => {
     const { open, sessions } = setup();
     const a = open('device-a');
-    await a.subscribed;
+    const b = open('device-b', 'web');
+    const idle = open('device-c');
+    await Promise.all([a.subscribed, b.subscribed, idle.subscribed]);
     await a.api.session.attach(attachInput());
+    await b.api.session.attach(attachInput());
     sessions.notifyHostQuitting('update');
     await vi.waitFor(() => expect(a.events).toEqual([{ type: 'host-quitting', reason: 'update' }]));
+    await vi.waitFor(() => expect(b.events).toEqual([{ type: 'host-quitting', reason: 'update' }]));
+    expect(idle.events).toEqual([]);
   });
 });

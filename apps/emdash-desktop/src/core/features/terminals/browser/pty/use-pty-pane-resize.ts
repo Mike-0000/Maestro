@@ -6,7 +6,8 @@
  *   2. Converts px → cols/rows using a cached cell size derived from standalone
  *      canvas measurement (so PTYs resize even when no terminal is mounted).
  *   3. Accepts calibration from a live terminal for maximum accuracy once one mounts.
- *   4. Broadcasts runtime resize calls to ALL session IDs in the pane.
+ *   4. Broadcasts size requests to ALL session IDs in the pane. Each PTY resizes only when this
+ *      viewer drives it (see PtySizeSync); otherwise it keeps the driver's size, scaled to fit.
  *   5. Exposes an observable `controllerDims` box so mounted terminals can call
  *      term.resize() reactively without re-measuring.
  *   6. Listens to terminal-font-changed events and recomputes when font settings change.
@@ -94,14 +95,8 @@ export function usePtyPaneResize(
   const schedulerRef = useRef<ResizeScheduler<{ cols: number; rows: number }> | null>(null);
   if (schedulerRef.current === null) {
     schedulerRef.current = createResizeScheduler((dims) => {
-      for (const id of sessionsRef.current) {
-        const frontendPty = getFrontendPty(id);
-        frontendPty?.resizeBackend(dims.cols, dims.rows);
-        const term = frontendPty?.terminal;
-        if (term && (term.cols !== dims.cols || term.rows !== dims.rows)) {
-          term.resize(dims.cols, dims.rows);
-        }
-      }
+      // Each PTY resizes only when this viewer drives it; otherwise it follows the driver's size.
+      for (const id of sessionsRef.current) getFrontendPty(id)?.requestSize(dims.cols, dims.rows);
     }, PTY_RESIZE_DEBOUNCE_MS);
   }
 
@@ -206,14 +201,7 @@ export function usePtyPaneResize(
     sessionsRef.current = sessionIds;
     const dims = controllerDimsBoxRef.current!.get();
     if (dims && added.length > 0 && hasCalibratedRef.current) {
-      for (const id of added) {
-        const frontendPty = getFrontendPty(id);
-        frontendPty?.resizeBackend(dims.cols, dims.rows);
-        const term = frontendPty?.terminal;
-        if (term && (term.cols !== dims.cols || term.rows !== dims.rows)) {
-          term.resize(dims.cols, dims.rows);
-        }
-      }
+      for (const id of added) getFrontendPty(id)?.requestSize(dims.cols, dims.rows);
     }
   }, [sessionIds]);
 

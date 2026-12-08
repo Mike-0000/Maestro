@@ -96,6 +96,17 @@ describe('host link', () => {
     expect(onHostChanged).not.toHaveBeenCalled();
   });
 
+  it('does not reload on a brainEpoch change while the host kept running', async () => {
+    const { host, link, pipes, onHostChanged } = harness();
+    link.start(CONNECTION);
+    await link.ready();
+    host.brainEpoch = 7;
+    pipes[0]!.drop();
+    await vi.waitFor(() => expect(host.attaches).toHaveLength(2));
+    await vi.waitFor(() => expect(link.current().phase).toBe('connected'));
+    expect(onHostChanged).not.toHaveBeenCalled();
+  });
+
   it('counts failed dials and reloads the renderer once the host restarted', async () => {
     const { host, link, pipes, state, onHostChanged } = harness();
     link.start(CONNECTION);

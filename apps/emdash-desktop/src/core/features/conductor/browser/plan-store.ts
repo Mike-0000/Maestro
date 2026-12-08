@@ -8,6 +8,7 @@ import type { ConflictReport } from '../api/contract';
 import { SIZE_TOKEN_RANGE, type SubtaskSize } from '../api/jev';
 import { findPlanOverlaps, scopedPrompt, type PlanInput, type PlanSubtask } from '../api/plan';
 import { matchInstalledProvider, type InstalledProvider } from '../api/provider-match';
+import type { PlanDisplay, PlanViewAction } from '../api/view-relay';
 import { CodexNotStartedError, DeliveryLeftUnsentError } from './agent-io';
 import { deliverPromptWhenReady } from './deferred-prompt';
 import { entryForConversation } from './roster';
@@ -50,6 +51,14 @@ export type ProposeResult = { ok: true; plan: Plan } | { ok: false; reason: stri
 export type PlanEvents = {
   /** Spoken/visible notices, e.g. "Plan finished" or "Two subtasks may conflict". */
   notify(text: string): void;
+  /**
+   * On a view the plan is the brain's: it is shown from the brain's mirror (`applyMirror`) and
+   * the panel's actions go to the brain. Absent, or `active()` false, on the brain.
+   */
+  view?: {
+    active(): boolean;
+    forward(action: PlanViewAction, planId: string): void;
+  };
 };
 
 /** How often the conflict radar re-checks running plan branches. */
@@ -210,6 +219,7 @@ export class PlanStore {
 
   /** Starts every subtask that has no predecessor. */
   async approve(): Promise<void> {
+    if (this.forwarded('approve')) return;
     const plan = this.plan;
     if (!plan || plan.status !== 'proposed') return;
     plan.status = 'running';
@@ -273,6 +283,7 @@ export class PlanStore {
   }
 
   cancel(): void {
+    if (this.forwarded('cancel')) return;
     const plan = this.plan;
     if (!plan) return;
     if (plan.status === 'proposed') {
@@ -284,6 +295,7 @@ export class PlanStore {
   }
 
   dismiss(): void {
+    if (this.forwarded('dismiss')) return;
     if (this.plan?.status === 'running') return;
     this.plan = null;
     this.conflicts = null;
@@ -351,6 +363,8 @@ export class PlanStore {
 
   /** Marks finished subtasks done and starts their dependents. */
   private advance(): void {
+    // A view's plan is the brain's: the brain advances it.
+    if (this.events.view?.active()) return;
     const plan = this.plan;
     if (!plan || plan.status !== 'running') return;
     for (const subtask of plan.subtasks) {
@@ -391,6 +405,7 @@ export class PlanStore {
   }
 
   async refreshDeliveryReadiness(): Promise<void> {
+    if (this.forwarded('refreshDeliveryReadiness')) return;
     const plan = this.plan;
     if (!plan || plan.status !== 'running' || this.checkingDelivery) return;
     const waiting = plan.subtasks.filter((subtask) => subtask.state === 'awaiting-integration');
@@ -432,6 +447,56 @@ export class PlanStore {
     }
   }
 
+  // ── Views ──────────────────────────────────────────────────────────────────
+
+  /** What the brain's mirror carries of the plan. */
+  get display(): PlanDisplay {
+    return {
+      plan: this.plan,
+      conflicts: this.conflicts,
+      conflictsCheckedAt: this.conflictsCheckedAt,
+      checkingConflicts: this.checkingConflicts,
+      checkingDelivery: this.checkingDelivery,
+    };
+  }
+
+  /** A view shows the brain's plan as it is. */
+  applyMirror(display: PlanDisplay): void {
+    this.stopRadar();
+    this.plan = display.plan as Plan | null;
+    this.conflicts = display.conflicts;
+    this.conflictsCheckedAt = display.conflictsCheckedAt;
+    this.checkingConflicts = display.checkingConflicts;
+    this.checkingDelivery = display.checkingDelivery;
+  }
+
+  /** The brain stopped on this page (a handover): its conflict radar stops with it. */
+  halt(): void {
+    this.stopRadar();
+  }
+
+  /** On a view, the brain's display is gone: no plan is shown that could be acted on. */
+  clearMirror(): void {
+    this.leaveMirror();
+  }
+
+  /** This page became the brain: a plan shown from the old brain's mirror is gone with it. */
+  leaveMirror(): void {
+    this.plan = null;
+    this.conflicts = null;
+    this.conflictsCheckedAt = null;
+    this.checkingConflicts = false;
+    this.checkingDelivery = false;
+  }
+
+  /** On a view: sends the action to the brain for the plan shown, and true. */
+  private forwarded(action: PlanViewAction): boolean {
+    const view = this.events.view;
+    if (!view?.active()) return false;
+    if (this.plan) view.forward(action, this.plan.id);
+    return true;
+  }
+
   // ── Conflict radar ─────────────────────────────────────────────────────────
 
   private startRadar(): void {
@@ -446,6 +511,7 @@ export class PlanStore {
 
   /** Predicts conflicts between the plan's branches. Reports newly conflicting pairs. */
   async checkConflicts(): Promise<ConflictReport | null> {
+    if (this.forwarded('checkConflicts')) return this.conflicts;
     const plan = this.plan;
     if (!plan || this.checkingConflicts) return this.conflicts;
     const worktrees = plan.subtasks.flatMap((subtask) => {

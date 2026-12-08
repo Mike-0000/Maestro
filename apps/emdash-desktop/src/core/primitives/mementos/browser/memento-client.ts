@@ -22,9 +22,11 @@ import {
 import type { z } from 'zod';
 import {
   DEFAULT_TRANSIENT_MAX_ENTRIES,
+  HOST_DEVICE_SCOPE,
   mementoKeyId,
   mementosWireContract,
   persistedMementosForSubjectKind,
+  scopedMementoId,
   type MementoCatalogEntry,
   type MementoDef,
   type MementoModelKey,
@@ -76,6 +78,11 @@ export interface MementoClientOptions {
   readonly onError?: (error: unknown) => void;
   readonly registerBeforeUnload?: boolean;
   readonly catalog?: readonly MementoCatalogEntry[];
+  /**
+   * This viewer's device scope: `'host'` for the host window (the default), the paired device id
+   * for a client. Device-scoped mementos are keyed by it.
+   */
+  readonly deviceScope?: string;
 }
 
 export class MementoClient {
@@ -85,6 +92,7 @@ export class MementoClient {
   private readonly persistentHandles = new Set<PersistentMementoHandle<unknown>>();
   private readonly transient = new TransientMementoStore();
   private readonly catalog: readonly MementoCatalogEntry[];
+  readonly deviceScope: string;
   private readonly debounceMs: number;
   private readonly now: () => number;
   private readonly onError: (error: unknown) => void;
@@ -105,6 +113,7 @@ export class MementoClient {
     this.now = options.now ?? Date.now;
     this.onError = options.onError ?? (() => {});
     this.catalog = options.catalog ?? [];
+    this.deviceScope = options.deviceScope ?? HOST_DEVICE_SCOPE;
     if (
       options.registerBeforeUnload !== false &&
       typeof window !== 'undefined' &&
@@ -199,6 +208,20 @@ export class MementoClient {
     };
   }
 
+  /** The id `definition` is stored under for this viewer's device scope. */
+  mementoIdFor(definition: Pick<MementoCatalogEntry, 'id' | 'scope'>): string {
+    return scopedMementoId(definition, this.deviceScope);
+  }
+
+  /**
+   * The stored id a device-scoped memento of this viewer starts from while it has no row of its
+   * own: the host window's. Undefined when the memento is not seeded (shared, or this is the host).
+   */
+  seedMementoIdFor(definition: Pick<MementoCatalogEntry, 'id' | 'scope'>): string | undefined {
+    const own = this.mementoIdFor(definition);
+    return own === definition.id ? undefined : definition.id;
+  }
+
   createPersistentHandle<TValue>(
     subject: Subject,
     definition: MementoDef<TValue, SubjectDef<string, z.ZodType>>
@@ -216,7 +239,7 @@ export class MementoClient {
     subject: Subject,
     definition: MementoDef<TValue, SubjectDef<string, z.ZodType>>
   ): MementoHandle<TValue> {
-    return this.transient.acquire(subject, definition);
+    return this.transient.acquire(subject, definition, this.mementoIdFor(definition));
   }
 
   unregisterSpace(space: SubjectSpace<string>): void {
@@ -263,7 +286,11 @@ export class SubjectSpace<TKind extends string> {
   ) {
     this.prefetch = client
       .persistedDefinitionsForSubjectKind(subject.kind)
-      .map((definition) => client.acquirePersistentModel(toModelKey(subject, definition.id)));
+      .flatMap((definition) => {
+        const seed = client.seedMementoIdFor(definition);
+        return [client.mementoIdFor(definition), ...(seed ? [seed] : [])];
+      })
+      .map((mementoId) => client.acquirePersistentModel(toModelKey(subject, mementoId)));
     makeObservable(this, { isHydrated: observable });
     void this.ready.then(
       () => {
@@ -378,6 +405,13 @@ class PersistentMementoHandle<TValue> implements MementoHandle<TValue> {
   readonly ready: Promise<void>;
   private readonly lease: ModelLease;
   private readonly parser: ParsedMementoValue<TValue>;
+  /**
+   * A device-scoped memento with no row of its own starts from the host window's value. It is
+   * read once, when that row has loaded, and never written back: this device writes its own row
+   * only when its value changes. Undefined until read (or when there is nothing to seed from).
+   */
+  private seed: MementoRow | null | undefined;
+  private readonly seedParser: ParsedMementoValue<TValue>;
   private readonly debounceMs: number;
   private readonly now: () => number;
   private readonly onError: (error: unknown) => void;
@@ -393,14 +427,23 @@ class PersistentMementoHandle<TValue> implements MementoHandle<TValue> {
     private readonly definition: MementoDef<TValue, SubjectDef<string, z.ZodType>>,
     options: { debounceMs: number; now: () => number; onError: (error: unknown) => void }
   ) {
-    this.lease = client.acquirePersistentModel(toModelKey(subject, definition.id));
-    this.ready = this.lease.ready;
+    this.lease = client.acquirePersistentModel(
+      toModelKey(subject, client.mementoIdFor(definition))
+    );
     this.parser = new ParsedMementoValue(definition);
+    this.seedParser = new ParsedMementoValue(definition);
+    const seedId = client.seedMementoIdFor(definition);
+    this.ready = seedId
+      ? Promise.all([this.lease.ready, this.readSeed(toModelKey(subject, seedId))]).then(
+          () => undefined
+        )
+      : this.lease.ready;
     this.debounceMs = options.debounceMs;
     this.now = options.now;
     this.onError = options.onError;
-    makeObservable<this, 'dirty'>(this, {
+    makeObservable<this, 'dirty' | 'seed'>(this, {
       dirty: observable.ref,
+      seed: observable.ref,
       value: computed,
       isPending: computed,
       hasStoredValue: computed,
@@ -408,7 +451,10 @@ class PersistentMementoHandle<TValue> implements MementoHandle<TValue> {
   }
 
   get value(): TValue {
-    return this.dirty?.value ?? this.parser.parse(this.lease.model.value);
+    if (this.dirty) return this.dirty.value;
+    const own = this.lease.model.value;
+    if (own == null && this.seed) return this.seedParser.parse(this.seed);
+    return this.parser.parse(own);
   }
 
   get isPending(): boolean {
@@ -416,7 +462,7 @@ class PersistentMementoHandle<TValue> implements MementoHandle<TValue> {
   }
 
   get hasStoredValue(): boolean {
-    return this.dirty !== undefined || this.lease.model.value != null;
+    return this.dirty !== undefined || this.lease.model.value != null || this.seed != null;
   }
 
   read(): TValue {
@@ -448,6 +494,8 @@ class PersistentMementoHandle<TValue> implements MementoHandle<TValue> {
     this.cancelTimer();
     runInAction(() => {
       this.dirty = undefined;
+      // A reset goes to the default, not back to the host window's value.
+      this.seed = null;
       this.revision += 1;
     });
     await this.activeWrite;
@@ -493,6 +541,20 @@ class PersistentMementoHandle<TValue> implements MementoHandle<TValue> {
       this.cancelTimer();
       this.client.unregisterPersistentHandle(this as PersistentMementoHandle<unknown>);
       await this.lease.release();
+    }
+  }
+
+  /** Reads the host window's row once, then lets go of it. */
+  private async readSeed(key: MementoModelKey): Promise<void> {
+    const lease = this.client.acquirePersistentModel(key);
+    try {
+      await lease.ready;
+      const row = lease.model.value ?? null;
+      runInAction(() => {
+        if (this.seed === undefined) this.seed = row;
+      });
+    } finally {
+      await lease.release();
     }
   }
 
@@ -592,13 +654,14 @@ class TransientMementoStore {
 
   acquire<TValue>(
     subject: Subject,
-    definition: MementoDef<TValue, SubjectDef<string, z.ZodType>>
+    definition: MementoDef<TValue, SubjectDef<string, z.ZodType>>,
+    mementoId: string
   ): MementoHandle<TValue> {
-    const key = mementoKeyId(toModelKey(subject, definition.id));
+    const key = mementoKeyId(toModelKey(subject, mementoId));
     let entry = this.entries.get(key);
     if (!entry) {
       entry = {
-        mementoId: definition.id,
+        mementoId,
         subject,
         cell: new TransientCell(definition.default),
         defaultValue: definition.default,

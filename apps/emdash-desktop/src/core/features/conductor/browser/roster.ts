@@ -40,6 +40,25 @@ export function seedWorkbenchView(read: () => WorkbenchView): void {
   readView = read;
 }
 
+/** Another viewer's screen: what it shows and which agent "this one" means there. */
+export type RemoteScreen = { readonly view: WorkbenchView; readonly focus: Focus };
+
+let readRemoteScreen: () => RemoteScreen | null = () => null;
+
+/**
+ * Sets how the roster learns that the words being handled came from another viewer (a view of
+ * this brain), whose screen then stands in for this one: "this one", "here" and the screen the
+ * model is told about are the sender's. The conductor store seeds it; null means this screen.
+ */
+export function seedRemoteScreen(read: () => RemoteScreen | null): void {
+  readRemoteScreen = read;
+}
+
+/** The screen the developer whose words are being handled is looking at. */
+function screenView(): WorkbenchView {
+  return readRemoteScreen()?.view ?? readView();
+}
+
 let callFocusId: string | null = null;
 
 /**
@@ -222,7 +241,7 @@ export function currentProject(canvas: CanvasStore): { name: string; why: string
   const focused = focusedConversationId(canvas);
   const entry = focused ? entryForConversation(canvas, focused) : undefined;
   if (entry) return { name: entry.projectName, why: "the focused agent's project" };
-  const view = readView();
+  const view = screenView();
   const viewed = view.kind === 'canvas' ? undefined : view.projectId;
   const onScreen = viewed
     ? canvas.projectOptions.find((project) => project.id === viewed)?.name
@@ -421,11 +440,21 @@ function regionInView(
  * task's view. Read from live state each time, so it follows every change of view, tab, and
  * window.
  */
-export function currentFocus(canvas: CanvasStore, view: WorkbenchView = readView()): Focus {
+export function currentFocus(canvas: CanvasStore, view?: WorkbenchView): Focus {
   if (callFocusId) {
     return callFocus(entryForConversation(canvas, callFocusId) ? callFocusId : null);
   }
-  return screenFocus(canvas, view);
+  // Words from another viewer: its screen says who "this one" is, never this one's. An agent it
+  // saw that is not here is no focus: the developer is asked which agent they mean.
+  const remote = readRemoteScreen();
+  if (remote && (view === undefined || view === remote.view)) {
+    const { agentId } = remote.focus;
+    if (agentId && !entryForConversation(canvas, agentId)) {
+      return { agentId: null, surface: remote.focus.surface, why: 'their agent is not loaded' };
+    }
+    return remote.focus;
+  }
+  return screenFocus(canvas, view ?? readView());
 }
 
 /**
@@ -452,6 +481,12 @@ export function screenFocus(canvas: CanvasStore, view: WorkbenchView = readView(
     },
     (agentId) => canvas.spokenName(agentId)
   );
+}
+
+/** This page's own screen, for words it sends to the brain (see `seedRemoteScreen`). */
+export function localScreen(canvas: CanvasStore): RemoteScreen {
+  const view = readView();
+  return { view, focus: screenFocus(canvas, view) };
 }
 
 /** The agent "this one" means and an unnamed instruction defaults to (see `currentFocus`). */
@@ -545,7 +580,7 @@ export function buildContext(
   now = Date.now()
 ): string {
   const lines: string[] = [nowLine(now)];
-  const view = readView();
+  const view = screenView();
   const onCanvas = view.kind === 'canvas';
   const focus = currentFocus(canvas, view);
   const entries = canvas.visibleAgentEntries;

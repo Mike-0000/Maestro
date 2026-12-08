@@ -83,6 +83,11 @@ export class CallDesk {
   private wake: ReturnType<typeof setTimeout> | null = null;
   private readonly spokenAt = new Map<string, number[]>();
   private disposed = false;
+  /**
+   * A view's desk: it shows the brain's calls (`applyMirror`) and delivers nothing itself, so
+   * nothing here offers, tells, or times out a call.
+   */
+  private mirrored = false;
 
   constructor(
     private readonly host: CallHost,
@@ -90,8 +95,9 @@ export class CallDesk {
   ) {
     makeAutoObservable<
       CallDesk,
-      'host' | 'now' | 'timer' | 'wake' | 'spokenAt' | 'disposed' | 'announcing'
+      'host' | 'now' | 'timer' | 'wake' | 'spokenAt' | 'disposed' | 'announcing' | 'mirrored'
     >(this, {
+      mirrored: false,
       host: false,
       now: false,
       timer: false,
@@ -114,7 +120,7 @@ export class CallDesk {
 
   /** Adds a call. A newer call about the same thing from the same agent replaces the older. */
   offer(call: Call): void {
-    if (this.disposed || this.host.mode() === 'off') return;
+    if (this.disposed || this.mirrored || this.host.mode() === 'off') return;
     this.waiting = [
       ...this.waiting.filter(
         (other) =>
@@ -135,7 +141,7 @@ export class CallDesk {
    * replaces), and tells it at once when they are.
    */
   announce(announcement: Announcement): void {
-    if (this.disposed) return;
+    if (this.disposed || this.mirrored) return;
     const { waiting, dropped } = queueAnnouncement(this.announcements, announcement, this.now());
     for (const { announcement: old, reason } of dropped) {
       this.host.traceAnnouncement(old, 'dropped', { reason });
@@ -157,13 +163,13 @@ export class CallDesk {
 
   /** Tells the waiting news, and only that, when the developer is free for it. */
   pumpAnnouncements(): void {
-    if (this.disposed || this.current || this.announcing) return;
+    if (this.disposed || this.mirrored || this.current || this.announcing) return;
     if (this.tellable() && this.host.freeToAnnounce()) void this.tellNext();
   }
 
   /** Delivers the next call when the developer is free. Safe to call at any time. */
   pump(): void {
-    if (this.disposed || this.current || this.announcing) return;
+    if (this.disposed || this.mirrored || this.current || this.announcing) return;
     // News waits behind a call on the line, and goes before the next one.
     if (this.tellable() && this.host.freeToAnnounce()) {
       void this.tellNext();
@@ -377,6 +383,25 @@ export class CallDesk {
     this.waiting = [];
     this.announcements = [];
     this.announcing = null;
+  }
+
+  /**
+   * A view shows the brain's calls as they are: the one on the line and those waiting. From the
+   * first mirror on, this desk delivers nothing itself.
+   */
+  applyMirror(current: CurrentCall | null, waiting: readonly Call[]): void {
+    this.mirrored = true;
+    this.clearTimer();
+    this.current = current;
+    this.waiting = [...waiting];
+  }
+
+  /** This page became the brain: the mirrored calls belonged to the old one, and are dropped. */
+  leaveMirror(): void {
+    if (!this.mirrored) return;
+    this.mirrored = false;
+    this.current = null;
+    this.waiting = [];
   }
 
   /** Ends the current call and delivers the next. */

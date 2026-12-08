@@ -38,7 +38,7 @@ const OFF: RemoteAccessOwnerAccess = {
   allowedLogins: [],
   webClients: false,
   pairing: null,
-  attachedClient: null,
+  attachedClients: [],
 };
 
 function status(
@@ -199,20 +199,34 @@ describe('OwnerAccessCard', () => {
     );
   });
 
-  it('names the client that is connected', async () => {
+  it('names every client that is connected', async () => {
     render(
       status({
         enabled: true,
-        attachedClient: {
-          deviceId: 'owner-1',
-          clientName: 'Desk PC',
-          clientPlatform: 'win32',
-          since: Date.now() - 60_000,
-        },
+        attachedClients: [
+          {
+            deviceId: 'owner-1',
+            clientName: 'Desk PC',
+            clientPlatform: 'win32',
+            client: 'desktop',
+            since: Date.now() - 60_000,
+          },
+          {
+            deviceId: 'owner-2',
+            clientName: 'iPad',
+            clientPlatform: '',
+            client: 'web',
+            since: Date.now() - 30_000,
+          },
+        ],
       })
     );
+    await expect.element(page.getByText('Connected clients', { exact: true })).toBeVisible();
     await expect.element(page.getByText('Desk PC', { exact: true })).toBeVisible();
     await expect.element(page.getByText('Windows', { exact: true })).toBeVisible();
+    await expect.element(page.getByText('Maestro client', { exact: true })).toBeVisible();
+    await expect.element(page.getByText('iPad', { exact: true })).toBeVisible();
+    await expect.element(page.getByText('Browser', { exact: true })).toBeVisible();
   });
 });
 

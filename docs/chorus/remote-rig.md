@@ -154,9 +154,14 @@ starts the client directly next time.
   encrypted with Windows DPAPI). `--maestro-client=<name>` starts a separate client profile,
   for example for a second host.
 - Your local Maestro keeps running beside it, untouched.
-- While a client is attached, the VM closes its own (invisible) window so only one Maestro
-  window drives the agents. A minute after the client disconnects, the VM reopens it, so its own
-  conductor keeps handling agents while your PC is off.
+- The VM keeps its own (invisible) window open. While the PC client is attached, the client
+  runs the conductor (its talk line included) and the VM's window only shows what the client
+  does. When you close the client, or about 30 seconds after its connection drops, the VM's
+  window takes the conductor over in place, so it keeps handling agents while your PC is off.
+- A browser at `/app/` (an iPad, say) can be attached at the same time: it shows the same agents
+  and conductor and can type and talk to them, while the PC client or the VM's window runs the
+  conductor. "Run the conductor on this device" in the command palette moves it to the device
+  you are on; "Give the conductor back" returns it.
 
 ## 9. First use
 
@@ -214,8 +219,9 @@ build, then choose **Update host**.
 
 ## 12. Security notes
 
-- One full-access client at a time. A second one sees "busy" and can take over; the first is told
-  it was replaced.
+- Several full-access clients can be attached at once (the PC client, browsers, a second
+  profile); none of them is kicked off when another attaches. Each paired device has its own
+  token.
 - A full-access client can do everything on the VM that you can. Revoke a lost device under
   **Settings → Remote access** in a client (it shows and manages the host's devices), or stop the
   service and remove its entry from `ownerDevices` in `remote-access.json`. Revoking closes its
@@ -237,7 +243,6 @@ build, then choose **Update host**.
 | 403 `login-not-allowed` | Your tailnet login is not in `ownerAccess.allowedLogins`. |
 | 404 on `/api/owner/pair` | Owner access is off (`ownerAccess.enabled`). |
 | 401 | The pairing code expired or was used, or the device was revoked: get a new code. |
-| "busy" | Another client is attached; take over, or close it. |
 | Build mismatch | See [Updates](#11-updates): publish the Linux leg, then **Update host**. |
 | The host never updates | `journalctl --user -u maestro | grep -i update`. Confirm `hostUpdates.mode` is `when-idle` (`status`), that the feed has `v1-stable-linux.yml` with the same version as Windows, and that the AppImage folder is writable. A host that is always busy waits; use **Update host** on the mismatch screen, or restart the service when it is idle. |
 | Maestro logs | VM: `~/.config/chorus/logs/`. Windows client: `%APPDATA%\chorus-client\logs\`. |

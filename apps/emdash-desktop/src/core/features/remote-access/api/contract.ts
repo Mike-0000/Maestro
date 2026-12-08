@@ -51,15 +51,17 @@ export const remoteAccessOwnerAccessSchema = z.object({
   webClients: z.boolean(),
   /** The outstanding owner pairing code, separate from the ordinary one. */
   pairing: remoteAccessPairingSchema.nullable(),
-  /** The owner client attached right now; at most one at a time. */
-  attachedClient: z
-    .object({
+  /** Every owner connection attached right now (desktop clients and browser tabs), oldest first. */
+  attachedClients: z.array(
+    z.object({
       deviceId: z.string(),
       clientName: z.string(),
       clientPlatform: z.string(),
+      /** The Maestro client app or a browser at `/app/`. */
+      client: z.enum(['desktop', 'web']),
       since: z.number(),
     })
-    .nullable(),
+  ),
 });
 export type RemoteAccessOwnerAccess = z.infer<typeof remoteAccessOwnerAccessSchema>;
 

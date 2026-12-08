@@ -275,12 +275,20 @@ export class AcpLiveSession {
     return this.client.setOption({ conversationId: this.conversationId, key, value });
   }
 
-  resolvePermission(requestId: string, optionId: string): Promise<Result<void, unknown>> {
-    return this.client.resolvePermission({
+  /**
+   * Answers a permission request. A request that is no longer pending (`invalid_state`: another
+   * viewer, or a second click, answered it first) counts as answered: the live session state
+   * drops the prompt either way.
+   */
+  async resolvePermission(requestId: string, optionId: string): Promise<Result<void, unknown>> {
+    const result = await this.client.resolvePermission({
       conversationId: this.conversationId,
       requestId,
       optionId,
     });
+    if (!result.success && isAlreadyAnswered(result.error))
+      return { success: true, data: undefined };
+    return result;
   }
 
   async terminalOutput(terminalId: string): Promise<AcpTerminalOutput> {
@@ -431,4 +439,13 @@ function withTimeout<T>(
     if (error instanceof TimeoutError) throw new Error(message);
     throw error;
   });
+}
+
+/** The permission was answered already (the host no longer has it pending). */
+function isAlreadyAnswered(error: unknown): boolean {
+  return (
+    typeof error === 'object' &&
+    error !== null &&
+    (error as { type?: unknown }).type === 'invalid_state'
+  );
 }

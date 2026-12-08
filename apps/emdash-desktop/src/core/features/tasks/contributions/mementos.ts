@@ -22,6 +22,7 @@ export type TaskChromeState = typeof taskChromeSchema.Type;
 
 export const taskChromeMemento = defineMemento({
   id: 'tasks.chrome',
+  scope: 'device',
   subject: taskSubject,
   schema: taskChromeSchema,
   default: {
@@ -46,6 +47,7 @@ export type TaskTerminalSelectionState = typeof taskTerminalSelectionSchema.Type
 
 export const taskTerminalSelectionMemento = defineMemento({
   id: 'tasks.terminal-selection',
+  scope: 'device',
   subject: taskSubject,
   schema: taskTerminalSelectionSchema,
   default: {
@@ -122,6 +124,7 @@ export type TaskPanelLayoutsState = typeof taskPanelLayoutsSchema.Type;
 
 export const taskPanelLayoutsMemento = defineMemento({
   id: 'tasks.panel-layouts',
+  scope: 'device',
   subject: taskSubject,
   schema: taskPanelLayoutsSchema,
   default: {
@@ -193,6 +196,7 @@ export type TaskDiffSelectionState = typeof taskDiffSelectionSchema.Type;
 
 export const taskDiffSelectionMemento = defineMemento({
   id: 'tasks.diff-selection',
+  scope: 'device',
   subject: taskSubject,
   schema: taskDiffSelectionSchema,
   default: {
@@ -330,6 +334,7 @@ export type TaskPaneLayoutState = typeof taskPaneLayoutSchema.Type;
 
 export const taskPaneLayoutMemento = defineMemento({
   id: 'tasks.pane-layout',
+  scope: 'device',
   subject: taskSubject,
   schema: taskPaneLayoutSchema,
   default: {

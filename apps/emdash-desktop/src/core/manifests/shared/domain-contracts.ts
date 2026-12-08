@@ -34,6 +34,7 @@ import { talkContract, talkDomain } from '@core/features/talk/api';
 import { tasksDomain, tasksWireContract } from '@core/features/tasks/api';
 import { terminalsContract, terminalsDomain } from '@core/features/terminals/api';
 import { updatesContract, updatesDomain } from '@core/features/updates/api';
+import { viewersContract, viewersDomain } from '@core/features/viewers/api/contract';
 import { voiceContract, voiceDomain } from '@core/features/voice/api';
 import {
   lifecycleScriptsDomain,
@@ -109,4 +110,5 @@ export const desktopDomainContracts = {
   [conductorDomain]: conductorContract,
   [talkDomain]: talkContract,
   [markdownViewerDomain]: markdownViewerContract,
+  [viewersDomain]: viewersContract,
 } as const;

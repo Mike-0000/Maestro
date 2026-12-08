@@ -14,6 +14,20 @@ const deleteTerminal = vi.hoisted(() => vi.fn());
 const frontendConnect = vi.hoisted(() => vi.fn());
 const frontendDispose = vi.hoisted(() => vi.fn());
 const getAppSettingValueSnapshot = vi.hoisted(() => vi.fn());
+const changeHandlers = vi.hoisted(
+  () => [] as Array<(change: { projectId: string; taskId: string }) => void>
+);
+const subscribeChanges = vi.hoisted(() =>
+  vi.fn(
+    async (
+      _key: undefined,
+      handlers: { onEvent: (change: { projectId: string; taskId: string }) => void }
+    ) => {
+      changeHandlers.push(handlers.onEvent);
+      return () => {};
+    }
+  )
+);
 
 vi.mock('@core/features/editor/api/browser/open-file-in-file-editor', () => ({
   makeFileLinkHandlers: () => ({}),
@@ -30,6 +44,7 @@ vi.mock('@core/features/terminals/api/browser/client', () => ({
     list: listTerminals,
     hydrate: hydrateTerminal,
     rename: renameTerminal,
+    changes: { subscribe: subscribeChanges },
   }),
 }));
 
@@ -83,6 +98,54 @@ describe('TerminalManagerStore session hydration', () => {
     deleteTerminal.mockResolvedValue({ success: true, data: undefined });
     frontendConnect.mockResolvedValue(undefined);
     getAppSettingValueSnapshot.mockReturnValue(undefined);
+  });
+
+  it("refetches the task's list when the host reports a change to it", async () => {
+    const store = new TerminalManagerStore('project-1', 'task-1');
+    await vi.waitFor(() => expect(listTerminals).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(changeHandlers.length).toBeGreaterThan(0));
+    const emit = (change: { projectId: string; taskId: string }) => {
+      for (const handler of changeHandlers) handler(change);
+    };
+    listTerminals.mockResolvedValue({
+      success: true,
+      data: [
+        {
+          id: 'terminal-2',
+          projectId: 'project-1',
+          taskId: 'task-1',
+          shellId: 'system',
+          name: 'From the iPad',
+        },
+      ],
+    });
+
+    emit({ projectId: 'project-1', taskId: 'other-task' });
+    await Promise.resolve();
+    expect(listTerminals).toHaveBeenCalledTimes(1);
+
+    emit({ projectId: 'project-1', taskId: 'task-1' });
+    await vi.waitFor(() =>
+      expect(store.terminals.get('terminal-2')?.data.name).toBe('From the iPad')
+    );
+    expect(listTerminals).toHaveBeenCalledTimes(2);
+
+    listTerminals.mockResolvedValue({
+      success: true,
+      data: [
+        {
+          id: 'terminal-2',
+          projectId: 'project-1',
+          taskId: 'task-1',
+          shellId: 'system',
+          name: 'Renamed',
+        },
+      ],
+    });
+    emit({ projectId: 'project-1', taskId: 'task-1' });
+    await vi.waitFor(() => expect(store.terminals.get('terminal-2')?.data.name).toBe('Renamed'));
+
+    store.dispose();
   });
 
   it('creates terminal sessions from records without hydrating until the session connects', async () => {

@@ -367,6 +367,8 @@ export function usePty(
           const ansiDisp = parser.registerCsiHandler(
             { intermediates: '$', final: 'p' },
             (params: (number | number[])[]) => {
+              // Another viewer drives this PTY and answers its queries.
+              if (!frontendPty.answersQueries) return true;
               const mode = (params[0] as number) ?? 0;
               sendInput(`\x1b[${mode};0$y`, { track: false });
               return true;
@@ -375,6 +377,7 @@ export function usePty(
           const decDisp = parser.registerCsiHandler(
             { prefix: '?', intermediates: '$', final: 'p' },
             (params: (number | number[])[]) => {
+              if (!frontendPty.answersQueries) return true;
               const mode = (params[0] as number) ?? 0;
               sendInput(`\x1b[?${mode};0$y`, { track: false });
               return true;
@@ -628,12 +631,9 @@ export function usePty(
         const disposeReaction = reaction(
           () => paneAtMount.controllerDims.get(),
           (dims) => {
-            if (!dims) return;
-            const term = termRef.current;
-            if (!term) return;
-            if (term.cols !== dims.cols || term.rows !== dims.rows) {
-              term.resize(dims.cols, dims.rows);
-            }
+            if (!dims || !termRef.current) return;
+            // Fits the grid when this viewer drives the PTY; a follower keeps the PTY's size.
+            frontendPty.fitGrid(dims.cols, dims.rows);
           }
         );
         cleanups.push(disposeReaction);

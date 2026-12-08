@@ -11,18 +11,21 @@ export type ExternalOpenHint = {
 
 export type ExternalOpener = (url: string, hint?: ExternalOpenHint) => Promise<void>;
 
+/** This computer's own browser. */
+export const defaultExternalOpener: ExternalOpener = (url) => shell.openExternal(url);
+
 let override: ExternalOpener | undefined;
 
 /**
  * Opens a URL in the browser of the person using this app. That is this computer's browser,
- * unless an attached full-access (owner) client drives this app from another computer, in which
- * case the owner session routes the request to that computer instead.
+ * unless full-access (owner) clients are attached, in which case the owner bridge picks the
+ * device: the client that asked, or the one the developer used last.
  */
 export function openExternalForUser(url: string, hint?: ExternalOpenHint): Promise<void> {
-  return override ? override(url, hint) : shell.openExternal(url);
+  return override ? override(url, hint) : defaultExternalOpener(url, hint);
 }
 
-/** Set only by an attached owner session; `undefined` restores the default. */
+/** Set only while owner sessions are attached; `undefined` restores the default. */
 export function setExternalOpenerOverride(opener: ExternalOpener | undefined): void {
   override = opener;
 }

@@ -140,7 +140,7 @@ export function OwnerAccessCard({ status }: { status: RemoteAccessStatus | undef
             }
           />
           <OwnerPairing owner={owner} listening={listening} />
-          <AttachedClient owner={owner} />
+          <AttachedClients owner={owner} />
         </>
       ) : null}
     </SettingsSection>
@@ -353,28 +353,37 @@ function OwnerPairing({
   );
 }
 
-/** The client driving this app right now. Removing it is done from the paired devices list. */
-function AttachedClient({ owner }: { owner: RemoteAccessOwnerAccess }) {
-  const client = owner.attachedClient;
+/** Every client driving this app right now. Removing one is done from the paired devices list. */
+function AttachedClients({ owner }: { owner: RemoteAccessOwnerAccess }) {
+  const clients = owner.attachedClients;
   return (
     <RemoteAccessRow
-      title="Connected client"
+      title={clients.length > 1 ? 'Connected clients' : 'Connected client'}
       description={
-        client === null ? (
+        clients.length === 0 ? (
           <span role="status">No client is connected.</span>
         ) : (
-          <span role="status" className="flex flex-wrap items-center gap-x-1.5">
-            <span className="text-foreground">{client.clientName}</span>
-            {client.clientPlatform ? (
-              <>
+          <span role="status" className="flex flex-col gap-0.5">
+            {clients.map((client, index) => (
+              <span
+                key={`${client.deviceId}:${client.since}:${index}`}
+                className="flex flex-wrap items-center gap-x-1.5"
+              >
+                <span className="text-foreground">{client.clientName}</span>
+                {client.clientPlatform ? (
+                  <>
+                    <span aria-hidden>·</span>
+                    <span>{clientPlatformLabel(client.clientPlatform)}</span>
+                  </>
+                ) : null}
                 <span aria-hidden>·</span>
-                <span>{clientPlatformLabel(client.clientPlatform)}</span>
-              </>
-            ) : null}
-            <span aria-hidden>·</span>
-            <span>
-              Since <AbsoluteTime value={client.since} />
-            </span>
+                <span>{client.client === 'web' ? 'Browser' : 'Maestro client'}</span>
+                <span aria-hidden>·</span>
+                <span>
+                  Since <AbsoluteTime value={client.since} />
+                </span>
+              </span>
+            ))}
           </span>
         )
       }

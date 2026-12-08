@@ -47,7 +47,7 @@ the database and worker host rigged to throw.
 
 | File | Role |
 | --- | --- |
-| `host-link.ts` | One Wire connection over a reconnecting transport; each physical connection is a fresh `/owner/wire` socket that passed `session.attach`. Calls queue while down. Unrepairable refusals block instead of failing (`retryNow`, `takeOver` release them). Reloads the window when `hostBootId` or `brainEpoch` changes. |
+| `host-link.ts` | One Wire connection over a reconnecting transport; each physical connection is a fresh `/owner/wire` socket that passed `session.attach`. Calls queue while down. Unrepairable refusals block instead of failing (`retryNow`, `takeOver` release them). Reloads the window only when `hostBootId` changes (`brainEpoch` is always 0). |
 | `client-controllers.ts` | The client's desktop Wire bundle, built from the routing table: `forward` domains become forwarders, `local`/`custom` domains get the client's own controllers. |
 | `client-session-controller.ts` | The client-only `clientSession` domain (status live model, `pair`, `retryNow`, `takeOver`, `forget`, `relaunch`, `requestHostUpdate`, `createShortcut`). Deliberately not in `desktopDomainContracts`. |
 | `connection-store.ts` | The one paired host in `<userData>/client-connection.json`; token and Cloudflare Access secret encrypted with `safeStorage`, nothing stored when encryption is unavailable. |
@@ -125,16 +125,80 @@ owner access is turned on (`ownerAccess` in `remote-access.json`, off by default
 | `owner-access.ts` | Tier composition, settings operations, device and tunnel bookkeeping, `hostBootId`. |
 | `owner-auth.ts` | Network rule: no `Origin`; with `tailscaleOnly` (default) only `tailscale serve` or direct loopback, optionally limited to `allowedLogins`. |
 | `owner-upgrade.ts` | Gate for both owner sockets: no Origin, network rule, owner bearer token. 404 off, 403 network rule, 401 bad credential. |
-| `owner-session.ts` | One controller per connection; nothing under `bridge.*`/`desktop.*` answers before `attach`. One attached owner across all devices (`busy`, or `takeover` sends `superseded`). Host-update verbs answer before attach. |
+| `owner-session.ts` | One controller per connection; nothing under `bridge.*`/`desktop.*` answers before `attach` on that connection. Every attached owner connection is served at once: `attach` never answers `busy` and ignores `takeover` (both, and `superseded`, stay in the contract, dormant). A `desktop` connection attaching for a device that already has one closes the older one quietly (a reconnect); `web` tabs of one device coexist. Every `bridge.*`/`desktop.*` call runs with the connection as its Wire caller (`core/primitives/wire-caller/node/caller-context.ts`). Host-update verbs answer before attach. |
 | `owner-desktop-filter.ts` | Maps `desktop.<domain>.<path>` to the host's desktop controller when host-served. |
 | `owner-pairing-route.ts` | Owner-only pairing codes (never the ordinary ones). A headless host issues its first code through `POST /api/owner/pairing-code` over direct loopback with the token in `<userData>/owner-setup.token`. |
-| `owner-bridge.ts` | Redirects OS banners and browser opens to the attached client; restored on detach. |
-| `host-window-suspension.ts` | "The brain follows the client": the host window is destroyed while an owner is attached and restored 60 s after the last detaches, bumping `brainEpoch`. |
-| `tunnel-endpoint.ts` | Loopback tunnels for the attached owner only, never to the listener's own port, closed on revoke, detach, or access change. |
+| `owner-bridge.ts` | Per connection. Banners go to the host's own sink and every attached client; an external open goes to the calling client, else to the host when it is attended and its window is the active viewer (or no owner is attached), else to the most recently active client; a banner click is addressed to the viewer of the device it happened on. |
+| `tunnel-endpoint.ts` | Loopback tunnels for a device with an attached connection only (409 otherwise), never to the listener's own port. A device's tunnels close when its last attached connection leaves, on revoke, or on an access change. |
 | `electron-host-ports.ts` | Electron side of the tier, kept out so the rest tests without Electron. |
 
 Owner devices (`kind: 'owner'`) pair only through the owner route and are refused on the ordinary
 `/wire`. Treat this tier as security-sensitive: an owner credential reaches terminals and files.
+Revoking or signing out a device, turning browsers off, and turning owner access off close the
+sockets and drop that device's viewers at once (no reconnect grace); a listener restart closes
+sockets only, so clients keep the grace to reconnect. `status().attachedClients` lists every
+attached client in the owner access card.
+
+## Many Viewers
+
+The host window, any number of desktop clients and any number of browser tabs are live against one
+host at once (stage 1 of [`docs/chorus/multi-client-plan.md`](../../docs/chorus/multi-client-plan.md)).
+The host window is never closed for a client. Each loaded renderer page is a **viewer**; exactly
+one viewer, the **brain**, runs the conductor's autonomous work, and every other viewer is a
+**view** of it.
+
+- **`viewers` domain** (`core/features/viewers/`, desktop Wire, `forward` in the routing table,
+  served by the host's main process; never in the paired-device contracts). A page says `hello`
+  with a `viewerId` minted at load (`core/primitives/viewer/browser/viewer-identity.ts`); the host
+  derives its kind (`host-window`, `desktop-client`, `web-client`) and device scope (`'host'` or
+  the owner `deviceId`) from the Wire caller, never from the page. Pages `beat` every 5 s and at
+  once on input after 5 s idle; `bye` on `pagehide`. A viewer is dropped on `bye`, when the host
+  window closes or its renderer dies, 30 s after its owner connection closed without a re-binding
+  beat, or after 45 s without a beat (owners only). `viewers.state` lists the viewers, the
+  `holder`, `releasing`, `claimant`, the lease `epoch`, and the `active` viewer (the one with the
+  latest input; it moves only on input, with 2 s hysteresis, and is null until someone types).
+- **Caller identity.** Every viewer-keyed call and `inbox`/`notices` subscription must come from
+  that viewer's own origin (kind and device; for owners its bound connection, or a re-bind once
+  that closed). A `hello` reusing another origin's id is refused.
+- **Brain lease** (`node/brain-lease.ts`, pure). Rank: explicit claim > desktop client > host
+  window > web client, on attended and headless hosts alike, so an attached desktop client runs
+  the conductor exactly as it did before (talk line, "place agents where I am looking") and a
+  browser tab is always a view unless it claims. Sticky: it moves only when the holder is dropped
+  or a strictly higher class registers; among equals, most recently active, then earliest
+  attached. A live holder that must yield is put in `releasing`; it stops its brain work (1.5 s
+  budget), calls `released` and reloads as a view; the host grants after `released`, the old
+  viewer's drop, or 3 s. When the holder says `bye` (a reload), the lease stays vacant up to 3 s
+  for a page of the same kind and device, so a reloading brain gets it straight back. Promotion
+  is in place; demotion reloads that one page. Commands: "Run the conductor on this device" /
+  "Give the conductor back" (`viewers.claim`).
+- **Relay** (`node/brain-relay.ts`, `api/browser/relay.ts`). The brain `publish`es values the host
+  keeps per `(channel, key)` (1 MiB, 500 keys, cleared on every grant) and serves as the `mirror`
+  live model; views `send` commands that reach the holder's `inbox` and return its `reply`
+  (10 s; with no holder it waits 5 s, then `no-brain`); `notices` carry speech to one viewer.
+  Writes are fenced by holder and epoch.
+- **Conductor.** `ConductorStore`, `PlanStore`, `CallDesk` and `ChatConductorManager` keep one
+  class with a role: brain work starts through `whenBrain` (`api/browser/brain-role.ts`); a view
+  applies the brain's `conductor.display` and `conductor.chat` mirrors
+  (`conductor/api/view-relay.ts`) and forwards the developer's input, carrying its own screen so
+  "this one" means the agent in front of the sender. Dictation stays local. A reply to a view's
+  voice is spoken on that view; other speech plays on the active viewer. The realtime talk line
+  runs only on the brain; a view says which device it runs on.
+- **Per-device presentation.** Device-scoped mementos (`defineMemento({ scope: 'device' })`) are
+  stored as `<id>` for the host window and `<id>@<deviceId>` for a client, which starts from the
+  host's value without writing it: navigation, history, sidebar, panel layouts, pane layout, task
+  chrome, terminal and diff selection, project view and chrome, and `canvas.view` (camera,
+  location, panes, project filter) over the shared `canvas.board`. The board's automatic writers
+  run only on the brain.
+- **Terminals.** Each PTY has one size **driver** recorded on the host (`claimPtySize`,
+  `releasePtySize`, the `ptySize` live model). The active viewer, or the first to size an
+  unclaimed PTY, drives; other viewers keep the PTY's size and scale the grid down to fit, and
+  swallow terminal queries so a shared PTY gets one reply. A driver that unmounts the terminal
+  hands it back; entries of departed viewers and exited PTYs are forgotten. `terminals.changes`
+  tells every viewer to refetch a task's terminal list.
+- **Sounds** play only on the active viewer (on all while none is active yet).
+
+End-to-end check: `apps/emdash-desktop/tooling/e2e/multi-client.mjs` starts an isolated host and
+drives two browser tabs through the scenario above (usage in its header).
 
 ## Web Client
 
@@ -186,6 +250,7 @@ unchanged; add a mount site to the guard test only when the feature UI must be i
 | `src/main/client/` | Thin client main process |
 | `src/main/owner-link/` | Endpoints, V8 transport, tunnel protocol, build identity |
 | `src/main/host/remote-access/owner/` | Host owner tier |
+| `src/core/features/viewers/` | Viewers, brain lease, relay, PTY size arbitration |
 | `src/core/manifests/shared/client-mode-routing.ts` | Per-domain routing table |
 | `src/core/features/client-mode/api/` | Owner and client-session contracts, build identity, host update schemas |
 | `src/core/features/client-mode/browser/` | Gate, overlay, connection pill, session store |

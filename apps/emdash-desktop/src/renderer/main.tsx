@@ -5,9 +5,16 @@ import {
   createChatView,
   pinTopMode,
 } from '@emdash/chat-ui';
+import { EmptyState } from '@emdash/ui/react/components';
+import { Button } from '@emdash/ui/react/primitives';
+import { flushSync } from 'react-dom';
 import ReactDOM from 'react-dom/client';
+import { composeCanvasBoardHandle } from '@core/features/canvas/api/browser/stores/board-handle';
 import { getCanvasStore } from '@core/features/canvas/contributions/browser/app-stores';
-import { canvasBoardMemento } from '@core/features/canvas/contributions/mementos';
+import {
+  canvasBoardMemento,
+  canvasViewMemento,
+} from '@core/features/canvas/contributions/mementos';
 import { canvasViewDef } from '@core/features/canvas/contributions/views';
 import { runClientGate } from '@core/features/client-mode/browser/run-client-gate';
 import { installChatUiRuntime } from '@core/features/conversations/api/browser/chat/chat-ui-runtime';
@@ -17,6 +24,7 @@ import { monacoBootstrap } from '@core/features/editor/browser/monaco/monaco-boo
 import { getProjectManagerStore } from '@core/features/projects/api/browser/stores/project-selectors';
 import { prefetchAppSettingsKey } from '@core/features/settings/api/browser/use-app-settings-key';
 import { initSoundPlayer, soundPlayer } from '@core/features/settings/browser/sound-player';
+import { brainRole } from '@core/features/viewers/api/browser/brain-role';
 import { FramelessTitlebarOverlay } from '@core/features/workbench/browser/window-controls';
 import { getSidebarStore } from '@core/features/workbench/contributions/browser/app-stores';
 import { workbenchSidebarMemento } from '@core/features/workbench/contributions/mementos';
@@ -24,16 +32,17 @@ import { appStoreContributions } from '@core/manifests/browser/app-scoped-stores
 import { featureViewRuntimes } from '@core/manifests/browser/browser-contributions';
 import { viewCatalog } from '@core/manifests/browser/view-catalog';
 import { mementoCatalog } from '@core/manifests/shared/memento-catalog';
+import { ChorusMark } from '@core/primitives/app-identity/browser/chorus-logo';
 import { isClientMode } from '@core/primitives/client-mode/browser/client-mode';
 import { log } from '@core/primitives/logging/browser/logger';
 import { getMementosWireClient } from '@core/primitives/mementos/api/client';
-import { configureMementos, initMementos } from '@core/primitives/mementos/browser';
 import '@fontsource-variable/inter/index.css';
 import '@emdash/ui/style.css';
 import '@emdash/chat-ui/style.css';
 import './index.css';
 import 'devicon/devicon.min.css';
 import 'katex/dist/katex.min.css';
+import { configureMementos, initMementos } from '@core/primitives/mementos/browser';
 import { MementoClientProvider, SubjectProvider } from '@core/primitives/mementos/react';
 import {
   workbenchHistoryMemento,
@@ -43,6 +52,7 @@ import { getNavigation } from '@core/primitives/navigation/browser/navigation-se
 import { setNotificationSoundPlayer } from '@core/primitives/notifications/browser/notification-sound';
 import { createAppScope } from '@core/primitives/scoped-stores/browser';
 import { appSubject } from '@core/primitives/subjects/api';
+import { deviceScope } from '@core/primitives/viewer/browser/viewer-identity';
 import { assertViewRuntimesComplete, registerViewRuntime } from '@core/primitives/views/react';
 import { ErrorBoundary } from '@renderer/error-boundary';
 import {
@@ -127,12 +137,18 @@ async function bootstrap() {
   initStallLog();
   configureDevPerfClient(async () => (await getDesktopWireClient()).devPerf);
 
+  // Per-device presentation state is keyed by this viewer's device scope: 'host' at once for
+  // the host window; a client learns its scope from the viewer session's hello, which the app
+  // scope above has already started (it needs only the wire, never mementos).
+  const scope = await awaitDeviceScope();
+
   // Stores may acquire memento spaces while project data loads, so initialize
   // the singleton before starting any store construction.
   configureMementos({
     getWireClient: getMementosWireClient,
     catalog: mementoCatalog,
     onError: (error) => log.error('Memento operation failed:', error),
+    deviceScope: scope,
   });
   const mementoClient = await initMementos();
   bootMark('mementos-initialized');
@@ -147,7 +163,11 @@ async function bootstrap() {
   const historyHandle = appSpace.handle(workbenchHistoryMemento);
   const legacyNavigationHandle = appSpace.handle(workbenchNavigationMemento);
   const sidebarHandle = appSpace.handle(workbenchSidebarMemento);
-  const canvasHandle = appSpace.handle(canvasBoardMemento);
+  // The canvas sees one board: the shared `canvas.board` with this device's `canvas.view` over it.
+  const canvasHandle = composeCanvasBoardHandle(
+    appSpace.handle(canvasBoardMemento),
+    appSpace.handle(canvasViewMemento)
+  );
   const projectsLoaded = getProjectManagerStore()
     .load()
     .then(() => bootMark('projects-loaded'));
@@ -159,7 +179,8 @@ async function bootstrap() {
     bootMark('memento-handles-ready');
     getNavigation().attachMemento(historyHandle, legacyNavigationHandle);
     getSidebarStore().attachMemento(sidebarHandle);
-    getCanvasStore().attachMemento(canvasHandle);
+    // Automatic writes to the shared board run on the brain only.
+    getCanvasStore().attachMemento(canvasHandle, { brain: brainRole });
     if (getCanvasStore().openOnLaunch) getNavigation().navigate(canvasViewDef({}));
     wireNavigationTelemetry(getNavigation());
   });
@@ -202,6 +223,75 @@ async function bootstrap() {
   dismissBootSplash();
   bootMark('app-content-ready', { gate: outcome });
   window.electronAPI.reportBootUsable();
+}
+
+/** How long a client waits for the host to answer hello before saying it could not. */
+const DEVICE_SCOPE_TIMEOUT_MS = 15_000;
+
+/**
+ * This viewer's device scope. The host window knows it at once. A client waits for the viewer
+ * session's hello; if the host has not answered within 15 s it shows the client's error page
+ * (the one the client gate shows when it cannot start) with Retry, and still takes the answer if
+ * it comes later.
+ */
+async function awaitDeviceScope(): Promise<string> {
+  if (!isClientMode()) return await deviceScope();
+  let removeError: (() => void) | undefined;
+  const timer = setTimeout(() => {
+    log.warn('The host has not answered hello; showing the client error page');
+    removeError = showHelloError();
+  }, DEVICE_SCOPE_TIMEOUT_MS);
+  try {
+    const scope = await deviceScope();
+    bootMark('device-scope-known');
+    return scope;
+  } finally {
+    clearTimeout(timer);
+    removeError?.();
+  }
+}
+
+/** Shows the client error page over the splash; returns how to take it away again. */
+function showHelloError(): () => void {
+  const splash = document.getElementById('boot-splash');
+  const container = document.createElement('div');
+  document.body.append(container);
+  const root = ReactDOM.createRoot(container);
+  flushSync(() => root.render(<HelloErrorPage />));
+  if (splash) splash.style.display = 'none';
+  return () => {
+    if (splash) splash.style.display = '';
+    root.unmount();
+    container.remove();
+  };
+}
+
+/** The client gate's "could not start" page, for a host that never answers hello. */
+function HelloErrorPage() {
+  return (
+    <div
+      data-client-gate="error"
+      className="fixed inset-0 z-50 flex flex-col items-center overflow-y-auto bg-background px-6 text-foreground [-webkit-app-region:drag]"
+    >
+      <FramelessTitlebarOverlay />
+      <main className="my-auto flex w-full max-w-lg flex-col items-center py-16 [-webkit-app-region:no-drag]">
+        <ChorusMark size={40} />
+        <div className="mt-10 flex w-full flex-col items-center">
+          <EmptyState
+            bare
+            tone="error"
+            label="The host did not let this window in"
+            description="This window is linked to the host, but the host has not accepted it as a viewer. Try again; if it keeps happening, check the host's log."
+            action={
+              <Button type="button" variant="text" onClick={() => window.location.reload()}>
+                Retry
+              </Button>
+            }
+          />
+        </div>
+      </main>
+    </div>
+  );
 }
 
 bootstrap().catch((error: unknown) => {

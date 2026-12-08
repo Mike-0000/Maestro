@@ -87,6 +87,8 @@ import {
   createUpdatesWireController,
   type UpdateOperations,
 } from '@core/features/updates/node/wire-controller';
+import { viewersService } from '@core/features/viewers/node/viewers-service';
+import { createViewersWireController } from '@core/features/viewers/node/wire-controller';
 import { createVoiceWireController } from '@core/features/voice/node/wire-controller';
 import {
   createDesktopHostWireController,
@@ -352,6 +354,7 @@ export const desktopNodeControllers = {
         terminalShell,
         workspaceIdentity,
         resolveSessionGitCredentials: gitCredentials.resolveSessionSpec,
+        ptySizes: viewersService,
       }),
   },
   mementos: {
@@ -588,6 +591,9 @@ export const desktopNodeControllers = {
   },
   markdownViewer: {
     create: ({ workspaceIdentity }) => createMarkdownViewerWireController({ workspaceIdentity }),
+  },
+  viewers: {
+    create: ({ logger, scope }) => createViewersWireController({ logger, scope }),
   },
 } satisfies {
   readonly [Domain in DesktopDomain]: DesktopNodeControllerContribution;

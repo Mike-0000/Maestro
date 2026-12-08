@@ -260,3 +260,40 @@ export const canvasBoardMemento = defineMemento({
   },
   retention: { tier: 'persisted', maxAge: days(365), maxEntries: 4 },
 });
+
+const canvasViewV1Schema = z.object({
+  version: z.literal('1'),
+  viewport: z.object({ x: z.number(), y: z.number(), zoom: z.number() }),
+  /** Where this device was: reopened on launch. */
+  location: locationSchema,
+  /** Multi-canvas on this device. Absent on the single canvas. */
+  panes: panesSchema.optional(),
+  /** Optional project filter; null shows every project. */
+  projectFilter: z.string().nullable(),
+});
+
+export const canvasViewSchema = defineVersionedSchema().initial('1', canvasViewV1Schema).build();
+
+export type CanvasViewState = typeof canvasViewSchema.Type;
+
+/** The board fields each device keeps for itself in `canvas.view`. */
+export const CANVAS_VIEW_FIELDS = ['viewport', 'location', 'panes', 'projectFilter'] as const;
+
+/**
+ * Where each device looks on the shared board: its camera, the sub-canvas or stage it is in, its
+ * multi-canvas views, and its project filter. The same fields inside `canvas.board` are from
+ * before devices kept their own: read only to seed this memento when it has no row.
+ */
+export const canvasViewMemento = defineMemento({
+  id: 'canvas.view',
+  scope: 'device',
+  subject: appSubject,
+  schema: canvasViewSchema,
+  default: {
+    version: '1' as const,
+    viewport: canvasBoardMemento.default.viewport,
+    location: canvasBoardMemento.default.location,
+    projectFilter: null,
+  },
+  retention: { tier: 'persisted', maxAge: days(365), maxEntries: 4 },
+});

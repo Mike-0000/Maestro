@@ -115,6 +115,8 @@ export class AcpChatStore {
   }
   draftAttachments: AcpPromptAttachment[] = [];
   unconfirmedPromptIds: string[] = [];
+  /** Permission requests answered from this page; hidden until the live state drops them. */
+  private readonly _answeredPermissions = observable.set<string>();
 
   private _view: ChatView | null = null;
   private _bootstrapped = false;
@@ -329,7 +331,7 @@ export class AcpChatStore {
   }
 
   get permissionQueue(): PermissionQueueItem[] {
-    return (this.session?.sessionState.current().pendingPermissions ?? []).map((request) => ({
+    return this._pendingPermissions().map((request) => ({
       requestId: request.requestId,
       title: request.toolCall.title,
       options: request.options.map((option) => ({
@@ -363,7 +365,7 @@ export class AcpChatStore {
       isWorking: state?.isGenerating ?? false,
       isBusy: state?.isGenerating ?? false,
       isResuming,
-      hasPendingPermission: (state?.pendingPermissions.length ?? 0) > 0,
+      hasPendingPermission: this._pendingPermissions().length > 0,
       canSubmit: liveActionsEnabled && (state?.canSubmit ?? false),
       canCancel: liveActionsEnabled && (state?.canCancel ?? false),
     };
@@ -597,8 +599,41 @@ export class AcpChatStore {
   resolvePermission(optionId: string): void {
     if (!this.liveActionsEnabled) return;
     const request = this.permissionQueue[0];
-    if (!request) return;
-    void this.session?.resolvePermission(request.requestId, optionId);
+    const session = this.session;
+    if (!request || !session) return;
+    const { requestId } = request;
+    // Forget answers the live state has already dropped.
+    const live = new Set(
+      (session.sessionState.current().pendingPermissions ?? []).map((pending) => pending.requestId)
+    );
+    for (const answered of [...this._answeredPermissions]) {
+      if (!live.has(answered)) this._answeredPermissions.delete(answered);
+    }
+    // Hidden at once: a second click, or another viewer answering too, must not see it again.
+    this._answeredPermissions.add(requestId);
+    void session
+      .resolvePermission(requestId, optionId)
+      .then((result) => {
+        // A request already answered elsewhere resolves as success (see AcpLiveSession).
+        if (!result.success) this._unhidePermission(requestId, result.error);
+      })
+      .catch((error: unknown) => this._unhidePermission(requestId, error));
+  }
+
+  /** The live session's pending permissions, without the ones this page has just answered. */
+  private _pendingPermissions() {
+    const pending = this.session?.sessionState.current().pendingPermissions ?? [];
+    if (this._answeredPermissions.size === 0) return pending;
+    return pending.filter((request) => !this._answeredPermissions.has(request.requestId));
+  }
+
+  private _unhidePermission(requestId: string, error: unknown): void {
+    log.warn('AcpChatStore: permission answer failed', {
+      conversationId: this.conversationId,
+      requestId,
+      error: error instanceof Error ? error.message : error,
+    });
+    runInAction(() => this._answeredPermissions.delete(requestId));
   }
 
   editQueuedPrompt(id: string, text: string): void {

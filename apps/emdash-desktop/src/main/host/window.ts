@@ -2,6 +2,7 @@ import { join } from 'node:path';
 import { app, BrowserWindow, nativeTheme } from 'electron';
 import devIcon from '@/assets/images/chorus/chorus-dev.png?asset';
 import { TASK_WINDOW_FRAME_PREFIX } from '@core/features/tasks/api/task-window';
+import { viewersService } from '@core/features/viewers/node/viewers-service';
 import { desktopHostEvents } from '@core/features/workbench/node';
 import { PRODUCT_NAME } from '@core/primitives/app-identity/api/app-identity';
 import type { Theme } from '@core/primitives/app-settings/api';
@@ -173,9 +174,15 @@ export function createMainWindow(): BrowserWindow {
     desktopHostEvents.emit(undefined, { type: 'window-maximize-changed', maximized: false });
   });
 
+  // The host window's viewer leaves the brain lease at once, so a client can take over in place.
+  mainWindow.webContents.on('render-process-gone', () => {
+    viewersService.hostWindowGone();
+  });
+
   // Cleanup reference on close
   mainWindow.on('closed', () => {
     mainWindow = null;
+    viewersService.hostWindowGone();
   });
 
   return mainWindow;

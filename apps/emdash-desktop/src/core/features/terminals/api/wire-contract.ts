@@ -7,7 +7,7 @@ import { terminalErrorSchema, terminalSizeSchema } from '@emdash/core/runtimes/t
 import { attachmentErrorSchema } from '@emdash/core/services/attachments/api';
 import { workspaceAttachmentsContract } from '@emdash/core/services/attachments/api';
 import { runtimeResolveErrorSchema } from '@emdash/core/services/runtime-broker/api';
-import { defineContract, fallible, liveLog, uploadFile } from '@emdash/wire/rpc';
+import { defineContract, eventStream, fallible, liveLog, uploadFile } from '@emdash/wire/rpc';
 import { z } from 'zod';
 import { projectAttachmentErrorSchema } from '@core/features/projects/api/attachments';
 import {
@@ -70,6 +70,13 @@ export const terminalRuntimeDataInputSchema = terminalRuntimeKeySchema.extend({
 });
 
 export const terminalRuntimeResizeInputSchema = terminalRuntimeKeySchema.merge(terminalSizeSchema);
+
+/** A task's terminal list changed (a terminal was created, deleted or renamed). */
+export const terminalListChangeSchema = z.object({
+  projectId: z.string(),
+  taskId: z.string(),
+});
+export type TerminalListChange = z.infer<typeof terminalListChangeSchema>;
 
 export const terminalShellAvailabilityInputSchema = z.object({
   host: hostRefSchema,
@@ -161,6 +168,8 @@ export const terminalsContract = defineContract({
     data: z.void(),
     error: terminalSliceErrorSchema,
   }),
+  /** Every viewer refetches a task's terminal list on these, so all of them show the same tabs. */
+  changes: eventStream({ key: z.void(), event: terminalListChangeSchema }),
 });
 
 export type TerminalsContract = typeof terminalsContract;

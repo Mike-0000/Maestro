@@ -84,6 +84,8 @@ export const notificationDeliveryEventSchema = z.discriminatedUnion('type', [
     type: z.literal('open'),
     notificationId: z.string(),
     target: notificationTargetSchema,
+    /** The page the click happened on; only that viewer navigates. Every viewer when absent. */
+    viewerId: z.string().optional(),
   }),
 ]);
 

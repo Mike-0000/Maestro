@@ -73,7 +73,7 @@ export type WebLinkDeps = {
   origin: string;
   clientName: string;
   clientPlatform: string;
-  /** The host restarted, or its own window ran meanwhile: reload the page. */
+  /** The host restarted: reload the page. */
   onHostChanged(): void;
   fetch?: typeof fetch;
   log?: Pick<Console, 'info' | 'warn'>;
@@ -343,12 +343,9 @@ export function createWebLink(deps: WebLinkDeps): WebLink {
       },
     });
     log.info('web link attached', { sessionId: data.sessionId, reattach: previous !== null });
-    if (
-      previous &&
-      (previous.hostBootId !== data.hostBootId || previous.brainEpoch !== data.brainEpoch)
-    ) {
-      // The host restarted, or its own window ran the conductor and agents meanwhile: this page's
-      // state is stale, as a Maestro client's renderer would be.
+    // Only a host restart makes this page stale. `brainEpoch` is dormant (always 0): the host
+    // window runs alongside this page and the viewers lease decides who runs the conductor.
+    if (previous && previous.hostBootId !== data.hostBootId) {
       deps.onHostChanged();
     }
     resolveReady(hostClient);

@@ -49,9 +49,12 @@ export class TerminalManagerStore implements Disposable {
     string,
     { settled: Promise<void>; settle: () => void }
   >();
+  /** Terminals this window is deleting; a list fetched before the delete lands must not revive them. */
+  private readonly pendingDeletes = new Set<string>();
   private disposed = false;
   private readonly _disposeReaction: () => void;
   private readonly _disposeHostReaction: () => void;
+  private readonly _disposeListChanges: () => void;
 
   constructor(
     projectId: string,
@@ -85,18 +88,24 @@ export class TerminalManagerStore implements Disposable {
         runInAction(() => {
           const incomingIds = new Set(data.map((t) => t.id));
 
-          // Add new entries (no connect()).
+          // Add new entries (no connect()); follow renames made elsewhere.
           for (const terminal of data) {
-            if (!this.terminals.has(terminal.id)) {
+            if (this.pendingDeletes.has(terminal.id)) continue;
+            const existing = this.terminals.get(terminal.id);
+            if (!existing) {
               this.terminals.set(terminal.id, new TerminalStore(terminal));
+            } else if (existing.data.name !== terminal.name) {
+              existing.data.name = terminal.name;
             }
             if (!this.sessions.has(terminal.id)) {
               this.sessions.set(terminal.id, this.createSession(terminal));
             }
           }
 
-          // Remove stale entries.
-          const staleIds = Array.from(this.terminals.keys()).filter((id) => !incomingIds.has(id));
+          // Remove stale entries. A terminal this window is still creating is not in the list yet.
+          const staleIds = Array.from(this.terminals.keys()).filter(
+            (id) => !incomingIds.has(id) && !this.pendingCreates.has(id)
+          );
           for (const id of staleIds) {
             this.sessions.get(id)?.destroy();
             this.sessions.delete(id);
@@ -126,6 +135,10 @@ export class TerminalManagerStore implements Disposable {
         }
       }
     );
+    // Another viewer (or this one) created, deleted or renamed a terminal of this task.
+    this._disposeListChanges = onTerminalListChange(projectId, taskId, () => {
+      this.list.invalidate();
+    });
   }
 
   get isLoaded(): boolean {
@@ -237,6 +250,7 @@ export class TerminalManagerStore implements Disposable {
       this.terminals.delete(terminalId);
       this.sessions.delete(terminalId);
     });
+    this.pendingDeletes.add(terminalId);
 
     try {
       const result = await (
@@ -254,6 +268,8 @@ export class TerminalManagerStore implements Disposable {
         if (session) this.sessions.set(terminalId, session);
       });
       throw err;
+    } finally {
+      this.pendingDeletes.delete(terminalId);
     }
   }
 
@@ -280,6 +296,7 @@ export class TerminalManagerStore implements Disposable {
     this.disposed = true;
     this._disposeReaction();
     this._disposeHostReaction();
+    this._disposeListChanges();
     for (const session of this.sessions.values()) {
       session.destroy();
     }
@@ -350,6 +367,64 @@ export class TerminalStore {
     this.data = terminal;
     makeObservable(this, { data: observable });
   }
+}
+
+type TerminalListListener = () => void;
+
+/** Listeners for `terminals.changes`, by task. One subscription serves every task's store. */
+const listListeners = new Map<string, Set<TerminalListListener>>();
+let listChangesSubscribed: Promise<void> | null = null;
+
+function taskListKey(projectId: string, taskId: string): string {
+  return JSON.stringify([projectId, taskId]);
+}
+
+/** Calls `listener` whenever the host reports that this task's terminal list changed. */
+function onTerminalListChange(
+  projectId: string,
+  taskId: string,
+  listener: TerminalListListener
+): () => void {
+  const key = taskListKey(projectId, taskId);
+  let listeners = listListeners.get(key);
+  if (!listeners) {
+    listeners = new Set();
+    listListeners.set(key, listeners);
+  }
+  listeners.add(listener);
+  subscribeToListChanges();
+  return () => {
+    const current = listListeners.get(key);
+    current?.delete(listener);
+    if (current?.size === 0) listListeners.delete(key);
+  };
+}
+
+function subscribeToListChanges(): void {
+  listChangesSubscribed ??= getTerminalsClient()
+    .then((client) =>
+      client.changes.subscribe(undefined, {
+        onEvent: (change) => {
+          for (const listener of [
+            ...(listListeners.get(taskListKey(change.projectId, change.taskId)) ?? []),
+          ]) {
+            listener();
+          }
+        },
+        // Events were missed: every task refetches.
+        onGap: () => {
+          for (const listeners of [...listListeners.values()]) {
+            for (const listener of [...listeners]) listener();
+          }
+        },
+      })
+    )
+    .then(() => undefined)
+    .catch((error: unknown) => {
+      log.warn('TerminalManagerStore: terminal list changes unavailable', { error: String(error) });
+      // The next store tries again.
+      listChangesSubscribed = null;
+    });
 }
 
 function terminalErrorMessage(error: { type: string; message?: string }): string {

@@ -26,6 +26,7 @@ import type {
 import type { RemoteAccessOwnerAccess } from '@core/features/remote-access/api/contract';
 import type { RemoteAccessOperations } from '@core/features/remote-access/node/wire-controller';
 import type { TaskService } from '@core/features/tasks/api/node/task-service';
+import { viewersService } from '@core/features/viewers/node/viewers-service';
 import { desktopWireContract } from '@core/manifests/shared/desktop-wire-contract';
 import type { AppDb } from '@core/services/app-db/node/db';
 import type {
@@ -35,7 +36,7 @@ import type {
 import { agentStatusService } from '@main/core/agent-status/agent-status-service';
 import { tuiAgentStatusBridge } from '@main/core/agent-status/tui-agent-status-bridge';
 import type { DesktopRuntimeClients } from '@main/gateway/desktop-workers';
-import { setExternalOpenerOverride } from '@main/host/external-opener';
+import { defaultExternalOpener, setExternalOpenerOverride } from '@main/host/external-opener';
 import { createSystemNotificationSink } from '@main/host/notifications/system-notification-sink';
 import type { HostActivity } from '@main/host/updates/host-activity';
 import {
@@ -57,7 +58,7 @@ import {
   type RemoteAccessHttpServer,
   type RemoteAccessRoute,
 } from './http-server';
-import { electronHostDetails, electronHostWindowPort } from './owner/electron-host-ports';
+import { electronHostDetails } from './owner/electron-host-ports';
 import { createOwnerAccess, type OwnerAccess } from './owner/owner-access';
 import { PairingCodes } from './pairing';
 import { createPushDispatcher, type PushDispatcher } from './push/push-dispatcher';
@@ -139,7 +140,7 @@ const OWNER_ACCESS_OFF: RemoteAccessOwnerAccess = {
   allowedLogins: [],
   webClients: false,
   pairing: null,
-  attachedClient: null,
+  attachedClients: [],
 };
 
 /**
@@ -505,9 +506,14 @@ function createRemoteOwnerAccess(
     skipBuildCheck: isBuildCheckSkipped(host.isPackaged),
     desktopController: deps.desktopController,
     notifications: deps.notifications,
-    createSystemSink: createSystemNotificationSink,
-    window: electronHostWindowPort,
+    // A click on this computer's banner navigates the host window only.
+    createSystemSink: (emitDelivery) =>
+      createSystemNotificationSink(emitDelivery, {
+        viewerId: () => viewersService.hostWindowViewerId(),
+      }),
+    defaultOpener: defaultExternalOpener,
     setExternalOpener: setExternalOpenerOverride,
+    viewers: viewersService,
     onChanged: publish,
     logger: deps.logger,
     webClient: {

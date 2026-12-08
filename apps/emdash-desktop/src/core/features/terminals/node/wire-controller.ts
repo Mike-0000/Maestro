@@ -7,6 +7,7 @@ import type {
 } from '@emdash/core/primitives/terminal-shell/api';
 import { err, ok, type Result } from '@emdash/shared';
 import type { Logger } from '@emdash/shared/logger';
+import { createEventStreamHost, type EventStreamHost } from '@emdash/wire/live';
 import { type LiveSource } from '@emdash/wire/rpc';
 import { createController, type CallMeta, type Controller } from '@emdash/wire/rpc';
 import { and, eq, isNull, sql } from 'drizzle-orm';
@@ -21,6 +22,7 @@ import type { TaskSessionLaunchContextResolver } from '@core/features/tasks/api/
 import {
   terminalsContract,
   type TerminalCreateResult,
+  type TerminalListChange,
   type TerminalHydrateResult,
   type TerminalRuntimeKey,
   type TerminalSliceContextError,
@@ -69,6 +71,12 @@ export type CreateTerminalsWireControllerOptions = Readonly<{
    * blessed terminal-env construction in the terminals runtime.
    */
   resolveSessionGitCredentials: GitCredentialsService['resolveSessionSpec'];
+  /**
+   * Who sizes each PTY among the host's viewers (the viewers service's `forgetPty`); a deleted
+   * terminal's entry is dropped. Injected by the composition root: slices may not import another
+   * slice's node surface.
+   */
+  ptySizes?: { forgetPty(sessionId: string): void };
 }>;
 
 type TerminalContext = Readonly<{
@@ -88,9 +96,15 @@ type TerminalControllerError =
 
 const DEFAULT_TERMINAL_SIZE = { cols: 80, rows: 24 };
 
+type TerminalChanges = EventStreamHost<typeof terminalsContract.changes>;
+
 export function createTerminalsWireController(
   options: CreateTerminalsWireControllerOptions
 ): Controller {
+  const changes: TerminalChanges = createEventStreamHost(terminalsContract.changes);
+  const changed = (change: TerminalListChange) => {
+    changes.emit(undefined, { projectId: change.projectId, taskId: change.taskId });
+  };
   return createController(terminalsContract, {
     attachments: {
       prepareLocalFiles: ({ workspaceId, sources }, meta) =>
@@ -120,9 +134,26 @@ export function createTerminalsWireController(
         ),
     },
     list: (input) => listTerminals(options, input),
-    create: (input) => createTerminal(options, input),
-    delete: (input) => deleteTerminal(options, input),
-    rename: (input) => renameTerminal(options, input),
+    create: async (input) => {
+      const result = await createTerminal(options, input);
+      if (result.success) changed(input);
+      return result;
+    },
+    delete: async (input) => {
+      const result = await deleteTerminal(options, input);
+      if (result.success) {
+        options.ptySizes?.forgetPty(
+          makePtySessionId(input.projectId, input.taskId, input.terminalId)
+        );
+        changed(input);
+      }
+      return result;
+    },
+    rename: async (input) => {
+      const result = await renameTerminal(options, input);
+      if (result.success && result.data) changed(result.data);
+      return result.success ? ok(undefined) : result;
+    },
     hydrate: (input) => hydrateTerminal(options, input),
     getShellAvailability: (input) => getShellAvailability(options, input),
     output: async (key) =>
@@ -139,6 +170,7 @@ export function createTerminalsWireController(
       ),
     kill: (input, meta) =>
       withTerminalRuntime(options, input, (client, key) => client.kill({ key }, callOptions(meta))),
+    changes,
   });
 }
 
@@ -255,12 +287,13 @@ async function renameTerminal(
     terminalId: string;
     name: string;
   }
-): Promise<Result<void, TerminalControllerError>> {
-  await options.db
+): Promise<Result<TerminalListChange | undefined, TerminalControllerError>> {
+  const [row] = await options.db
     .update(terminals)
     .set({ name: input.name, updatedAt: sql`CURRENT_TIMESTAMP` })
-    .where(eq(terminals.id, input.terminalId));
-  return ok(undefined);
+    .where(eq(terminals.id, input.terminalId))
+    .returning({ projectId: terminals.projectId, taskId: terminals.taskId });
+  return ok(row);
 }
 
 async function hydrateTerminal(

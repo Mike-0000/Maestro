@@ -7,6 +7,8 @@ export interface MementosBootstrapDeps {
   readonly getWireClient: () => Promise<MementosWireClient>;
   readonly catalog: readonly MementoCatalogEntry[];
   readonly onError?: (error: unknown) => void;
+  /** This viewer's device scope (`'host'` when absent); see `MementoClientOptions.deviceScope`. */
+  readonly deviceScope?: string;
 }
 
 let deps: MementosBootstrapDeps | undefined;
@@ -28,6 +30,7 @@ export function initMementos(): Promise<MementoClient> {
     client = new MementoClient(wire, {
       catalog: configured.catalog,
       onError: configured.onError,
+      deviceScope: configured.deviceScope,
     });
     return client;
   });

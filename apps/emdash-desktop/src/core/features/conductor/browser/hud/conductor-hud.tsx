@@ -459,6 +459,21 @@ const MaestroButton = observer(function MaestroButton({
  */
 const LineIndicator = observer(function LineIndicator() {
   const talk = getTalkStore();
+  const elsewhere = talk.runsElsewhere;
+  if (elsewhere) {
+    // Several devices share the host: the line runs on the one that runs the conductor.
+    const label = `Voice conductor: the talk line runs on ${elsewhere}; here the text conductor answers`;
+    return (
+      <span
+        role="status"
+        aria-label={label}
+        title={label}
+        className="inline-flex size-3 shrink-0 items-center justify-center"
+      >
+        <StateGlyph state="done" size="sm" />
+      </span>
+    );
+  }
   if (talk.line === 'off') {
     if (!talk.asleep && !talk.overBudget) return null;
     const label = talk.overBudget

@@ -1,4 +1,7 @@
+import { observable } from 'mobx';
 import { describe, expect, it, vi } from 'vitest';
+import { AcpChatStore } from './acp-chat-store';
+import { AcpLiveSession } from './acp-live-session';
 import {
   bindSessionTerminalOutputs,
   type TerminalOutputSnapshot,
@@ -58,6 +61,14 @@ class FakeLineLog {
     for (const listener of this.listeners) listener();
   }
 }
+
+const toastError = vi.hoisted(() => vi.fn());
+const warn = vi.hoisted(() => vi.fn());
+
+vi.mock('@emdash/ui/react/primitives', () => ({ toast: { error: toastError } }));
+vi.mock('@core/primitives/logging/browser/logger', () => ({
+  log: { warn, info: vi.fn(), debug: vi.fn(), error: vi.fn() },
+}));
 
 async function flushPromises(): Promise<void> {
   await Promise.resolve();
@@ -153,5 +164,60 @@ describe('bindSessionTerminalOutputs', () => {
 
     log.push('late output');
     expect(outputs.get('term-1')).toBeNull();
+  });
+});
+
+describe('AcpChatStore.resolvePermission', () => {
+  const request = {
+    requestId: 'r1',
+    toolCall: { title: 'Run tests' },
+    options: [{ optionId: 'allow', name: 'Allow', kind: 'allow_once' }],
+  };
+
+  /** A store with only what answering a permission reads; the session is a real AcpLiveSession. */
+  function storeAnswering(result: unknown) {
+    const resolvePermission = vi.fn(async () => result);
+    const session = Object.assign(Object.create(AcpLiveSession.prototype), {
+      conversationId: 'conversation-1',
+      client: { resolvePermission },
+      sessionState: { current: () => ({ pendingPermissions: [request] }) },
+    }) as AcpLiveSession;
+    Object.defineProperty(session, 'usable', { value: true });
+    const store = Object.assign(Object.create(AcpChatStore.prototype), {
+      conversationId: 'conversation-1',
+      session,
+      hostAccess: undefined,
+      _answeredPermissions: observable.set<string>(),
+    }) as AcpChatStore;
+    return { store, resolvePermission };
+  }
+
+  it('raises nothing when another viewer answered first (invalid_state)', async () => {
+    toastError.mockReset();
+    warn.mockReset();
+    const { store, resolvePermission } = storeAnswering({
+      success: false,
+      error: { type: 'invalid_state', message: "No resolver for requestId 'r1'" },
+    });
+
+    store.resolvePermission('allow');
+    expect(store.permissionQueue).toEqual([]);
+    await vi.waitFor(() => expect(resolvePermission).toHaveBeenCalledOnce());
+    await flushPromises();
+    await flushPromises();
+
+    expect(toastError).not.toHaveBeenCalled();
+    expect(warn).not.toHaveBeenCalled();
+    expect(store.permissionQueue).toEqual([]);
+  });
+
+  it('shows the prompt again when the answer really failed', async () => {
+    warn.mockReset();
+    const { store } = storeAnswering({ success: false, error: { type: 'host-unavailable' } });
+
+    store.resolvePermission('allow');
+    expect(store.permissionQueue).toEqual([]);
+    await vi.waitFor(() => expect(store.permissionQueue).toHaveLength(1));
+    expect(warn).toHaveBeenCalledOnce();
   });
 });

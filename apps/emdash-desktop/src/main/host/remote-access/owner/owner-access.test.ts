@@ -15,13 +15,11 @@ import { v8MessageTransport } from '@main/owner-link/v8-transport';
 import { RemoteDeviceStore } from '../device-store';
 import { createRemoteAccessHttpServer, type RemoteAccessHttpServer } from '../http-server';
 import { PairingCodes } from '../pairing';
-import type { HostWindowPort } from './host-window-suspension';
 import { createOwnerAccess, type OwnerAccess } from './owner-access';
 import { OWNER_SETUP_TOKEN_FILE } from './owner-pairing-route';
 
 const logger = { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() };
 const BUILD: BuildIdentity = { version: '2.0.0', commit: 'c0ffee1', dev: false };
-const RESTORE_DELAY_MS = 40;
 
 /** Headers `tailscale serve` adds for a tailnet user. */
 const TAILSCALE_HEADERS = {
@@ -39,11 +37,10 @@ describe('owner access', () => {
   let owner: OwnerAccess;
   let http: RemoteAccessHttpServer;
   let base: string;
-  let windowState: { visible: boolean } | null;
-  let windowPort: HostWindowPort & {
-    destroy: Mock<() => void>;
-    restore: Mock<(options: { visible: boolean }) => void>;
-  };
+  let connectionClosed: Mock<(connectionId: string) => void>;
+  let dropDevice: Mock<(deviceId: string) => void>;
+  let dropAllOwners: Mock<() => void>;
+  let defaultOpener: Mock<ExternalOpener>;
   let sinks: Map<string, NotificationSink>;
   let registerSink: Mock<(sink: NotificationSink) => () => void>;
   let opener: ExternalOpener | undefined;
@@ -57,16 +54,10 @@ describe('owner access', () => {
     store = new RemoteDeviceStore(join(directory, 'remote-access.json'));
     await store.load();
     ordinaryPairing = new PairingCodes();
-    windowState = { visible: true };
-    windowPort = {
-      current: () => windowState,
-      destroy: vi.fn(() => {
-        windowState = null;
-      }),
-      restore: vi.fn(({ visible }: { visible: boolean }) => {
-        windowState = { visible };
-      }),
-    };
+    connectionClosed = vi.fn();
+    dropDevice = vi.fn();
+    dropAllOwners = vi.fn();
+    defaultOpener = vi.fn(async () => {});
     sinks = new Map([['system', { id: 'system', deliver: vi.fn() }]]);
     registerSink = vi.fn((sink: NotificationSink) => {
       sinks.set(sink.id, sink);
@@ -100,13 +91,22 @@ describe('owner access', () => {
       desktopController: desktop,
       notifications: { registerSink, emitDelivery: vi.fn() },
       createSystemSink: () => ({ id: 'system', deliver: vi.fn() }),
-      window: windowPort,
+      defaultOpener,
       setExternalOpener,
+      viewers: {
+        headless: false,
+        viewerOfConnection: () => null,
+        activeOwnerViewer: () => null,
+        hostWindowViewerId: () => null,
+        activeViewerId: () => null,
+        connectionClosed,
+        dropDevice,
+        dropAllOwners,
+      },
       onChanged: () => {
         changes += 1;
       },
       logger: logger as never,
-      restoreDelayMs: RESTORE_DELAY_MS,
     });
     http = createRemoteAccessHttpServer({
       store,
@@ -180,7 +180,12 @@ describe('owner access', () => {
     const disconnected = vi.fn();
     transport.onDisconnect(disconnected);
     const connection = connect(transport, { callTimeoutMs: 0 });
-    return { connection, api: client(ownerHostWireContract, connection), disconnected };
+    return {
+      connection,
+      api: client(ownerHostWireContract, connection),
+      disconnected,
+      close: () => transport.close?.(),
+    };
   }
 
   const attachInput = {
@@ -198,7 +203,7 @@ describe('owner access', () => {
         allowedLogins: [],
         webClients: false,
         pairing: null,
-        attachedClient: null,
+        attachedClients: [],
       });
       expect((await post(OWNER_PATHS.pair, { code: 'X', deviceName: 'a' })).status).toBe(404);
       expect((await post(OWNER_PATHS.pairingCode, {})).status).toBe(404);
@@ -212,7 +217,6 @@ describe('owner access', () => {
       );
 
       expect(existsSync(join(directory, OWNER_SETUP_TOKEN_FILE))).toBe(false);
-      expect(windowPort.destroy).not.toHaveBeenCalled();
       expect(registerSink).not.toHaveBeenCalled();
       expect(setExternalOpener).not.toHaveBeenCalled();
     });
@@ -351,7 +355,7 @@ describe('owner access', () => {
       expect(await dialStatus(OWNER_PATHS.wire, { ...auth, ...TAILSCALE_HEADERS })).toBe(101);
     });
 
-    it('serves the host after attach, suspends the window and installs the bridge', async () => {
+    it('serves the host after attach and installs the bridge', async () => {
       await enable();
       const { connection, api } = await openLink(await pairOwner());
 
@@ -359,10 +363,11 @@ describe('owner access', () => {
         .call('desktop.host.getPlatform', undefined)
         .catch((error: unknown) => error);
       expect((refused as WireError).code).toBe('NOT_FOUND');
-      expect(windowPort.destroy).not.toHaveBeenCalled();
+      expect(registerSink).not.toHaveBeenCalled();
 
       const attached = await api.session.attach(attachInput);
       expect(attached.success).toBe(true);
+      expect(attached.success && attached.data.brainEpoch).toBe(0);
       expect(await connection.call('desktop.host.getPlatform', undefined)).toBe('linux');
       const external = await connection
         .call('desktop.host.openExternal', 'https://example.com')
@@ -370,13 +375,15 @@ describe('owner access', () => {
       expect((external as WireError).code).toBe('NOT_FOUND');
       expect(desktop.call).toHaveBeenCalledTimes(1);
 
-      expect(windowPort.destroy).toHaveBeenCalledTimes(1);
       expect(registerSink).toHaveBeenCalledTimes(1);
       expect(opener).toBeTypeOf('function');
-      expect(owner.status().attachedClient).toMatchObject({
-        clientName: 'Studio PC',
-        clientPlatform: 'win32',
-      });
+      expect(owner.status().attachedClients).toEqual([
+        expect.objectContaining({
+          clientName: 'Studio PC',
+          clientPlatform: 'win32',
+          client: 'desktop',
+        }),
+      ]);
       expect(changes).toBeGreaterThan(0);
     });
 
@@ -388,49 +395,106 @@ describe('owner access', () => {
         build: { version: '2.0.1', commit: 'beef000', dev: false },
       });
       expect(result).toEqual({ success: false, error: { type: 'build-mismatch', host: BUILD } });
-      expect(windowPort.destroy).not.toHaveBeenCalled();
+      expect(registerSink).not.toHaveBeenCalled();
     });
 
-    it('restores the window and the host banners after the client leaves', async () => {
+    it('installs the bridge once for many clients and removes it after the last', async () => {
       await enable();
-      const { api } = await openLink(await pairOwner());
-      await api.session.attach(attachInput);
-      expect(windowState).toBeNull();
+      const first = await openLink(await pairOwner());
+      const second = await openLink(await pairOwner());
+      await first.api.session.attach(attachInput);
+      expect(
+        (await second.api.session.attach({ ...attachInput, clientName: 'Desk' })).success
+      ).toBe(true);
+      expect(registerSink).toHaveBeenCalledTimes(1);
+      expect(owner.status().attachedClients.map((client) => client.clientName)).toEqual([
+        'Studio PC',
+        'Desk',
+      ]);
+      expect(first.disconnected).not.toHaveBeenCalled();
+
+      first.close();
+      await vi.waitFor(() => expect(owner.status().attachedClients).toHaveLength(1));
+      expect(setExternalOpener).not.toHaveBeenLastCalledWith(undefined);
+      expect(connectionClosed).toHaveBeenCalledTimes(1);
 
       owner.closeAll();
-      await vi.waitFor(() => expect(windowPort.restore).toHaveBeenCalledWith({ visible: true }));
-      expect(setExternalOpener).toHaveBeenLastCalledWith(undefined);
+      await vi.waitFor(() => expect(setExternalOpener).toHaveBeenLastCalledWith(undefined));
+      // The listener stopping keeps the clients' reconnect grace.
+      expect(dropAllOwners).not.toHaveBeenCalled();
+      // The host's own banner sink is back.
       expect(sinks.get('system')).toBeDefined();
-      expect(owner.status().attachedClient).toBeNull();
-      // The next client learns the host's renderer ran in between.
-      const next = await openLink(await pairOwner());
-      const result = await next.api.session.attach(attachInput);
-      expect(result.success && result.data.brainEpoch).toBe(1);
+      expect(owner.status().attachedClients).toEqual([]);
     });
 
-    it('closes the session when the device is revoked', async () => {
+    it("keeps a device's tunnels while it has an attached session, closing them after its last", async () => {
+      await enable();
+      const tokenX = await pairOwner();
+      const tokenY = await pairOwner();
+      const deviceX = tokenX.split('.')[0]!;
+      const x1 = await openLink(tokenX);
+      const x2 = await openLink(tokenX);
+      const y = await openLink(tokenY);
+      await x1.api.session.attach(attachInput);
+      await y.api.session.attach(attachInput);
+      const closeX = vi.fn();
+      const closeY = vi.fn();
+      owner.tunnels.track(deviceX, { via: 'loopback', login: null }, closeX);
+      owner.tunnels.track(tokenY.split('.')[0]!, { via: 'loopback', login: null }, closeY);
+
+      // Y leaving does not touch X's tunnels.
+      y.close();
+      await vi.waitFor(() => expect(closeY).toHaveBeenCalledTimes(1));
+      expect(closeX).not.toHaveBeenCalled();
+
+      // X reconnects: the old link is replaced without X ever counting as detached.
+      await x2.api.session.attach(attachInput);
+      await vi.waitFor(() => expect(x1.disconnected).toHaveBeenCalled());
+      expect(closeX).not.toHaveBeenCalled();
+      expect(owner.tunnels.isAttached(deviceX)).toBe(true);
+
+      x2.close();
+      await vi.waitFor(() => expect(closeX).toHaveBeenCalledTimes(1));
+      expect(owner.tunnels.isAttached(deviceX)).toBe(false);
+    });
+
+    it("closes only the revoked device's sessions", async () => {
       await enable();
       const token = await pairOwner();
       const { api, disconnected } = await openLink(token);
+      const kept = await openLink(await pairOwner());
+      await kept.api.session.attach(attachInput);
       await api.session.attach(attachInput);
       const deviceId = token.split('.')[0]!;
 
       await store.removeDevice(deviceId);
       owner.closeDevice(deviceId);
       await vi.waitFor(() => expect(disconnected).toHaveBeenCalled());
-      expect(owner.status().attachedClient).toBeNull();
+      expect(kept.disconnected).not.toHaveBeenCalled();
+      expect(owner.status().attachedClients).toHaveLength(1);
+      // Its viewers go now instead of waiting out the reconnect grace.
+      expect(dropDevice).toHaveBeenCalledExactlyOnceWith(deviceId);
+      expect(dropAllOwners).not.toHaveBeenCalled();
       expect(await dialStatus(OWNER_PATHS.wire, { Authorization: `Bearer ${token}` })).toBe(401);
     });
 
-    it('closes the session and refuses new ones when owner access is turned off', async () => {
+    it('closes every session and tunnel and refuses new ones when owner access is turned off', async () => {
       await enable();
       const token = await pairOwner();
+      const other = await pairOwner();
       const { api, disconnected } = await openLink(token);
+      const second = await openLink(other);
       await api.session.attach(attachInput);
+      await second.api.session.attach(attachInput);
+      const closeTunnel = vi.fn();
+      owner.tunnels.track(other.split('.')[0]!, { via: 'loopback', login: null }, closeTunnel);
       await owner.operations.createOwnerPairingCode();
 
       await owner.operations.setOwnerAccess({ enabled: false });
       await vi.waitFor(() => expect(disconnected).toHaveBeenCalled());
+      await vi.waitFor(() => expect(second.disconnected).toHaveBeenCalled());
+      expect(closeTunnel).toHaveBeenCalledTimes(1);
+      expect(dropAllOwners).toHaveBeenCalledTimes(1);
       expect(owner.status().pairing).toBeNull();
       expect(await dialStatus(OWNER_PATHS.wire, { Authorization: `Bearer ${token}` })).toBe(404);
     });

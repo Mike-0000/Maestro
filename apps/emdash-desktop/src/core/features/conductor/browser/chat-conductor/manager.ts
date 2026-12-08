@@ -1,4 +1,4 @@
-import { observable, reaction, runInAction } from 'mobx';
+import { comparer, observable, reaction, runInAction } from 'mobx';
 import type { CanvasStore } from '@core/features/canvas/api/browser/stores/canvas-store';
 import {
   getTaskManagerStore,
@@ -8,6 +8,9 @@ import { log } from '@core/primitives/logging/browser/logger';
 import { getConductorClient } from '../../api/browser/client';
 import type { ConductorStatus } from '../../api/contract';
 import { DEFAULT_CONDUCTOR_SETTINGS, MODEL_TURN_CALL } from '../../api/contract';
+import { CHAT_DISPLAY_CHANNEL, CHAT_INDEX_CHANNEL, chatIndexSchema } from '../../api/view-relay';
+import { buildChatConductorDisplay, createChatMirrorSession } from '../view/chat-mirror-session';
+import type { ConductorViewLink } from '../view/view-link';
 import { chatName, createTaskAgentPort } from './agent-port';
 import { createTaskBrowserPort } from './browser-port';
 import { DecisionDesk } from './decision-desk';
@@ -73,11 +76,26 @@ export class ChatConductorManager implements FrontConductorSource {
   private screenClock = 0;
   /** Each task's chat whose tab was on screen last, kept after it leaves the screen. */
   private readonly lastChats = observable.map<string, string>([], { deep: false });
+  /** The brain's work runs here (always, without a view link). */
+  private brainOn = false;
+  private readonly brainDisposers: (() => void)[] = [];
 
+  /**
+   * `link`: this page is one of several viewers. Without it the manager runs every conductor
+   * itself from `activate()`, as before there were views. With it, it starts as a view: its
+   * sessions are copies of the brain's (`createChatMirrorSession`), it follows no saved threads
+   * and claims no decisions, until `activateBrain()` runs on this page.
+   */
   constructor(
     private readonly canvas: CanvasStore,
-    private readonly conductor: ChatConductorStatusSource
+    private readonly conductor: ChatConductorStatusSource,
+    private readonly link?: ConductorViewLink
   ) {}
+
+  /** This page shows the brain's conductors and sends them the developer's input. */
+  get isView(): boolean {
+    return this.link !== undefined && !this.brainOn;
+  }
 
   /** Conductors can run a turn: the setting is on and a key is set. */
   get ready(): boolean {
@@ -160,10 +178,25 @@ export class ChatConductorManager implements FrontConductorSource {
   session(taskId: string): ChatConductorSession {
     const existing = this.sessions.get(taskId);
     if (existing) return existing;
-    const session = new ChatConductorSession(taskId, this.ports(taskId));
+    const link = this.link;
+    const session =
+      link && this.isView
+        ? createChatMirrorSession(taskId, this.ports(taskId), link)
+        : new ChatConductorSession(taskId, this.ports(taskId));
     runInAction(() => this.sessions.set(taskId, session));
     void session.load();
     return session;
+  }
+
+  /**
+   * The conductor a view's command is for (brain only): the existing one, or a new one for a task
+   * on the canvas; undefined for a task this page does not know.
+   */
+  sessionForCommand(taskId: string): ChatConductorSession | undefined {
+    const existing = this.sessions.get(taskId);
+    if (existing) return existing;
+    if (!this.canvas.agentEntries.some((entry) => entry.taskId === taskId)) return undefined;
+    return this.session(taskId);
   }
 
   /** The conductor of a task if one exists, without creating it. */
@@ -172,8 +205,6 @@ export class ChatConductorManager implements FrontConductorSource {
   }
 
   activate(): void {
-    void this.followSavedThreads();
-    this.decisions.start();
     // A deleted task's conductor stops (main deletes its thread); an archived one stays.
     this.disposers.push(
       reaction(
@@ -183,6 +214,113 @@ export class ChatConductorManager implements FrontConductorSource {
         }
       )
     );
+    const link = this.link;
+    if (!link) {
+      this.activateBrain();
+      return;
+    }
+    // A view shows a copy of each conductor the brain runs, so subtitles and marks match.
+    const index = link.mirror(CHAT_INDEX_CHANNEL, '', (value) => chatIndexSchema.parse(value));
+    let listed = new Set<string>();
+    this.disposers.push(
+      () => index.dispose(),
+      reaction(
+        () => (this.isView ? index.value : null),
+        (taskIds) => {
+          const now = new Set(taskIds ?? []);
+          // A copy of a conductor the brain stopped running goes too.
+          for (const taskId of listed) {
+            const session = this.sessions.get(taskId);
+            if (now.has(taskId) || !session?.mirrored) continue;
+            session.dispose();
+            runInAction(() => this.sessions.delete(taskId));
+          }
+          listed = now;
+          for (const taskId of now) this.session(taskId);
+        },
+        { fireImmediately: true }
+      )
+    );
+  }
+
+  /**
+   * The conductors' work: following saved threads, deciding held events, and (with a view link)
+   * publishing every session for the views. Runs once this page is the brain; a view's copies
+   * are swapped for real sessions first. Returns how to stop it for a handover.
+   */
+  activateBrain(): () => void {
+    if (this.brainOn || this.disposed) return () => {};
+    this.brainOn = true;
+    // The copies showed the old brain's conductors: each becomes a real one here, so a view of
+    // it on screen carries on (the brain's saved thread is read again).
+    const mirrored = [...this.sessions.entries()].filter(([, session]) => session.mirrored);
+    for (const [, session] of mirrored) session.dispose();
+    runInAction(() => {
+      for (const [taskId] of mirrored) this.sessions.delete(taskId);
+    });
+    for (const [taskId] of mirrored) this.session(taskId);
+    void this.followSavedThreads();
+    this.decisions.start();
+    const link = this.link;
+    if (link) this.publishSessions(link);
+    return () => this.stopBrain();
+  }
+
+  /** Publishes each session, and the list of them, while this page is the brain. */
+  private publishSessions(link: ConductorViewLink): void {
+    const publishers = new Map<string, () => void>();
+    const stopPublishers = () => {
+      for (const stop of publishers.values()) stop();
+      publishers.clear();
+    };
+    this.brainDisposers.push(
+      reaction(
+        () => ({ taskIds: [...this.sessions.keys()].sort(), epoch: link.epoch }),
+        ({ taskIds }) => {
+          link.publish(CHAT_INDEX_CHANNEL, '', taskIds);
+          for (const [taskId, stop] of publishers) {
+            if (taskIds.includes(taskId)) continue;
+            stop();
+            publishers.delete(taskId);
+            link.publish(CHAT_DISPLAY_CHANNEL, taskId, null);
+          }
+          for (const taskId of taskIds) {
+            const session = this.sessions.get(taskId);
+            if (!session || publishers.has(taskId)) continue;
+            publishers.set(
+              taskId,
+              reaction(
+                () => ({ display: buildChatConductorDisplay(session), epoch: link.epoch }),
+                ({ display }) => link.publish(CHAT_DISPLAY_CHANNEL, taskId, display),
+                { fireImmediately: true, equals: comparer.structural }
+              )
+            );
+          }
+        },
+        { fireImmediately: true, equals: comparer.structural }
+      ),
+      stopPublishers
+    );
+  }
+
+  /**
+   * Stops the brain's work for a handover: the decision desk gives nothing back (the new brain's
+   * claim replaces it), and the page reloads as a view right after.
+   */
+  private stopBrain(): void {
+    if (!this.brainOn) return;
+    this.decisions.dispose({ handover: true });
+    for (const dispose of this.brainDisposers.splice(0).reverse()) dispose();
+    this.brainOn = false;
+    if (this.disposed) return;
+    // Nothing of the brain's may run on here: each real conductor stops (keeping its held
+    // decisions for the new brain) and a copy of the new brain's takes its place.
+    const real = [...this.sessions.entries()].filter(([, session]) => !session.mirrored);
+    for (const [, session] of real) session.dispose({ handover: true });
+    runInAction(() => {
+      for (const [taskId] of real) this.sessions.delete(taskId);
+    });
+    for (const [taskId] of real) this.session(taskId);
   }
 
   /** Where each followed task lives, as last seen, to tell a deleted task from one not loaded. */
@@ -217,9 +355,12 @@ export class ChatConductorManager implements FrontConductorSource {
       this.conductor.status?.settings?.conductorDecidesAttention ??
       DEFAULT_CONDUCTOR_SETTINGS.conductorDecidesAttention;
     if (!this.ready || !on) return [];
-    return [...this.sessions.values()]
-      .filter((session) => session.attached && session.loaded)
-      .flatMap((session) => session.chatIds);
+    return (
+      [...this.sessions.values()]
+        // A view's copies decide nothing: the brain's sessions do.
+        .filter((session) => !session.mirrored && session.attached && session.loaded)
+        .flatMap((session) => session.chatIds)
+    );
   }
 
   actsFor(conversationId: string): boolean {
@@ -229,7 +370,9 @@ export class ChatConductorManager implements FrontConductorSource {
     );
     const session = entry ? this.sessions.get(entry.taskId) : undefined;
     return Boolean(
-      session?.attached &&
+      session &&
+      !session.mirrored &&
+      session.attached &&
       session.loaded &&
       session.autonomy &&
       session.chatIds.includes(conversationId)
@@ -258,7 +401,9 @@ export class ChatConductorManager implements FrontConductorSource {
 
   dispose(): void {
     this.disposed = true;
+    // A real shutdown: held decisions go back to main's rules.
     this.decisions.dispose();
+    for (const dispose of this.brainDisposers.splice(0)) dispose();
     for (const dispose of this.disposers.splice(0)) dispose();
     for (const session of this.sessions.values()) session.dispose();
     runInAction(() => {

@@ -54,17 +54,28 @@ afterEach(async () => {
 });
 
 function startLink(token = TOKEN): HostLink {
+  link = createLink(token, 'device-1', 'desk-pc');
+  return link;
+}
+
+function createLink(
+  token: string,
+  deviceId: string,
+  clientName: string,
+  onHostChanged?: () => void
+): HostLink {
   const connection: ClientConnection = {
     url: baseUrl,
     hostId: 'host-1',
     hostName: 'vm',
-    deviceId: 'device-1',
+    deviceId,
     token,
     pairedAt: 0,
   };
-  link = createHostLink({
+  const created = createHostLink({
     build: TEST_BUILD,
-    clientName: 'desk-pc',
+    clientName,
+    onHostChanged,
     clientPlatform: 'win32',
     log: { info: () => {}, warn: () => {}, error: () => {} },
     backoffMs: [20, 50],
@@ -78,8 +89,8 @@ function startLink(token = TOKEN): HostLink {
         )
       ),
   });
-  link.start(connection);
-  return link;
+  created.start(connection);
+  return created;
 }
 
 describe('owner link over a WebSocket', () => {
@@ -131,6 +142,39 @@ describe('owner link over a WebSocket', () => {
       },
     });
     await vi.waitFor(() => expect(updates.length).toBeGreaterThan(before), { timeout: 3_000 });
+  });
+
+  it('serves a second client alongside the first, and keeps it when the first drops', async () => {
+    const firstChanged = vi.fn();
+    const secondChanged = vi.fn();
+    link = createLink(TOKEN, 'device-1', 'desk-pc', firstChanged);
+    const second = createLink(TOKEN, 'device-2', 'laptop', secondChanged);
+    try {
+      const [ownerOne, ownerTwo] = await Promise.all([link.ready(), second.ready()]);
+      await expect(ownerOne.desktop.mementos.deleteAll(undefined)).resolves.toMatchObject({
+        success: true,
+      });
+      await expect(ownerTwo.desktop.mementos.deleteAll(undefined)).resolves.toMatchObject({
+        success: true,
+      });
+      expect(host.attaches.map((attach) => attach.clientName).sort()).toEqual([
+        'desk-pc',
+        'laptop',
+      ]);
+      expect(link.current().phase).toBe('connected');
+      expect(link.current().blocked).toBeNull();
+
+      link.close();
+      link = undefined;
+      await expect(ownerTwo.desktop.mementos.deleteAll(undefined)).resolves.toMatchObject({
+        success: true,
+      });
+      expect(second.current().phase).toBe('connected');
+      expect(firstChanged).not.toHaveBeenCalled();
+      expect(secondChanged).not.toHaveBeenCalled();
+    } finally {
+      second.close();
+    }
   });
 
   it('blocks as revoked when the host refuses the token', async () => {
