@@ -275,6 +275,39 @@ describe('conversation membership and task attention', () => {
     expect(manager.isTuiSessionResumed('conversation-1')).toBe(false);
     expect(manager.isTuiSessionResumed('conversation-2')).toBe(false);
   });
+
+  it('adds a conversation another renderer created from the host event, once', async () => {
+    const manager = await createManager();
+    const elsewhere = { ...conversation('conversation-2'), type: 'pty' as const };
+    emit({ type: 'created', conversation: elsewhere });
+    emit({ type: 'created', conversation: elsewhere });
+    expect([...manager.conversations.keys()]).toEqual(['conversation-1', 'conversation-2']);
+    expect(manager.wasCreatedHere('conversation-2')).toBe(false);
+  });
+
+  it('keeps one entry for its own creation when the host event arrives before the reply', async () => {
+    const manager = await createManager();
+    const own = conversation('conversation-3');
+    const reply = deferred<{ success: true; data: Conversation }>();
+    client.createConversation.mockReturnValue(reply.promise);
+    const creating = manager.createConversation({
+      id: 'conversation-3',
+      projectId: 'project-1',
+      taskId: 'task-1',
+      provider: 'codex',
+      title: 'conversation-3',
+      autoApprove: false,
+      type: 'acp',
+    });
+    await vi.waitFor(() => expect(client.createConversation).toHaveBeenCalled());
+    expect(manager.wasCreatedHere('conversation-3')).toBe(true);
+    emit({ type: 'created', conversation: own });
+    const store = manager.conversations.get('conversation-3');
+    reply.resolve({ success: true, data: own });
+    await creating;
+    expect(manager.conversations.size).toBe(2);
+    expect(manager.conversations.get('conversation-3')).toBe(store);
+  });
 });
 
 function deferred<T>() {
