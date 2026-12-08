@@ -517,6 +517,7 @@ export const desktopNodeControllers = {
           db,
           service: taskService,
           taskList,
+          taskSessions: taskSessions.hooks,
           telemetry,
           localUpdates,
         }),

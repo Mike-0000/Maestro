@@ -45,6 +45,7 @@ import { taskViewDef } from '@core/features/tasks/contributions/views';
 import { computeSeededGridDimensions } from '@core/features/terminals/api/browser/pty/seeded-grid-dimensions';
 import type { TerminalManagerStore } from '@core/features/terminals/api/browser/task-terminal/terminal-manager';
 import { TerminalTabViewStore } from '@core/features/terminals/api/browser/task-terminal/terminal-tab-view-store';
+import { openArrivingConversationTabs } from '@core/features/workbench/api/browser/arriving-conversation-tabs';
 import type { TaskTabContext } from '@core/features/workbench/api/browser/tabs/task-tab-context';
 import { taskTabView } from '@core/features/workbench/api/browser/task-tab-registry';
 import {
@@ -305,6 +306,13 @@ export class TaskComposition {
     await this.space.ready;
     await this.paneLayout.hydrate();
     this._paneHydrated = true;
+    this._disposers.push(
+      openArrivingConversationTabs({
+        conversations: () => this._conversations.conversations,
+        wasCreatedHere: (id) => this._conversations.wasCreatedHere(id),
+        layout: this.paneLayout,
+      })
+    );
 
     if (this.paneLayout.focusedPane.tabOrder.length !== 0) return;
     runInAction(() => {

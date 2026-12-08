@@ -5,10 +5,12 @@ import { expose, family, query } from '@emdash/wire/state';
 import { and, eq, inArray, isNull } from 'drizzle-orm';
 import { tasksWireContract } from '@core/features/tasks/api';
 import type { TaskService } from '@core/features/tasks/api/node/task-service';
+import type { TaskManagerHooks } from '@core/features/tasks/api/node/task-session-manager';
 import {
   liveWorkspaces,
   workspaceRegistryTable as workspaces,
 } from '@core/features/workspaces/api/node/registry';
+import type { Hookable } from '@core/primitives/hooks/api/hookable';
 import type { Task, TaskStatsData } from '@core/primitives/tasks/api';
 import type { TelemetryService } from '@core/primitives/telemetry/api/telemetry';
 import type { AppDb } from '@core/services/app-db/node/db';
@@ -29,6 +31,12 @@ export function createTasksWireController(options: {
   db: AppDb;
   service: TaskService;
   taskList: TaskListOperations;
+  /**
+   * The task sessions behind each row's `activeWorkspace`. They live in memory, not in the
+   * database, so a session starting or ending pokes the task list itself: every renderer then
+   * sees a task another renderer provisioned (the conductor's spawns run in the brain).
+   */
+  taskSessions?: Pick<Hookable<TaskManagerHooks>, 'on'>;
   telemetry: TelemetryService;
   localUpdates?: {
     onTaskCreated(task: Task): Promise<void>;
@@ -51,6 +59,17 @@ export function createTasksWireController(options: {
         ),
         options.service.on('task:deleted', (taskId, projectId) =>
           localUpdates.onTaskRetired(projectId, taskId, 'deleted')
+        ),
+      ]
+    : [];
+  const taskSessions = options.taskSessions;
+  const removeSessionHooks = taskSessions
+    ? [
+        taskSessions.on('task:provisioned', ({ projectId, taskId }) =>
+          appDbPokes.tasks.poke({ projectId, taskId })
+        ),
+        taskSessions.on('task:torn-down', ({ projectId, taskId }) =>
+          appDbPokes.tasks.poke({ projectId, taskId })
         ),
       ]
     : [];
@@ -206,6 +225,7 @@ export function createTasksWireController(options: {
     },
     async dispose() {
       for (const removeHook of removeLocalUpdateHooks) removeHook();
+      for (const removeHook of removeSessionHooks) removeHook();
       await taskListProvider.dispose();
       await taskStatsProvider.dispose();
       await taskListFamily.dispose();

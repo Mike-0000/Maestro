@@ -60,6 +60,8 @@ export class ConversationManagerStore implements Disposable {
   private _disposed = false;
   private _membershipChangesDuringLoad: Set<string> | null = null;
   private readonly _pendingDeletions = new Map<string, { confirmed: boolean }>();
+  /** Conversations this renderer asked the host to create (its own tab code opens them). */
+  private readonly _createdHere = new Set<string>();
 
   /** Data layer: plain Conversation records loaded from the main process. */
   readonly list: Resource<Conversation[]>;
@@ -382,6 +384,8 @@ export class ConversationManagerStore implements Disposable {
     if (this.hostAccess?.liveAction.kind === 'disabled') {
       throw new Error('Live actions are unavailable for this Project.');
     }
+    // Before the call: the host's `created` event can arrive before the call returns.
+    this._createdHere.add(params.id);
     // ACP conversations start lazily and have no PTY, so skip the size wait.
     const initialSize =
       params.type === 'acp'
@@ -396,6 +400,15 @@ export class ConversationManagerStore implements Disposable {
       this.addConversation(conversation);
     });
     return conversation;
+  }
+
+  /**
+   * Whether this renderer created the conversation through {@link createConversation}. Other
+   * conversations reached it from the host: made by another renderer (the brain's conductor, a
+   * second viewer) or by the host itself.
+   */
+  wasCreatedHere(conversationId: string): boolean {
+    return this._createdHere.has(conversationId);
   }
 
   async hydrateConversation(conversationId: string): Promise<void> {
