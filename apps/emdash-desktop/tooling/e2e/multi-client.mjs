@@ -274,6 +274,7 @@ const TAP = () => {
     display: null,
     replies: [],
     utterancesSent: [],
+    ptyHistory: [],
   };
   window.__e2e = state;
   try {
@@ -339,6 +340,15 @@ const TAP = () => {
     ) {
       state.ptySizes[value.driver] = { cols: value.cols, rows: value.rows, at: Date.now() };
       state.lastPtySize = { driver: value.driver, cols: value.cols, rows: value.rows };
+      const last = state.ptyHistory.at(-1);
+      if (
+        !last ||
+        last.driver !== value.driver ||
+        last.cols !== value.cols ||
+        last.rows !== value.rows
+      ) {
+        state.ptyHistory.push({ ...state.lastPtySize, at: Date.now() });
+      }
     }
     for (const key of Object.keys(value)) scan(value[key], depth + 1, seen);
   };
@@ -665,11 +675,21 @@ async function conductorStep({ one, two }) {
     'ctx2 forwarded its typed conductor input to the brain once',
     `${sent.length} viewers.send utterance(s) with the marker`
   );
-  const publishFailures = relevant.filter((line) => /publish failed/.test(line));
+  // The whole host log (renderer warnings land there): a publish that could not be cloned is
+  // logged as "viewers: publish failed ... cannot be structured-cloned". Meaningful only when the
+  // display carried an error object, which the no-key answer sets.
+  const publishFailures = hostLog()
+    .split('\n')
+    .filter((line) => /publish failed|structured-clon/i.test(line));
+  const errorShown = Boolean(stateOne.display?.error || stateTwo.display?.error);
   check(
-    publishFailures.length === 0,
-    'the brain published its conductor display without errors',
-    publishFailures.length ? publishFailures[0].slice(0, 400) : ''
+    publishFailures.length === 0 && errorShown,
+    'the brain published its conductor display, with an error set, without clone errors',
+    publishFailures.length
+      ? publishFailures[0].slice(0, 400)
+      : errorShown
+        ? `display error ${JSON.stringify(stateOne.display?.error ?? stateTwo.display?.error)} reached the views; no clone errors logged`
+        : 'no display with an error reached the views, so the error path was not exercised'
   );
   for (const [client, state, text] of [
     [one, stateOne, textOne],
@@ -932,6 +952,9 @@ async function terminalStep({ one, two }) {
   await typeInTerminal(two, `echo ${fromTwo}`);
   await sleep(3000);
   const afterTwoTyped = (await tapState(two)).lastPtySize;
+  // Read each echo before the other viewer types: the resize that follows (the PTY takes the new
+  // active viewer's size) makes the shell repaint, and the DOM renderer holds visible rows only.
+  const [twoOnOne, twoOnTwo] = await Promise.all([terminalText(one), terminalText(two)]);
   const fromOne = `e2e-from-one-${Date.now().toString(36)}`;
   await typeInTerminal(one, `echo ${fromOne}`);
   await sleep(3000);
@@ -939,9 +962,9 @@ async function terminalStep({ one, two }) {
   const count = (text, word) => text.split(word).length - 1;
   // The echo line plus its output: at least two occurrences once the shell ran it.
   check(
-    count(textOne, fromTwo) >= 2 && count(textTwo, fromTwo) >= 2,
+    count(twoOnOne, fromTwo) >= 2 && count(twoOnTwo, fromTwo) >= 2,
     'typing in ctx2 reaches the shell (output on both)',
-    `occurrences ctx1=${count(textOne, fromTwo)}, ctx2=${count(textTwo, fromTwo)}`
+    `occurrences ctx1=${count(twoOnOne, fromTwo)}, ctx2=${count(twoOnTwo, fromTwo)}`
   );
   check(
     count(textOne, fromOne) >= 2 && count(textTwo, fromOne) >= 2,
@@ -959,6 +982,8 @@ async function terminalStep({ one, two }) {
   const twoId = tapTwo.helloIds.at(-1);
   const size = (entry) => (entry ? `${entry.cols}x${entry.rows}` : 'none');
   log('pty size after ctx2 typed:', JSON.stringify(afterTwoTyped));
+  log('active viewer now:', tapOne.viewers?.active, '(ctx1', oneId, 'ctx2', twoId + ')');
+  log('pty size history seen by ctx1:', JSON.stringify(tapOne.ptyHistory));
   const widths = async (page) =>
     page
       ? page.evaluate(() => ({
