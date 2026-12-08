@@ -21,6 +21,7 @@ import {
   viewerNoticeSchema,
   viewersSendErrorSchema,
   viewersStateSchema,
+  VIEWER_BEAT_TIMEOUT_MS,
 } from './schemas';
 
 /**
@@ -36,11 +37,17 @@ export const viewersContract = defineContract({
   /** Registers this page, or binds it again; the host derives kind and scope from the caller. */
   hello: procedure({ input: helloInputSchema, output: helloOutputSchema }),
   /**
-   * Every 5 s, and at once on input after 5 s idle. `active` says there was input since the
-   * last beat. `known: false` asks the page to `hello` again.
+   * Every 5 s, at once on input after 5 s idle, and at once (at most once a second) on input
+   * while another viewer is active. `active` says there was input since the last beat; `idleMs`
+   * how long ago the latest was (page clock, so no clock skew), so the host stamps the input
+   * time rather than the beat time. `known: false` asks the page to `hello` again.
    */
   beat: procedure({
-    input: z.object({ viewerId: viewerIdSchema, active: z.boolean() }),
+    input: z.object({
+      viewerId: viewerIdSchema,
+      active: z.boolean(),
+      idleMs: z.number().int().min(0).max(VIEWER_BEAT_TIMEOUT_MS).optional(),
+    }),
     output: z.object({ known: z.boolean() }),
   }),
   /** The page is going away (`pagehide`). */

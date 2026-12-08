@@ -73,10 +73,12 @@ export class ViewerRegistry {
 
   /**
    * A beat. Re-binds the viewer to the connection it arrived on (how a client survives a link
-   * reconnect) and, with `active`, stamps its input time. False when the viewer is unknown.
+   * reconnect) and, with `active`, stamps its input time: `now - idleMs` when the page said how
+   * long ago its latest input was, never earlier than the input already recorded. False when the
+   * viewer is unknown.
    */
   beat(
-    input: { viewerId: string; active: boolean; connectionId: string | null },
+    input: { viewerId: string; active: boolean; connectionId: string | null; idleMs?: number },
     now: number
   ): boolean {
     const entry = this.entries.get(input.viewerId);
@@ -85,7 +87,10 @@ export class ViewerRegistry {
     if (input.connectionId !== null) entry.connectionId = input.connectionId;
     entry.connected = true;
     entry.disconnectedAt = null;
-    if (input.active) this.markActive(entry, now);
+    if (input.active) {
+      const inputAt = Math.max(now - Math.max(0, input.idleMs ?? 0), entry.lastActiveAt);
+      this.markActive(entry, Math.min(inputAt, now));
+    }
     return true;
   }
 
@@ -201,13 +206,14 @@ export class ViewerRegistry {
       .sort((a, b) => b.lastActiveAt - a.lastActiveAt);
   }
 
-  private markActive(entry: ViewerEntry, now: number): void {
-    entry.lastActiveAt = now;
+  private markActive(entry: ViewerEntry, inputAt: number): void {
+    entry.lastActiveAt = inputAt;
     this.withInput.add(entry.viewerId);
     if (this.activeId === entry.viewerId) return;
     const current = this.activeId === null ? undefined : this.entries.get(this.activeId);
-    // Hysteresis: two people typing at once do not flip `active` back and forth on every key.
-    if (current && now - current.lastActiveAt < VIEWER_ACTIVE_HYSTERESIS_MS) return;
+    // Hysteresis: two people typing at once do not flip `active` back and forth on every key. It
+    // compares input times, so whoever typed last after the other went quiet for 2 s wins.
+    if (current && inputAt - current.lastActiveAt < VIEWER_ACTIVE_HYSTERESIS_MS) return;
     this.activeId = entry.viewerId;
   }
 

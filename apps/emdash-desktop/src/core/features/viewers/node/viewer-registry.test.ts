@@ -140,6 +140,32 @@ describe('ViewerRegistry', () => {
       expect(registry.get('a')?.lastActiveAt).toBe(0);
     });
 
+    it('compares input times, not beat times, so the latest typist after a 2 s pause wins', () => {
+      const registry = new ViewerRegistry();
+      registry.hello(input('a', 'web-client'), 0);
+      registry.hello(input('b', 'web-client'), 0);
+      registry.beat({ viewerId: 'a', active: true, connectionId: 'conn-a' }, 1_000);
+      expect(registry.active).toBe('a');
+      // `a` stopped typing at 1 s; its regular beat at 5.9 s reports that input 4.9 s late.
+      registry.beat({ viewerId: 'a', active: true, connectionId: 'conn-a', idleMs: 4_900 }, 5_900);
+      // `b` types at 6.5 s: 5.5 s after `a`'s last input, though only 0.6 s after its beat.
+      registry.beat({ viewerId: 'b', active: true, connectionId: 'conn-b', idleMs: 0 }, 6_500);
+      expect(registry.active).toBe('b');
+      // Back and forth: `a` types 1 s after `b` and stays out; 2 s after `b` went quiet it wins.
+      registry.beat({ viewerId: 'a', active: true, connectionId: 'conn-a', idleMs: 0 }, 7_500);
+      expect(registry.active).toBe('b');
+      registry.beat({ viewerId: 'a', active: true, connectionId: 'conn-a', idleMs: 0 }, 8_500);
+      expect(registry.active).toBe('a');
+    });
+
+    it('never stamps an input time later than the beat or earlier than one already seen', () => {
+      const registry = new ViewerRegistry();
+      registry.hello(input('a', 'web-client'), 0);
+      registry.beat({ viewerId: 'a', active: true, connectionId: 'conn-a' }, 5_000);
+      registry.beat({ viewerId: 'a', active: true, connectionId: 'conn-a', idleMs: 9_000 }, 6_000);
+      expect(registry.get('a')?.lastActiveAt).toBe(5_000);
+    });
+
     it('falls back to the most recently active viewer when the active one leaves', () => {
       const registry = new ViewerRegistry();
       registry.hello(input('a', 'web-client'), 0);

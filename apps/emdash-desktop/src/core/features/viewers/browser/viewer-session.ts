@@ -6,6 +6,7 @@ import { viewersContract } from '../api/contract';
 import {
   HOST_DEVICE_SCOPE,
   VIEWER_BEAT_INTERVAL_MS,
+  VIEWER_BEAT_TIMEOUT_MS,
   VIEWER_IDLE_MS,
   VIEWER_INPUT_BEAT_MIN_MS,
   type HelloOutput,
@@ -75,6 +76,10 @@ export class ViewerSession {
   private inputSinceBeat = false;
   private lastInputAt = Number.NEGATIVE_INFINITY;
   private lastInputBeatAt = Number.NEGATIVE_INFINITY;
+  /** The host's active viewer, from the last state. */
+  private activeViewer: string | null = null;
+  /** An input beat asked for while one was in flight; sent when it lands. */
+  private beatAgain = false;
   private knownDevices: Set<string> | undefined;
   private hello: HelloOutput | undefined;
 
@@ -101,15 +106,21 @@ export class ViewerSession {
     void this.scope.dispose();
   }
 
-  /** Records input; beats at once when the page had been idle. */
+  /**
+   * Records input. Beats at once (at most once a second) when the page had been idle, or when
+   * another viewer is active, so the host moves `active` (and the terminal driver) here without
+   * waiting for the next regular beat.
+   */
   noteInput(): void {
     const now = this.timers.now();
     const wasIdle = now - this.lastInputAt >= VIEWER_IDLE_MS;
     this.lastInputAt = now;
     this.inputSinceBeat = true;
-    if (wasIdle && now - this.lastInputBeatAt >= VIEWER_INPUT_BEAT_MIN_MS) {
+    const elsewhere = this.activeViewer !== this.deps.viewerId;
+    if ((wasIdle || elsewhere) && now - this.lastInputBeatAt >= VIEWER_INPUT_BEAT_MIN_MS) {
       this.lastInputBeatAt = now;
-      void this.beat();
+      if (this.beatInFlight) this.beatAgain = true;
+      else void this.beat();
     }
   }
 
@@ -119,9 +130,16 @@ export class ViewerSession {
     this.beatInFlight = true;
     const active = this.inputSinceBeat;
     this.inputSinceBeat = false;
+    // How long ago the latest input was, so the host compares input times, not beat times.
+    const idleMs = active
+      ? Math.min(
+          Math.max(0, Math.round(this.timers.now() - this.lastInputAt)),
+          VIEWER_BEAT_TIMEOUT_MS
+        )
+      : undefined;
     try {
       const client = await this.deps.getClient();
-      const { known } = await client.beat({ viewerId: this.deps.viewerId, active });
+      const { known } = await client.beat({ viewerId: this.deps.viewerId, active, idleMs });
       if (!known) await this.sayHello();
     } catch (error) {
       // The link is down; the next beat tries again and still reports this input.
@@ -129,6 +147,10 @@ export class ViewerSession {
       log.debug('viewers: beat failed', { error: String(error) });
     } finally {
       this.beatInFlight = false;
+    }
+    if (this.beatAgain && !this.stopped) {
+      this.beatAgain = false;
+      await this.beat();
     }
   }
 
@@ -197,6 +219,7 @@ export class ViewerSession {
   }
 
   private accept(state: ViewersState): void {
+    this.activeViewer = state.active;
     this.deps.applyState(state);
     this.toastNewDevices(state.viewers);
   }

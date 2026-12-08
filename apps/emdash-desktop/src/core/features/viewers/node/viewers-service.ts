@@ -174,7 +174,10 @@ export class ViewersService {
    * arrived on, which is how a client survives a link reconnect. `known: false` asks the page to
    * say hello again (also when the id is registered to another origin).
    */
-  beat(input: { viewerId: string; active: boolean }, caller: WireCaller | undefined) {
+  beat(
+    input: { viewerId: string; active: boolean; idleMs?: number },
+    caller: WireCaller | undefined
+  ) {
     const entry = this.registry.get(input.viewerId);
     if (!entry || !sameOrigin(entry, viewerOrigin(caller))) return { known: false };
     this.registry.beat(
@@ -182,6 +185,7 @@ export class ViewersService {
         viewerId: input.viewerId,
         active: input.active,
         connectionId: caller?.connectionId ?? null,
+        idleMs: input.idleMs,
       },
       this.clock.now()
     );

@@ -104,6 +104,10 @@ function state(viewers: Viewer[]): ViewersState {
   return { ...EMPTY_VIEWERS_STATE, viewers };
 }
 
+function acceptState(session: ViewerSession, next: ViewersState): void {
+  (session as unknown as { accept(state: ViewersState): void }).accept(next);
+}
+
 describe('ViewerSession', () => {
   it('says hello at start and sets the device scope from the answer', async () => {
     const { session, calls, scopes } = setup();
@@ -122,6 +126,7 @@ describe('ViewerSession', () => {
     const { session, time, beats } = setup();
     session.start();
     await flush();
+    acceptState(session, { ...state([viewer('me', 'device-1')]), active: 'me' });
     time.tick();
     await flush();
     expect(beats()).toEqual([{ viewerId: 'me', active: false }]);
@@ -133,9 +138,11 @@ describe('ViewerSession', () => {
     session.noteInput();
     await flush();
     expect(beats().length).toBe(afterFirstInput);
+    time.advance(1_500);
     time.tick();
     await flush();
-    expect(beats().at(-1)).toEqual({ viewerId: 'me', active: true });
+    // It says how long ago the latest input was, so the host stamps the input time.
+    expect(beats().at(-1)).toEqual({ viewerId: 'me', active: true, idleMs: 1_500 });
     session.stop();
   });
 
@@ -145,7 +152,8 @@ describe('ViewerSession', () => {
     await flush();
     session.noteInput();
     await flush();
-    expect(beats()).toEqual([{ viewerId: 'me', active: true }]);
+    expect(beats()).toEqual([{ viewerId: 'me', active: true, idleMs: 0 }]);
+    acceptState(session, { ...state([viewer('me', 'device-1')]), active: 'me' });
     time.advance(5_000);
     session.noteInput();
     await flush();
@@ -158,13 +166,71 @@ describe('ViewerSession', () => {
     session.stop();
   });
 
+  it('beats at once on input while another viewer is active, at most once a second', async () => {
+    const { session, time, beats } = setup();
+    session.start();
+    await flush();
+    session.noteInput();
+    await flush();
+    expect(beats()).toHaveLength(1);
+    acceptState(session, {
+      ...state([viewer('pc', 'device-2'), viewer('me', 'device-1')]),
+      active: 'pc',
+    });
+    // Within 5 s of other input, yet another viewer is active: beat now.
+    time.advance(1_000);
+    session.noteInput();
+    await flush();
+    expect(beats()).toHaveLength(2);
+    // Throttled to once a second.
+    time.advance(400);
+    session.noteInput();
+    await flush();
+    expect(beats()).toHaveLength(2);
+    time.advance(600);
+    session.noteInput();
+    await flush();
+    expect(beats()).toHaveLength(3);
+    // Once this page is active, input within 5 s waits for the regular beat again.
+    acceptState(session, {
+      ...state([viewer('pc', 'device-2'), viewer('me', 'device-1')]),
+      active: 'me',
+    });
+    time.advance(1_000);
+    session.noteInput();
+    await flush();
+    expect(beats()).toHaveLength(3);
+    session.stop();
+  });
+
+  it('sends an input beat asked for while another beat was in flight once that lands', async () => {
+    const { session, time, beats } = setup();
+    session.start();
+    await flush();
+    acceptState(session, {
+      ...state([viewer('pc', 'device-2'), viewer('me', 'device-1')]),
+      active: 'pc',
+    });
+    time.tick();
+    // The regular beat is in flight (not flushed); input now must not be lost.
+    time.advance(2_000);
+    session.noteInput();
+    await flush();
+    await flush();
+    expect(beats()).toEqual([
+      { viewerId: 'me', active: false },
+      { viewerId: 'me', active: true, idleMs: 0 },
+    ]);
+    session.stop();
+  });
+
   it('hears input from the page', async () => {
     const { session, target, beats } = setup();
     session.start();
     await flush();
     target.fire('keydown');
     await flush();
-    expect(beats()).toEqual([{ viewerId: 'me', active: true }]);
+    expect(beats()).toEqual([{ viewerId: 'me', active: true, idleMs: 0 }]);
     session.stop();
     await flush();
     expect(target.count()).toBe(0);
