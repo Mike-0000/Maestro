@@ -9,6 +9,10 @@ import { releaseAcpChatResourceManager } from './acp-chat-resource-manager';
 import { acpChatTabProvider } from './acp-chat-tab-provider';
 
 const markConversationSeen = vi.hoisted(() => vi.fn());
+const deleteConversation = vi.hoisted(() => vi.fn(async () => undefined));
+const openModal = vi.hoisted(() =>
+  vi.fn(async (): Promise<{ success: boolean }> => ({ success: true }))
+);
 
 vi.mock('@core/features/projects/api/browser/stores/project-selectors', () => ({
   getProjectHostAccess: () => undefined,
@@ -23,8 +27,9 @@ vi.mock('@core/features/terminals/api/browser/pty/pty', () => ({
   },
 }));
 vi.mock('@core/features/conversations/api/browser/client', () => ({
-  getConversationsClient: async () => ({ markConversationSeen }),
+  getConversationsClient: async () => ({ markConversationSeen, deleteConversation }),
 }));
+vi.mock('@core/manifests/browser/modal-api', () => ({ openModal }));
 // Exercise the real provider, tab lifecycle and conversation stores without booting an agent or DOM.
 vi.mock('./acp-chat-store', () => ({
   AcpChatStore: class {
@@ -50,8 +55,8 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-describe('ACP tab notification acknowledgement', () => {
-  it('acknowledges a closed background tab while allowing later attention with no open tabs', async () => {
+describe('closing an ACP tab closes its agent', () => {
+  it('stops and removes an idle agent at once, and a busy one only once confirmed', async () => {
     const records: Conversation[] = ['conversation-1', 'conversation-2'].map((id) => ({
       id,
       projectId: 'project-1',
@@ -79,22 +84,38 @@ describe('ACP tab notification acknowledgement', () => {
       if (!firstTabId || !first) throw new Error('Missing conversation fixture');
       pane.open('acp-chat', { conversationId: 'conversation-2' });
       first.setAwaitingInput('permission_prompt');
-      expect(manager.taskStatus).toBe('awaiting-input');
 
+      // Busy, and the developer says no: the tab and the agent stay.
+      openModal.mockResolvedValueOnce({ success: false });
       pane.requestCloseTab(firstTabId);
-      pane.closeActiveTab();
+      await vi.waitFor(() => expect(openModal).toHaveBeenCalledOnce());
+      await Promise.resolve();
+      expect(pane.resolvedTabs).toHaveLength(2);
+      expect(deleteConversation).not.toHaveBeenCalled();
 
-      expect(pane.resolvedTabs).toHaveLength(0);
-      expect(manager.taskStatus).toBeNull();
-      expect(first.status).toBe('awaiting-input');
+      // Busy, and confirmed: the agent is stopped and leaves Maestro.
+      pane.requestCloseTab(firstTabId);
+      await vi.waitFor(() => expect(pane.resolvedTabs).toHaveLength(1));
       await vi.waitFor(() =>
-        expect(markConversationSeen).toHaveBeenCalledWith({
+        expect(deleteConversation).toHaveBeenCalledWith({
+          projectId: 'project-1',
+          taskId: 'task-1',
           conversationId: 'conversation-1',
         })
       );
+      expect(manager.conversations.has('conversation-1')).toBe(false);
 
-      first.setAwaitingInput('permission_prompt');
-      expect(manager.taskStatus).toBe('awaiting-input');
+      // Idle: no question asked.
+      pane.closeActiveTab();
+      await vi.waitFor(() => expect(pane.resolvedTabs).toHaveLength(0));
+      expect(openModal).toHaveBeenCalledTimes(2);
+      await vi.waitFor(() =>
+        expect(deleteConversation).toHaveBeenLastCalledWith(
+          expect.objectContaining({ conversationId: 'conversation-2' })
+        )
+      );
+      expect(manager.conversations.size).toBe(0);
+      expect(manager.taskStatus).toBeNull();
     } finally {
       pane.dispose();
     }
@@ -146,6 +167,9 @@ describe('ACP tab notification acknowledgement', () => {
       expect(manager.taskStatus).toBe('awaiting-input');
       await Promise.resolve();
       expect(markConversationSeen).not.toHaveBeenCalled();
+      // Only the developer's own close removes the agent.
+      expect(deleteConversation).not.toHaveBeenCalled();
+      expect(manager.conversations.has('conversation-1')).toBe(true);
     } finally {
       layout.dispose();
     }

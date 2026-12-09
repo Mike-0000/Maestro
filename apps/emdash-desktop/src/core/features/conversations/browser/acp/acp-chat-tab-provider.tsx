@@ -19,6 +19,7 @@ import {
   GenericTabDragPreview,
   GenericTabItem,
 } from '@core/primitives/workbench-shell/browser/tabs/tab-bar/generic-tab-item';
+import { confirmCloseAgent } from '../close-agent';
 import { ConversationAgentIcon } from '../conversation-agent-icon';
 import { ConversationStateGlyph } from '../conversation-state-glyph';
 import { AcpChatPanel } from './acp-chat-panel';
@@ -142,6 +143,10 @@ export const acpChatTabProvider: TabProvider<
     const store = manager.acquire(entry.state.conversationId);
     return new AcpChatTabResource(store);
   },
+
+  // Closing the tab closes the agent (see close-agent): one at work is closed only on confirm.
+  onBeforeClose: (entry: TabEntry<AcpChatState>, _resource, ctx: TabViewContext) =>
+    confirmCloseAgent((ctx as TaskTabContext).taskId, entry.state.conversationId),
 
   dispose(entry: TabEntry<AcpChatState>, _resource: AcpChatTabResource, ctx: TabViewContext): void {
     const taskCtx = ctx as TaskTabContext;

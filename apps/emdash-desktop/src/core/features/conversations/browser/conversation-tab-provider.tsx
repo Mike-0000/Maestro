@@ -10,6 +10,7 @@ import type {
 } from '@core/primitives/workbench-shell/browser/tabs/core/tab-provider';
 import { createTabProvider } from '@core/primitives/workbench-shell/browser/tabs/core/tab-provider-registry';
 import { usePaneContext } from '@core/primitives/workbench-shell/browser/tabs/pane-context';
+import { confirmCloseAgent } from './close-agent';
 import { ConversationTabBarItem, ConversationTabBarItemDragPreview } from './conversation-tab-item';
 import { ConversationTabResource } from './conversation-tab-resource';
 import { ConversationsPanel } from './conversations-panel';
@@ -79,6 +80,10 @@ export const conversationTabProvider: TabProvider<
     }
     return new ConversationTabResource(store, taskCtx.taskId, handle);
   },
+
+  // Closing the tab closes the agent (see close-agent): one at work is closed only on confirm.
+  onBeforeClose: (entry: TabEntry<ConversationState>, _resource, ctx: TabViewContext) =>
+    confirmCloseAgent((ctx as TaskTabContext).taskId, entry.state.conversationId),
 
   dispose(
     entry: TabEntry<ConversationState>,
