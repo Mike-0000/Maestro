@@ -2194,6 +2194,24 @@ describe('the board', () => {
     expect(h.session.board.cards.map((card) => card.key)).toEqual(['push-approval']);
   });
 
+  it('moves a chat back to in progress when its agent starts new work', async () => {
+    const h = await following();
+    h.replies.push(
+      says(tool('board_progress', { stage: 'finished', what: 'Login fix' })),
+      says(text('Marked.'))
+    );
+    h.session.send('Mark it.');
+    await h.idle();
+    expect(h.session.board.progress).toMatchObject([{ chatId: 'conv-1', stage: 'finished' }]);
+
+    h.agentIs(working);
+    expect(h.session.board.progress).toEqual([
+      { chatId: 'conv-1', stage: 'in_progress', updatedAt: expect.any(String) },
+    ]);
+    await h.idle();
+    expect(h.saved.at(-1)?.board?.progress[0]?.stage).toBe('in_progress');
+  });
+
   it('refuses a card about a chat it cannot find, and leaves the board as it was', async () => {
     const h = await following();
     h.replies.push(

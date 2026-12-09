@@ -21,12 +21,26 @@ describe('buildBoardView', () => {
     ).board;
     board = putBoardCard(board, { key: 'd', kind: 'decision', title: 'D', chatId: 'c1' }, T).board;
     board = setBoardProgress(board, 'c1', 'pushed', 'Login', T);
-    const view = buildBoardView(board, [row('c1'), row('c2')]);
+    const view = buildBoardView(board, [row('c1', 'done'), row('c2')]);
     expect(view.needsYou.map((card) => card.key)).toEqual(['d']);
     expect(view.updates.map((card) => card.key)).toEqual(['u']);
     expect(view.clear).toBe(false);
     expect(view.rows[0]).toMatchObject({ stage: 'pushed', stageStep: 3, what: 'Login' });
     expect(view.rows[1]).toMatchObject({ stage: null, stageStep: 0, what: null });
+  });
+
+  it("shows an agent at work as in progress over a later stage, without that stage's words", () => {
+    const board = setBoardProgress(emptyBoard(), 'c1', 'finished', 'Login', T);
+    expect(buildBoardView(board, [row('c1', 'working')]).rows[0]).toMatchObject({
+      stage: 'in_progress',
+      stageStep: 1,
+      what: null,
+      lane: 'in_progress',
+    });
+    expect(buildBoardView(board, [row('c1', 'done')]).rows[0]).toMatchObject({
+      stage: 'finished',
+      what: 'Login',
+    });
   });
 
   it('is clear when only updates are up', () => {

@@ -134,13 +134,16 @@ export function buildBoardView(board: ConductorBoard, rows: readonly BoardRow[])
   const needsYou = cards.filter((card) => card.kind !== 'update');
   const views = rows.map((row): BoardRowView => {
     const item = progress.get(row.chatId);
-    const stage = item?.stage ?? null;
+    // An agent at work is in progress, whatever the conductor last said: a later stage was about
+    // the work before this, until the conductor (or the brain) catches up.
+    const stale = row.live.glyph === 'working' && !!item && item.stage !== 'in_progress';
+    const stage = stale ? 'in_progress' : (item?.stage ?? null);
     const lane = laneOf(stage, row.live.glyph);
     return {
       ...row,
       stage,
-      stageStep: item ? BOARD_STAGES.indexOf(item.stage) + 1 : 0,
-      what: item?.what ?? null,
+      stageStep: stage ? BOARD_STAGES.indexOf(stage) + 1 : 0,
+      what: stale ? null : (item?.what ?? null),
       lane,
       laneStep: LANE_IDS.indexOf(lane),
     };

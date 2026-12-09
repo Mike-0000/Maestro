@@ -11,6 +11,7 @@ import {
   normalizeCardKey,
   putBoardCard,
   removeBoardCards,
+  restartBoardChat,
   setBoardProgress,
   sortedBoardCards,
   type ConductorBoard,
@@ -196,5 +197,21 @@ describe('board options', () => {
       T1
     );
     expect(put.board.cards[0]!.options).toEqual(['Yes', 'No']);
+  });
+});
+
+describe('restartBoardChat', () => {
+  const T = '2026-12-08T10:00:00.000Z';
+  const L = '2026-12-08T11:00:00.000Z';
+  it("puts a chat past in progress back in progress, without the old work's words", () => {
+    const board = setBoardProgress(emptyBoard(), 'c1', 'pushed', 'Login fix', T);
+    expect(restartBoardChat(board, 'c1', L).progress).toEqual([
+      { chatId: 'c1', stage: 'in_progress', updatedAt: L },
+    ]);
+  });
+  it('leaves the board as it is for a chat in progress or without a stage', () => {
+    const board = setBoardProgress(emptyBoard(), 'c1', 'in_progress', 'Login fix', T);
+    expect(restartBoardChat(board, 'c1', L)).toBe(board);
+    expect(restartBoardChat(board, 'c2', L)).toBe(board);
   });
 });
