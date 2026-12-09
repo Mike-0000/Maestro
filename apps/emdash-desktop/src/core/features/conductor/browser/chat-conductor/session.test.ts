@@ -2151,3 +2151,165 @@ describe('open_file in a chat conductor session', () => {
     expect(h.files.open).not.toHaveBeenCalled();
   });
 });
+
+describe('the board', () => {
+  it('puts up, replaces and removes cards, sets progress, and saves and shows the board', async () => {
+    const h = await following();
+    h.replies.push(
+      says(
+        tool('board_card', {
+          key: 'push-approval',
+          kind: 'decision',
+          title: 'Push the login fix?',
+          chat: 'Zeus',
+          options: ['Push it', 'Hold'],
+        }),
+        tool('board_card', { key: 'note', kind: 'update', title: 'Tests pass' }),
+        tool('board_progress', { stage: 'finished', what: 'Login fix' })
+      ),
+      says(text('Put it on the board.'))
+    );
+    h.session.send('Where is it?');
+    await h.idle();
+
+    expect(h.session.board.cards.map((card) => card.key)).toEqual(['note', 'push-approval']);
+    expect(h.session.board.cards[1]).toMatchObject({
+      chatId: 'conv-1',
+      options: ['Push it', 'Hold'],
+    });
+    expect(h.session.board.progress).toMatchObject([
+      { chatId: 'conv-1', stage: 'finished', what: 'Login fix' },
+    ]);
+    expect(h.saved.at(-1)?.board?.cards).toHaveLength(2);
+    // Board tools are the conductor's own state: no action rows in the thread.
+    expect(h.kinds()).not.toContain('action');
+
+    h.replies.push(says(tool('board_remove', { keys: ['note'] })), says(text('Tidied.')));
+    h.session.send('Anything else?');
+    await h.idle();
+    // The board as it stood went into that turn's context.
+    const context = lastUserText(h.calls.at(-2)!);
+    expect(context).toContain('[push-approval] decision: "Push the login fix?", about "Zeus"');
+    expect(context).toContain('"Zeus": finished, "Login fix"');
+    expect(h.session.board.cards.map((card) => card.key)).toEqual(['push-approval']);
+  });
+
+  it('refuses a card about a chat it cannot find, and leaves the board as it was', async () => {
+    const h = await following();
+    h.replies.push(
+      says(tool('board_card', { key: 'x', kind: 'attention', title: 'Broke', chat: 'Nobody' })),
+      says(text('Could not.'))
+    );
+    h.session.send('Go.');
+    await h.idle();
+    const results = h.calls.at(-1)!.at(-1)!.content as Anthropic.Beta.BetaToolResultBlockParam[];
+    expect(results[0]!.is_error).toBe(true);
+    expect(h.session.board.cards).toEqual([]);
+  });
+
+  it("sends the developer's answer to a card as their message, and marks the card", async () => {
+    const h = await following();
+    h.replies.push(
+      says(tool('board_card', { key: 'push', kind: 'decision', title: 'Push?', options: ['Yes'] })),
+      says(text('Asked.'))
+    );
+    h.session.send('Ask me.');
+    await h.idle();
+
+    h.replies.push(says(tool('board_remove', { keys: ['push'] })), says(text('Pushing.')));
+    h.session.answerCard('push', 'Yes');
+    expect(h.session.board.cards[0]!.answer).toBe('Yes');
+    await h.idle();
+    expect(lastUserText(h.calls.at(-2)!)).toContain('About the board card "Push?" [push]: Yes');
+    expect(h.session.board.cards).toEqual([]);
+  });
+
+  it('remembers a dismissed card for the next context, and clears the board on reset', async () => {
+    const h = await following();
+    h.replies.push(
+      says(tool('board_card', { key: 'fyi', kind: 'update', title: 'Built' })),
+      says(text('Noted.'))
+    );
+    h.session.send('Go.');
+    await h.idle();
+
+    h.session.dismissCard('fyi');
+    await h.session.flushed();
+    expect(h.saved.at(-1)?.board?.dismissed).toMatchObject([{ key: 'fyi', title: 'Built' }]);
+
+    h.replies.push(says(text('OK.')));
+    h.session.send('Next.');
+    await h.idle();
+    expect(lastUserText(h.calls.at(-1)!)).toContain('[fyi] "Built"');
+
+    await h.session.reset();
+    expect(h.session.board.cards).toEqual([]);
+    expect(h.session.board.dismissed).toEqual([]);
+  });
+
+  it('drops what the board says about a chat that was deleted', async () => {
+    const h = await following();
+    h.replies.push(
+      says(
+        tool('board_card', { key: 'a', kind: 'attention', title: 'Failed', chat: 'Zeus' }),
+        tool('board_progress', { stage: 'in_progress' })
+      ),
+      says(text('Up.'))
+    );
+    h.session.send('Go.');
+    await h.idle();
+    expect(h.session.board.cards).toHaveLength(1);
+
+    vi.mocked(h.agent.chatDeleted).mockReturnValue(true);
+    h.agentIs(null);
+    await h.idle();
+    expect(h.session.board.cards).toEqual([]);
+    expect(h.session.board.progress).toEqual([]);
+  });
+
+  it('loads the board from the saved thread', async () => {
+    const thread = {
+      version: 2 as const,
+      taskId: 'task-1',
+      entries: [],
+      messages: [],
+      notes: '',
+      status: null,
+      autonomy: true,
+      chats: {},
+      lastChatId: null,
+      adopted: [],
+      board: {
+        cards: [
+          {
+            key: 'k',
+            kind: 'update' as const,
+            title: 'Saved',
+            chatId: null,
+            options: [],
+            createdAt: '2026-12-08T10:00:00.000Z',
+            updatedAt: '2026-12-08T10:00:00.000Z',
+          },
+        ],
+        progress: [],
+        dismissed: [],
+      },
+      updatedAt: '2026-12-08T10:00:00.000Z',
+    };
+    const h = harness({ thread });
+    await h.session.load();
+    expect(h.session.board.cards.map((card) => card.title)).toEqual(['Saved']);
+  });
+});
+
+describe('board answers', () => {
+  it('still sends an answer to a card the conductor already took down', async () => {
+    const h = await following();
+    h.replies.push(says(text('Noted.')));
+    h.session.answerCard('gone', 'Push it');
+    await h.idle();
+    expect(lastUserText(h.calls.at(-1)!)).toContain(
+      'About the board card [gone], no longer on the board: Push it'
+    );
+  });
+});

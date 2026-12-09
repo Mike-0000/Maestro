@@ -1,5 +1,6 @@
 import type Anthropic from '@anthropic-ai/sdk';
 import { z } from 'zod';
+import { boardSchema } from './board';
 import { boundDigest, chatDigestSchema } from './digest';
 
 /**
@@ -143,6 +144,11 @@ export const conductorTaskThreadSchema = z.object({
   lastChatId: z.string().nullable(),
   /** Conversations whose own (version 1) thread was taken into this one. */
   adopted: z.array(z.string()),
+  /**
+   * The board the developer sees in place of the thread (see board.ts). Absent in threads saved
+   * before it existed, which read as an empty board.
+   */
+  board: boardSchema.optional(),
   updatedAt: z.string(),
 });
 export type ConductorTaskThread = z.infer<typeof conductorTaskThreadSchema>;

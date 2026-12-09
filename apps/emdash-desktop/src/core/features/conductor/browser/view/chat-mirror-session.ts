@@ -25,6 +25,7 @@ export function buildChatConductorDisplay(session: ChatConductorSession): ChatCo
     chatIds: session.chatIds,
     yolo: session.yolo,
     autonomy: session.autonomy,
+    board: session.board,
   });
   // A long thread of long entries can still pass what the relay takes: the oldest go first.
   let size = JSON.stringify(display).length;
@@ -70,6 +71,8 @@ export function createChatMirrorSession(
     setAutonomy: (on) => void send({ action: 'setAutonomy', on }),
     catchUp: () => void send({ action: 'catchUp' }),
     attach: () => void send({ action: 'attach' }),
+    dismissCard: (key) => void send({ action: 'dismissCard', key }),
+    answerCard: (key, text) => void send({ action: 'answerCard', key, text }),
     dispose: () => {
       stopApplying?.();
       mirror.dispose();

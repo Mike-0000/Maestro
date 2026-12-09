@@ -8,6 +8,18 @@ import {
   type ConductorDecisionRequest,
 } from '@core/primitives/agents/api/conductor-decisions';
 import type { CompletionAnnouncementMode } from '../../api/announcements';
+import {
+  answerBoardCard,
+  boardContextLines,
+  dismissBoardCard,
+  dropBoardChat,
+  emptyBoard,
+  normalizeCardKey,
+  putBoardCard,
+  removeBoardCards,
+  setBoardProgress,
+  type ConductorBoard,
+} from '../../api/chat-conductor/board';
 import { decideBrowserUrl } from '../../api/chat-conductor/browser-policy';
 import { digestFromInput } from '../../api/chat-conductor/digest';
 import {
@@ -104,6 +116,13 @@ const IMAGES_ONLY_TEXT = 'See the attached images.';
 
 /** A message the developer sent that waits for its turn. */
 type DeveloperMessage = { text: string; images: readonly ConductorImage[] };
+
+/** The developer's message for an answer they gave on a board card. */
+export function boardAnswerText(title: string | null, key: string, answer: string): string {
+  return title === null
+    ? `About the board card [${key}], no longer on the board: ${answer}`
+    : `About the board card "${title.replace(/"/g, "'")}" [${key}]: ${answer}`;
+}
 
 /** What the "Catch me up" control asks once the thread already has history. */
 export const CATCH_UP_REQUEST =
@@ -307,6 +326,8 @@ export interface ChatSessionRemote {
   setAutonomy(on: boolean): void;
   catchUp(): void;
   attach(): void;
+  dismissCard(key: string): void;
+  answerCard(key: string, answer: string): void;
   dispose(): void;
 }
 
@@ -321,6 +342,8 @@ export type ChatSessionMirror = {
   readonly chatIds: readonly string[];
   readonly yolo: boolean;
   readonly autonomy: boolean;
+  /** Absent from a brain that predates the board: an empty board then. */
+  readonly board?: ConductorBoard;
 };
 
 export interface ChatConductorPorts {
@@ -530,6 +553,7 @@ const CHAT_TOOLS: ReadonlySet<ChatConductorToolName> = new Set([
   'stop_agent',
   'list_accounts',
   'open_file',
+  'board_progress',
 ]);
 
 /**
@@ -545,6 +569,8 @@ const CHAT_TOOLS: ReadonlySet<ChatConductorToolName> = new Set([
 export class ChatConductorSession {
   entries: ChatConductorEntry[] = [];
   status: ChatConductorStatus | null = null;
+  /** The board the developer sees in place of the thread (board.ts); only the conductor fills it. */
+  board: ConductorBoard = emptyBoard();
   notes = '';
   autonomy: boolean;
   /**
@@ -628,6 +654,7 @@ export class ChatConductorSession {
     makeObservable(this, {
       entries: observable.ref,
       status: observable.ref,
+      board: observable.ref,
       notes: observable,
       autonomy: observable,
       yolo: observable,
@@ -644,6 +671,8 @@ export class ChatConductorSession {
       removeImage: action,
       clearImages: action,
       applyMirror: action,
+      dismissCard: action,
+      answerCard: action,
     });
   }
 
@@ -663,6 +692,7 @@ export class ChatConductorSession {
     }
     this.entries = [...mirror.entries];
     this.status = mirror.status;
+    this.board = mirror.board ?? emptyBoard();
     this.busy = mirror.busy;
     this.activity = mirror.activity;
     this.loaded = mirror.loaded;
@@ -720,6 +750,7 @@ export class ChatConductorSession {
         this.messages = merged.messages;
         this.notes = merged.notes;
         this.status = merged.status;
+        this.board = merged.board ?? emptyBoard();
         // A task with no saved thread starts from the YOLO setting; a saved one keeps its own.
         this.yolo = thread ? merged.yolo === true : (this.ports.defaultYolo?.() ?? false);
         this.autonomy = merged.autonomy || this.yolo;
@@ -871,6 +902,40 @@ export class ChatConductorSession {
     this.pump();
   }
 
+  /**
+   * The developer puts a board card away. The conductor sees it gone, and listed as dismissed, in
+   * its next turn's context; nothing runs for it now.
+   */
+  dismissCard(key: string): void {
+    if (this.disposed || !this.board.cards.some((card) => card.key === key)) return;
+    // Shown at once on a view too; the brain's mirror confirms it.
+    this.board = dismissBoardCard(this.board, key, this.ports.now().toISOString());
+    if (this.remote) {
+      this.remote.dismissCard(key);
+      return;
+    }
+    this.persist();
+  }
+
+  /**
+   * The developer answers a board card, with one of its options or words of their own. The card
+   * stays, marked with the answer, until the conductor takes it down; the answer reaches the
+   * conductor as their message, naming the card.
+   */
+  answerCard(key: string, answer: string): void {
+    const said = answer.trim();
+    const card = this.board.cards.find((item) => item.key === key);
+    if (this.disposed || !said) return;
+    if (card) this.board = answerBoardCard(this.board, key, said);
+    if (this.remote) {
+      if (card) this.remote.answerCard(key, said);
+      return;
+    }
+    // A card the conductor took down while the answer was on its way (from a view): the answer
+    // still reaches it, never dropped.
+    this.send(boardAnswerText(card?.title ?? null, key, said));
+  }
+
   setDraft(text: string): void {
     this.draft = text;
   }
@@ -1001,6 +1066,7 @@ export class ChatConductorSession {
     runInAction(() => {
       this.entries = [];
       this.status = null;
+      this.board = emptyBoard();
       this.notes = '';
     });
     this.dirty = false;
@@ -1073,6 +1139,8 @@ export class ChatConductorSession {
       this.observations.delete(chatId);
       this.pendingEvents.delete(chatId);
       if (this.lastChatId === chatId) this.lastChatId = null;
+      const board = dropBoardChat(this.board, chatId);
+      if (board !== this.board) runInAction(() => (this.board = board));
       this.persist();
       return;
     }
@@ -1602,6 +1670,10 @@ export class ChatConductorSession {
       }),
       unattendedActionsLeft: this.unattendedActionsLeft,
       observations: this.observedFacts(chats),
+      boardLines: boardContextLines(
+        this.board,
+        (chatId) => chats.find((chat) => chat.id === chatId)?.name ?? null
+      ),
     };
   }
 
@@ -2010,6 +2082,60 @@ export class ChatConductorSession {
           ...(create === undefined ? {} : { create }),
         });
       }
+      case 'board_card': {
+        const card = input as ChatConductorToolInput<'board_card'>;
+        let about: ChatInfo | null = null;
+        if (card.chat) {
+          const resolved = this.resolveChat(card.chat);
+          if ('error' in resolved) throw new Error(resolved.error);
+          about = resolved;
+        }
+        const put = putBoardCard(
+          this.board,
+          {
+            key: card.key,
+            kind: card.kind,
+            title: card.title,
+            ...(card.body ? { body: card.body } : {}),
+            chatId: about?.id ?? null,
+            ...(card.options ? { options: card.options } : {}),
+          },
+          this.ports.now().toISOString()
+        );
+        runInAction(() => (this.board = put.board));
+        this.persist();
+        const key = normalizeCardKey(card.key);
+        const evicted = put.evicted
+          ? ` The board was full, so the card "${put.evicted.key}" was taken off: keep fewer cards up.`
+          : '';
+        return `${put.replaced ? 'Card replaced' : 'Card put up'} as "${key}".${evicted}`;
+      }
+      case 'board_remove': {
+        const { keys } = input as ChatConductorToolInput<'board_remove'>;
+        const removed = removeBoardCards(this.board, keys);
+        runInAction(() => (this.board = removed.board));
+        if (removed.removed.length > 0) this.persist();
+        const missing =
+          removed.missing.length > 0
+            ? ` Not on the board: ${removed.missing.map((key) => `"${key}"`).join(', ')}.`
+            : '';
+        return `Removed ${removed.removed.length} ${removed.removed.length === 1 ? 'card' : 'cards'}.${missing}`;
+      }
+      case 'board_progress': {
+        const { stage, what } = input as ChatConductorToolInput<'board_progress'>;
+        runInAction(
+          () =>
+            (this.board = setBoardProgress(
+              this.board,
+              chatId,
+              stage,
+              what,
+              this.ports.now().toISOString()
+            ))
+        );
+        this.persist();
+        return stage === null ? 'Stage cleared.' : 'Progress set.';
+      }
       case 'set_status': {
         const {
           state,
@@ -2089,6 +2215,7 @@ export class ChatConductorSession {
       ),
       lastChatId: this.lastChatId,
       adopted: this.adopted,
+      board: this.board,
       updatedAt: this.ports.now().toISOString(),
     });
   }

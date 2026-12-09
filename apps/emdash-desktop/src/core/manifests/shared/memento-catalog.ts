@@ -2,7 +2,10 @@ import {
   canvasBoardMemento,
   canvasViewMemento,
 } from '@core/features/canvas/contributions/mementos';
-import { chatViewChoiceMemento } from '@core/features/conductor/contributions/mementos';
+import {
+  chatViewChoiceMemento,
+  conductorViewMemento,
+} from '@core/features/conductor/contributions/mementos';
 import {
   acpDraftMemento,
   providerPreferencesMemento,
@@ -52,6 +55,7 @@ export const mementoCatalog: readonly MementoCatalogEntry[] = [
   canvasBoardMemento,
   canvasViewMemento,
   chatViewChoiceMemento,
+  conductorViewMemento,
 ];
 
 export const mementoSweepPolicies = mementoCatalog.flatMap((definition) =>

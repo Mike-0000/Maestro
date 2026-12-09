@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { boardSchema } from './chat-conductor/board';
 import {
   CONDUCTOR_IMAGE_TYPES,
   MAX_CONDUCTOR_IMAGE_BYTES,
@@ -82,6 +83,8 @@ export const chatViewActions = [
   'setAutonomy',
   'catchUp',
   'attach',
+  'dismissCard',
+  'answerCard',
 ] as const;
 export type ChatViewAction = (typeof chatViewActions)[number];
 
@@ -129,6 +132,8 @@ export const conductorViewCommandSchema = z.discriminatedUnion('type', [
     text: z.string().max(100_000).optional(),
     images: z.array(conductorImageSchema).max(MAX_CONDUCTOR_IMAGES).optional(),
     on: z.boolean().optional(),
+    /** The board card a `dismissCard` or `answerCard` is about. */
+    key: z.string().min(1).max(100).optional(),
   }),
 ]);
 export type ConductorViewCommand = z.infer<typeof conductorViewCommandSchema>;
@@ -254,6 +259,8 @@ export const chatConductorDisplaySchema = z.object({
   chatIds: z.array(z.string()),
   yolo: z.boolean(),
   autonomy: z.boolean(),
+  /** Absent from a brain that predates the board. */
+  board: boardSchema.optional(),
 });
 export type ChatConductorDisplay = z.infer<typeof chatConductorDisplaySchema>;
 

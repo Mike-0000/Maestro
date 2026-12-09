@@ -118,6 +118,8 @@ export type ChatFacts = {
   unattendedActionsLeft: number;
   /** The observer's running summary of each chat it has seen act (observer.ts). */
   observations?: readonly { name: string; observation: ChatObservation }[];
+  /** The developer's board as it stands, as `boardContextLines` writes it (board.ts). */
+  boardLines?: readonly string[];
 };
 
 const CONTEXT_TAG = /<\/?context\b[^>]*>/gi;
@@ -187,6 +189,7 @@ export function chatContextBlock(facts: ChatFacts): string {
     facts.status
       ? `Status shown to the developer: ${facts.status.state}, "${oneLine(facts.status.headline)}"`
       : 'Status shown to the developer: none set',
+    ...(facts.boardLines ?? []).map(inContext),
     notes ? `Your notes:\n${notes}` : 'Your notes: none yet',
     ...observerLines(facts),
     '</context>',

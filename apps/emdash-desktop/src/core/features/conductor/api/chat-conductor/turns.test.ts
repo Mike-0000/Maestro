@@ -74,6 +74,9 @@ describe('chat conductor tools', () => {
       'post_digest',
       'search_chat',
       'open_file',
+      'board_card',
+      'board_remove',
+      'board_progress',
     ]);
     for (const tool of tools) {
       expect(tool.input_schema.type).toBe('object');
