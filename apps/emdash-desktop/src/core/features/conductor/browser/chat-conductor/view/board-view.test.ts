@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { emptyBoard, putBoardCard, setBoardProgress } from '../../../api/chat-conductor/board';
 import type { ChatConductorEntry } from '../../../api/chat-conductor/thread';
-import { buildBoardView, latestExchange, type BoardRow } from './board-view';
+import { buildBoardView, laneOf, latestExchange, quietLine, type BoardRow } from './board-view';
 
 const T = '2026-12-08T10:00:00.000Z';
 const row = (chatId: string, glyph: BoardRow['live']['glyph'] = 'working'): BoardRow => ({
@@ -36,6 +36,86 @@ describe('buildBoardView', () => {
       T
     ).board;
     expect(buildBoardView(board, []).clear).toBe(true);
+  });
+
+  it('puts every chat at one stop of the delivery line, in the line’s order', () => {
+    let board = setBoardProgress(emptyBoard(), 'c1', 'finished', 'Login', T);
+    board = setBoardProgress(board, 'c4', 'in_progress', undefined, T);
+    const view = buildBoardView(board, [
+      row('c1', 'done'),
+      row('c2', 'working'),
+      row('c3', 'idle'),
+      row('c4', 'working'),
+    ]);
+    expect(view.lanes.map((lane) => lane.id)).toEqual([
+      'standby',
+      'in_progress',
+      'finished',
+      'pushed',
+      'live',
+    ]);
+    expect(view.lanes.map((lane) => lane.rows.map((item) => item.chatId))).toEqual([
+      ['c3'],
+      ['c2', 'c4'],
+      ['c1'],
+      [],
+      [],
+    ]);
+    expect(view.rows.map((item) => item.lane)).toEqual([
+      'finished',
+      'in_progress',
+      'standby',
+      'in_progress',
+    ]);
+    // A stave's note stands on the bar of its stop; standing by is before the first bar.
+    expect(view.rows.map((item) => item.laneStep)).toEqual([2, 1, 0, 1]);
+  });
+
+  it('inks the line as far as any work has got, and moves it where an agent is working', () => {
+    let board = setBoardProgress(emptyBoard(), 'c1', 'pushed', undefined, T);
+    board = setBoardProgress(board, 'c2', 'in_progress', undefined, T);
+    const view = buildBoardView(board, [row('c1', 'done'), row('c2', 'working')]);
+    // Standing by is before the line starts: it is never ground covered.
+    expect(view.lanes.map((lane) => lane.reached)).toEqual([false, true, true, true, false]);
+    expect(view.lanes.map((lane) => lane.flowing)).toEqual([false, true, false, false, false]);
+    expect(buildBoardView(emptyBoard(), [row('c1', 'idle')]).lanes.some((l) => l.reached)).toBe(
+      false
+    );
+  });
+});
+
+describe('laneOf', () => {
+  it('follows the stage the conductor gave, whatever the agent is doing', () => {
+    expect(laneOf('live', 'working')).toBe('live');
+    expect(laneOf('finished', 'idle')).toBe('finished');
+  });
+
+  it('without a stage, puts a busy agent in progress and any other on standby', () => {
+    expect(laneOf(null, 'working')).toBe('in_progress');
+    expect(laneOf(null, 'needs-you')).toBe('in_progress');
+    expect(laneOf(null, 'idle')).toBe('standby');
+    expect(laneOf(null, 'done')).toBe('standby');
+    expect(laneOf(null, 'unread')).toBe('standby');
+    expect(laneOf(null, 'error')).toBe('standby');
+  });
+});
+
+describe('quietLine', () => {
+  const marks = (...glyphs: BoardRow['live']['glyph'][]) =>
+    glyphs.map((glyph) => ({ live: { label: '', glyph } }));
+
+  it('counts the agents at work', () => {
+    expect(quietLine(marks('working', 'idle', 'done'))).toBe('1 of 3 agents is working.');
+    expect(quietLine(marks('working', 'working', 'unread'))).toBe('2 of 3 agents are working.');
+    expect(quietLine(marks('working', 'working'))).toBe('All 2 agents are working.');
+    expect(quietLine(marks('working'))).toBe('The agent is working.');
+  });
+
+  it('says so when none is, and nothing when that would hide a stopped agent', () => {
+    expect(quietLine(marks('idle', 'done', 'unread'))).toBe('No agent is working.');
+    expect(quietLine(marks('idle', 'needs-you'))).toBeNull();
+    expect(quietLine(marks('error'))).toBeNull();
+    expect(quietLine([])).toBeNull();
   });
 });
 

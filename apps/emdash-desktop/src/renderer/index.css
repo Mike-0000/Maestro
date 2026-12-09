@@ -1063,3 +1063,636 @@
     pointer-events: auto !important;
   }
 }
+
+/* ── Conductor board ─────────────────────────────────────────────────────────
+   Marks and motion for the Conductor tab's board
+   (src/core/features/conductor/browser/chat-conductor/board-panel.tsx): the dot
+   grid it sits on, the colours a card draws itself from (paper, and ink for the
+   one that waits on the developer), the keys of a decision, the beam round the
+   card in ink, the score's dotted staves and the light that runs along them where
+   an agent is working, the ping round a mark that asks for the developer, and the
+   emblem of a clear board. The board is the one screen that breaks the house
+   rules of "only the working glyph moves" and "no filled panels", on purpose;
+   every loop here still stops under reduced motion and leaves a still mark that
+   says the same thing. */
+@layer components {
+  /* The canvas: a dot grid behind the board that fades out towards its edges, and whose dots
+     come up in ink around the pointer. */
+  .cboard-grid {
+    position: relative;
+    isolation: isolate;
+  }
+
+  .cboard-grid::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    pointer-events: none;
+    background-image: radial-gradient(
+      circle,
+      color-mix(in oklab, var(--foreground) 14%, transparent) 1px,
+      transparent 1.4px
+    );
+    background-size: 1.375rem 1.375rem;
+    background-position: center top;
+    mask-image: radial-gradient(ellipse 90% 80% at 50% 38%, #000 8%, transparent 78%);
+  }
+
+  /* The same dots in ink, shown only round the pointer: the board sets --cboard-x / --cboard-y
+     on this element itself, so moving the pointer restyles nothing else. */
+  .cboard-grid-light {
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    pointer-events: none;
+    opacity: 0;
+    background-image: radial-gradient(
+      circle,
+      color-mix(in oklab, var(--foreground) 36%, transparent) 1px,
+      transparent 1.4px
+    );
+    background-size: 1.375rem 1.375rem;
+    background-position: center top;
+    mask-image: radial-gradient(
+      9rem circle at var(--cboard-x, -100rem) var(--cboard-y, -100rem),
+      #000,
+      transparent 75%
+    );
+    transition: opacity 400ms ease;
+  }
+
+  .cboard-grid:hover > .cboard-grid-light {
+    opacity: 1;
+  }
+
+  /* The stage scrolls out under soft edges: its cards fade, and the canvas behind them (the
+     dots, the lines down to the score) shows through instead of being washed over. */
+  .cboard-stage {
+    /* It scrolls one way: a card on its way out must never push it sideways. */
+    overflow-x: hidden;
+    mask-image: linear-gradient(
+      to bottom,
+      transparent,
+      #000 0.75rem,
+      #000 calc(100% - 1.5rem),
+      transparent
+    );
+  }
+
+  /* The band of staves under the stage does the same at its foot, once it is tall enough to
+     scroll: until then only its own padding is there to fade. */
+  .cboard-band {
+    mask-image: linear-gradient(to bottom, #000 calc(100% - 0.875rem), transparent);
+  }
+
+  /* The one line a clear board says, a step over the app's hero line where the board is wide:
+     with nothing else on the canvas it has to hold it. */
+  .cboard-headline {
+    font-size: clamp(1.625rem, 1.15rem + 1.5cqi, 2.125rem);
+    line-height: 1.15;
+    font-weight: 500;
+    letter-spacing: -0.02em;
+  }
+
+  /* What the hero card asks: the app's "one line that matters most", and larger once the card
+     has the room. */
+  .cboard-question {
+    font-size: var(--text-xl);
+    line-height: 1.3;
+    font-weight: 500;
+    letter-spacing: -0.01em;
+  }
+
+  @container card (min-width: 30rem) {
+    .cboard-question {
+      font-size: var(--text-2xl);
+      line-height: 1.22;
+      letter-spacing: -0.018em;
+    }
+  }
+
+  /* A card's colours. Paper is the app's card. Ink is its inverse (the page's ink as the sheet,
+     its paper as the type): the kit's filled "needs you" mark at the size of a card. The parts
+     of a card read these, so one markup serves both and a card turns from ink to paper in one
+     transition when it is answered. */
+  .cboard-card {
+    --card-bg: var(--em-surface-emphasis);
+    --card-fg: var(--foreground);
+    --card-body: var(--foreground-body);
+    --card-muted: var(--foreground-muted);
+    --card-passive: var(--foreground-passive);
+    --card-edge: var(--border-subtle);
+    --card-edge-hot: var(--border-1);
+    --card-line: var(--border-1);
+    --card-well: color-mix(in oklab, var(--foreground) 7%, transparent);
+    --card-field: var(--em-surface);
+    --card-light: color-mix(in oklab, var(--foreground) 7%, transparent);
+    --key-bg: var(--em-surface);
+    --key-fg: var(--foreground);
+    --key-edge: var(--border-1);
+    --key-bg-hot: var(--foreground);
+    --key-fg-hot: var(--background);
+    --key-edge-hot: var(--foreground);
+    background-color: var(--card-bg);
+    color: var(--card-fg);
+    border-color: var(--card-edge);
+    transition:
+      background-color 350ms ease,
+      color 350ms ease,
+      border-color 200ms ease,
+      box-shadow 200ms ease;
+  }
+
+  .cboard-card[data-hot] {
+    border-color: var(--card-edge-hot);
+    box-shadow: var(--em-shadow-md);
+  }
+
+  .cboard-card[data-tone='ink'] {
+    --card-bg: var(--foreground);
+    --card-fg: var(--background);
+    --card-body: color-mix(in oklab, var(--background) 82%, var(--foreground));
+    --card-muted: color-mix(in oklab, var(--background) 66%, var(--foreground));
+    --card-passive: color-mix(in oklab, var(--background) 54%, var(--foreground));
+    --card-edge: var(--card-bg);
+    --card-edge-hot: var(--card-bg);
+    --card-line: color-mix(in oklab, var(--background) 26%, transparent);
+    --card-well: color-mix(in oklab, var(--background) 11%, transparent);
+    --card-field: var(--card-well);
+    --card-light: color-mix(in oklab, var(--background) 9%, transparent);
+    --key-bg: var(--background);
+    --key-fg: var(--foreground);
+    --key-edge: transparent;
+    --key-bg-hot: var(--background);
+    --key-fg-hot: var(--foreground);
+    --key-edge-hot: transparent;
+    /* A little light from the top left, so a sheet that dark has a surface. */
+    background-image: radial-gradient(
+      120% 130% at 0% 0%,
+      color-mix(in oklab, var(--background) 10%, transparent),
+      transparent 62%
+    );
+    box-shadow: var(--em-shadow-md);
+  }
+
+  /* In the dark theme the inverse is a sheet of paper under a lamp: bright and a touch warm
+     against the cool dark of the board, lit from above, with its light spilling a little onto
+     the canvas round it. A flat grey a step off white reads as a disabled block instead. */
+  .emdark .cboard-card[data-tone='ink'] {
+    --card-bg: oklch(0.972 0.008 88);
+    --card-line: color-mix(in oklab, var(--background) 24%, transparent);
+    --card-well: color-mix(in oklab, var(--background) 7%, transparent);
+    background-image: linear-gradient(to bottom, oklch(1 0 0 / 0.75), transparent 60%);
+    box-shadow:
+      0 18px 44px -18px oklch(0 0 0 / 0.85),
+      0 0 90px -20px color-mix(in oklab, var(--card-bg) 30%, transparent);
+  }
+
+  .cboard-card[data-tone='ink'] code {
+    background-color: var(--card-well);
+    color: var(--card-fg);
+  }
+
+  /* Beside a rail, the hero spans the rail's rows and one spare row after them. Extra height in
+     a spanning cell goes to its flexible rows only, so a hero taller than the rail fills the
+     spare row and leaves the rail's rows as tall as their cards. */
+  @container stage (min-width: 52rem) {
+    .cboard-cells[data-spare] {
+      grid-template-rows: repeat(var(--cboard-rail-rows), auto) 1fr;
+    }
+  }
+
+  /* A card on its way out is lifted out of the stage's grid and held by offsets from the grid's
+     corner. It has to let go of its cell first, or the offsets are counted from the cell. */
+  .cboard-cells [data-motion-pop-id] {
+    grid-area: auto !important;
+    min-height: 0 !important;
+  }
+
+  /* An attention card's edge: hazard hatching in the card's own ink. */
+  .cboard-hatch {
+    position: absolute;
+    inset-block: 0;
+    left: 0;
+    width: 0.4375rem;
+    background-image: repeating-linear-gradient(
+      -45deg,
+      color-mix(in oklab, var(--card-fg) 38%, transparent) 0 2px,
+      transparent 2px 6px
+    );
+  }
+
+  /* A decision's key: one answer, a whole row to press. Its ring fills under the pointer the
+     way the answer is ticked once given; on paper the key itself turns to ink as well. */
+  .cboard-key {
+    background-color: var(--key-bg);
+    color: var(--key-fg);
+    border: 1px solid var(--key-edge);
+    transition:
+      background-color 150ms ease,
+      color 150ms ease,
+      border-color 150ms ease,
+      box-shadow 150ms ease,
+      scale 150ms ease;
+  }
+
+  .cboard-key:hover:not(:disabled),
+  .cboard-key:focus-visible {
+    background-color: var(--key-bg-hot);
+    color: var(--key-fg-hot);
+    border-color: var(--key-edge-hot);
+    box-shadow: 0 0 0 3px color-mix(in oklab, var(--card-fg) 22%, transparent);
+  }
+
+  .cboard-key:active:not(:disabled) {
+    scale: 0.98;
+  }
+
+  /* With nowhere for an answer to go, the keys are there to read: outlines, not buttons. */
+  .cboard-key:disabled {
+    background-color: transparent;
+    color: var(--card-muted);
+    border-color: var(--card-line);
+    border-style: dashed;
+  }
+
+  .cboard-key-mark {
+    box-sizing: border-box;
+    flex: none;
+    width: 0.625rem;
+    height: 0.625rem;
+    border: 1.5px solid color-mix(in oklab, currentColor 45%, transparent);
+    border-radius: 9999px;
+    transition:
+      background-color 150ms ease,
+      border-color 150ms ease;
+  }
+
+  .cboard-key:hover:not(:disabled) > .cboard-key-mark,
+  .cboard-key:focus-visible > .cboard-key-mark {
+    border-color: currentColor;
+    background-color: currentColor;
+  }
+
+  /* A soft light under the pointer; the element sets --spot-x / --spot-y as it moves. */
+  .cboard-spot::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    pointer-events: none;
+    opacity: 0;
+    background: radial-gradient(
+      18rem circle at var(--spot-x, 50%) var(--spot-y, 0%),
+      var(--card-light, color-mix(in oklab, var(--foreground) 7%, transparent)),
+      transparent 70%
+    );
+    transition: opacity 250ms ease;
+  }
+
+  .cboard-spot:hover::before {
+    opacity: 1;
+  }
+
+  /* The beam: a streak of the accent that travels the border of the card in ink, the one that
+     waits on the developer. The ring is cut with a mask, and the streak rides the border's own
+     path. It goes round three times when the card comes up, slows on the last lap, and comes
+     to rest at the head of the card: a board that only waits does not keep moving, and the
+     card keeps its mark. */
+  .cboard-beam {
+    position: absolute;
+    inset: -1px;
+    border: 2px solid transparent;
+    border-radius: inherit;
+    pointer-events: none;
+    mask-image: linear-gradient(transparent, transparent), linear-gradient(#000, #000);
+    mask-clip: padding-box, border-box;
+    mask-composite: intersect;
+  }
+
+  .cboard-beam::after {
+    content: '';
+    position: absolute;
+    width: 12rem;
+    aspect-ratio: 1;
+    background: linear-gradient(
+      to left,
+      var(--accent),
+      color-mix(in oklab, var(--accent) 35%, transparent) 45%,
+      transparent
+    );
+    offset-path: rect(0 auto auto 0 round 1rem);
+    offset-distance: 0%;
+    animation: cboard-travel 18s both;
+  }
+
+  /* Two laps at one speed and a third that slows from that speed to a stop. The path is closed,
+     so the end of a lap is the start of the next. */
+  @keyframes cboard-travel {
+    0% {
+      offset-distance: 0%;
+      animation-timing-function: linear;
+    }
+    27.77% {
+      offset-distance: 100%;
+      animation-timing-function: step-start;
+    }
+    27.78% {
+      offset-distance: 0%;
+      animation-timing-function: linear;
+    }
+    55.55% {
+      offset-distance: 100%;
+      animation-timing-function: step-start;
+    }
+    55.56% {
+      offset-distance: 0%;
+      animation-timing-function: cubic-bezier(0.25, 0.4, 0.3, 1);
+    }
+    100% {
+      offset-distance: 100%;
+    }
+  }
+
+  /* A line from a card to its chat's note comes up once the two have arrived: it follows them
+     in from the first frame, but unseen until then. */
+  .cboard-tether {
+    animation: cboard-tether-in 450ms ease 380ms backwards;
+  }
+
+  @keyframes cboard-tether-in {
+    from {
+      opacity: 0;
+    }
+  }
+
+  /* A stave where no work has come yet: a dotted line. */
+  .cboard-dots {
+    height: 1px;
+    background-image: repeating-linear-gradient(
+      90deg,
+      color-mix(in oklab, var(--foreground) 34%, transparent) 0 2px,
+      transparent 2px 6px
+    );
+  }
+
+  /* The two ends of the line the agents rest on: it comes out of the canvas and goes back. */
+  .cboard-dots-in {
+    mask-image: linear-gradient(to right, transparent, #000);
+  }
+
+  .cboard-dots-out {
+    mask-image: linear-gradient(to left, transparent, #000);
+  }
+
+  /* The score's measures. The head of a stave (an agent's name) takes a share of the board,
+     within limits; every stave then opens with a short lead-in before its first bar. */
+  .cboard-score {
+    --cboard-label: clamp(8.5rem, 17%, 12.5rem);
+    --cboard-lead: 1.75rem;
+  }
+
+  /* The inked part of a stave: it rules itself in when the board opens, and grows when the
+     conductor moves the work on. */
+  .cboard-rule {
+    transition: width 800ms cubic-bezier(0.22, 1, 0.36, 1);
+    animation: cboard-rule-in 900ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+  }
+
+  @keyframes cboard-rule-in {
+    from {
+      clip-path: inset(0 100% 0 0);
+    }
+    to {
+      clip-path: inset(0);
+    }
+  }
+
+  /* A note on a stave: it lands once the line has reached it, and slides along the stave when
+     the conductor moves the work on. */
+  .cboard-note {
+    transition:
+      left 800ms cubic-bezier(0.22, 1, 0.36, 1),
+      border-color 200ms ease,
+      box-shadow 200ms ease;
+    animation: cboard-note-in 450ms cubic-bezier(0.22, 1, 0.36, 1) 380ms backwards;
+  }
+
+  @keyframes cboard-note-in {
+    from {
+      opacity: 0;
+      scale: 0.9;
+    }
+  }
+
+  /* The glint: accent light moving left to right along a line where work is under way. */
+  .cboard-flow {
+    overflow: hidden;
+    pointer-events: none;
+  }
+
+  .cboard-flow::after {
+    content: '';
+    position: absolute;
+    inset-block: 0;
+    left: 0;
+    width: 42%;
+    background: linear-gradient(90deg, transparent, var(--accent) 72%, transparent);
+    animation: cboard-flow 2.4s cubic-bezier(0.5, 0, 0.4, 1) infinite;
+    animation-delay: inherit;
+  }
+
+  @keyframes cboard-flow {
+    from {
+      transform: translateX(-110%);
+    }
+    to {
+      transform: translateX(260%);
+    }
+  }
+
+  /* The ping: a ring that leaves a mark and fades, in the mark's own colour. It goes out three
+     times when the mark comes up and then stays away: the mark itself is what waits. */
+  .cboard-ping {
+    position: relative;
+  }
+
+  .cboard-ping::after {
+    content: '';
+    position: absolute;
+    inset: var(--cboard-ping-inset, 0);
+    border: 1px solid var(--cboard-ping-color, currentColor);
+    border-radius: 9999px;
+    pointer-events: none;
+    opacity: 0;
+    animation: cboard-ping 2.6s cubic-bezier(0, 0, 0.2, 1) 3;
+  }
+
+  @keyframes cboard-ping {
+    0% {
+      transform: scale(1);
+      opacity: 0.7;
+    }
+    75%,
+    100% {
+      transform: scale(3.2);
+      opacity: 0;
+    }
+  }
+
+  /* The emblem of a clear board: rings that breathe out twice when the board's state changes
+     and then leave it still, a ring of arcs (one an agent) that comes up arc by arc, a tick that
+     draws itself once. Only work under way keeps moving: the arc of an agent at work glows, and
+     while the conductor works a dot orbits the ring in a glow. */
+  .cboard-halo {
+    transform-box: fill-box;
+    transform-origin: center;
+    vector-effect: non-scaling-stroke;
+    opacity: 0;
+    animation: cboard-halo 5.2s cubic-bezier(0.2, 0.5, 0.3, 1) 2;
+  }
+
+  @keyframes cboard-halo {
+    0% {
+      transform: scale(1);
+      opacity: 0.5;
+    }
+    100% {
+      transform: scale(2.2);
+      opacity: 0;
+    }
+  }
+
+  .cboard-arc {
+    animation: cboard-arc-in 600ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+  }
+
+  @keyframes cboard-arc-in {
+    from {
+      opacity: 0;
+    }
+  }
+
+  .cboard-arc-live {
+    animation:
+      cboard-arc-in 600ms cubic-bezier(0.22, 1, 0.36, 1) backwards,
+      cboard-arc-live 1.8s ease-in-out 600ms infinite;
+  }
+
+  @keyframes cboard-arc-live {
+    0%,
+    100% {
+      stroke-opacity: 1;
+    }
+    50% {
+      stroke-opacity: 0.4;
+    }
+  }
+
+  .cboard-draw {
+    stroke-dasharray: 1;
+    stroke-dashoffset: 1;
+    animation: cboard-draw 0.9s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  }
+
+  @keyframes cboard-draw {
+    to {
+      stroke-dashoffset: 0;
+    }
+  }
+
+  .cboard-orbit {
+    transform-box: view-box;
+    transform-origin: center;
+    animation: cboard-spin 3.2s linear infinite;
+  }
+
+  @keyframes cboard-spin {
+    to {
+      transform: rotate(360deg);
+    }
+  }
+
+  .cboard-glow {
+    background: radial-gradient(
+      closest-side,
+      color-mix(in oklab, var(--accent) 18%, transparent),
+      transparent
+    );
+    animation: cboard-breathe 3.6s ease-in-out infinite;
+  }
+
+  @keyframes cboard-breathe {
+    0%,
+    100% {
+      transform: scale(0.94);
+      opacity: 0.55;
+    }
+    50% {
+      transform: scale(1.05);
+      opacity: 1;
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    /* A still ring of the accent in place of the travelling streak. */
+    .cboard-beam {
+      border-color: color-mix(in oklab, var(--accent) 70%, transparent);
+      mask-image: none;
+    }
+
+    .cboard-beam::after,
+    .cboard-ping::after {
+      display: none;
+    }
+
+    .cboard-card,
+    .cboard-key,
+    .cboard-key-mark {
+      transition: none;
+    }
+
+    .cboard-rule,
+    .cboard-tether {
+      transition: none;
+      animation: none;
+    }
+
+    .cboard-note {
+      transition:
+        border-color 200ms ease,
+        box-shadow 200ms ease;
+      animation: none;
+    }
+
+    /* The line under way is lit along its whole length. */
+    .cboard-flow::after {
+      width: 100%;
+      opacity: 0.7;
+      background: var(--accent);
+      animation: none;
+    }
+
+    .cboard-halo {
+      transform: scale(1.6);
+      opacity: 0.22;
+      animation: none;
+    }
+
+    .cboard-arc,
+    .cboard-arc-live {
+      animation: none;
+    }
+
+    .cboard-draw {
+      stroke-dashoffset: 0;
+      animation: none;
+    }
+
+    .cboard-orbit,
+    .cboard-glow {
+      animation: none;
+    }
+  }
+}

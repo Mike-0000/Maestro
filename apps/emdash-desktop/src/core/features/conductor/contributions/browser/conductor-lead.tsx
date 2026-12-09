@@ -98,6 +98,7 @@ function boardRows(taskId: string, chatIds: readonly string[]): BoardRow[] {
         providerLabel: spokenProviderLabel(entry.providerId),
         live: liveState(entry),
         summary: entry.status === 'completed' ? entry.completionSummary : null,
+        helpers: entry.subAgents?.length || entry.backgroundAgents || 0,
       };
     });
 }
@@ -232,6 +233,7 @@ export const ConductorLeadContent = observer(function ConductorLeadContent() {
             autoFocus={onScreen && taskView.focusedRegion === 'main'}
             onFocus={onFocus}
             rows={boardRows(taskId, session.chatIds)}
+            diffStat={task ? <TaskGitDiffStats task={task} /> : null}
             onOpenChat={(id) => void taskView.openConversation(id)}
             onShowThread={() => setView('chat')}
           />
