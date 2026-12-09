@@ -440,6 +440,38 @@ describe('ConductorBoardPanel', () => {
     expect(calls).toEqual(['thread']);
   });
 
+  it('opens up a long answer so it can be read in full, and folds it again', async () => {
+    const long = Array.from({ length: 30 }, (_, i) => `Paragraph ${i + 1} of the answer.`).join(
+      '\n\n'
+    );
+    const session = new FakeSession({
+      entries: [
+        { kind: 'developer', id: 'd1', at: ago(60), text: 'Walk me through it.' },
+        { kind: 'conductor', id: 'c1', at: ago(50), text: long },
+      ],
+    });
+    const { host } = mount(session);
+    const answer = host.querySelector<HTMLElement>('[data-testid="conductor-answer"]')!;
+    await vi.waitFor(() => expect(button(host, 'Read the whole answer')).toBeTruthy());
+    const folded = answer.clientHeight;
+    act(() => button(host, 'Read the whole answer')!.click());
+    await vi.waitFor(() => expect(answer.clientHeight).toBeGreaterThan(folded));
+    expect(answer.textContent).toContain('Paragraph 30 of the answer.');
+    act(() => button(host, 'Show less')!.click());
+    expect(button(host, 'Read the whole answer')).toBeTruthy();
+  });
+
+  it('offers no opening up for a short answer', () => {
+    const session = new FakeSession({
+      entries: [
+        { kind: 'developer', id: 'd1', at: ago(60), text: 'Pushed?' },
+        { kind: 'conductor', id: 'c1', at: ago(50), text: 'Yes.' },
+      ],
+    });
+    const { host } = mount(session);
+    expect(button(host, 'Read the whole answer')).toBeFalsy();
+  });
+
   it('says why nothing new reaches the board when the conductor cannot run', () => {
     const { host } = mount(new FakeSession({ board: busyBoard() }), { ready: false });
     expect(host.textContent).toContain('The conductor has no API key');

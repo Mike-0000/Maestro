@@ -17,6 +17,7 @@ import {
   normalizeCardKey,
   putBoardCard,
   removeBoardCards,
+  restartBoardChat,
   setBoardProgress,
   type ConductorBoard,
 } from '../../api/chat-conductor/board';
@@ -1153,6 +1154,14 @@ export class ChatConductorSession {
     }
     // Every change of a chat's state updates its summary: what the agent did up to now.
     void this.observeChat(chatId);
+    if (snapshot.status === 'working') {
+      // New work: a finished, pushed or live stage was about the work before it.
+      const board = restartBoardChat(this.board, chatId, this.ports.now().toISOString());
+      if (board !== this.board) {
+        runInAction(() => (this.board = board));
+        this.persist();
+      }
+    }
     const restored = state.restored;
     state.restored = false;
     const signal = agentEventSignal(snapshot);

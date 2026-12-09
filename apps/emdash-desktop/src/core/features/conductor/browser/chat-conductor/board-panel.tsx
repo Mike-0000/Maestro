@@ -80,7 +80,31 @@ function Zone({ label, count, children }: { label: string; count: number; childr
   );
 }
 
-/** The developer's last message and the conductor's answer, over the composer for a while. */
+/** How tall the answer stands before it is opened up: a few paragraphs, not the whole board. */
+const ANSWER_FOLDED = 'min(13rem, 30vh)';
+/** Opened up: most of the pane, still leaving the composer and a strip of the board in view. */
+const ANSWER_OPEN = 'min(44rem, 62vh)';
+
+/** True while the element's content is taller than the element itself. */
+function useOverflowing(element: HTMLElement | null): boolean {
+  const [overflowing, setOverflowing] = useState(false);
+  useEffect(() => {
+    if (!element) return;
+    const measure = () => setOverflowing(element.scrollHeight > element.clientHeight + 2);
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    for (const child of Array.from(element.children)) observer.observe(child);
+    return () => observer.disconnect();
+  }, [element]);
+  return overflowing;
+}
+
+/**
+ * The developer's last message and the conductor's answer, over the composer for a while. A long
+ * answer shows its start with a fade and opens up to most of the pane, scrolling inside, so it
+ * can be read in full without leaving the board.
+ */
 const LatestExchange = observer(function LatestExchange({
   session,
   nowMs,
@@ -92,16 +116,27 @@ const LatestExchange = observer(function LatestExchange({
 }) {
   const openLink = useMarkdownLinkOpener();
   const [hidden, setHidden] = useState<string | null>(null);
+  const [openFor, setOpenFor] = useState<string | null>(null);
+  const [answerBox, setAnswerBox] = useState<HTMLDivElement | null>(null);
+  const overflowing = useOverflowing(answerBox);
   const exchange = latestExchange(session.entries, nowMs);
   if (!exchange || hidden === exchange.developer.id) return null;
   const last = exchange.replies.at(-1);
+  // Opened for one answer only: the next one starts folded again.
+  const open = last !== undefined && openFor === last.id;
+  const canOpen = open || overflowing;
   return (
     <section
       aria-label="Your last message"
       className="mb-2 rounded-lg border border-border-subtle bg-surface-emphasis px-4 py-3 shadow-sm motion-safe:animate-in motion-safe:duration-300 motion-safe:fade-in motion-safe:slide-in-from-bottom-2"
     >
       <div className="flex items-start gap-2">
-        <p className="min-w-0 flex-1 truncate text-xs text-foreground-muted">
+        <p
+          className={cn(
+            'min-w-0 flex-1 text-xs text-foreground-muted',
+            open ? 'line-clamp-4 whitespace-pre-wrap' : 'truncate'
+          )}
+        >
           <span className="text-foreground-passive">You: </span>
           {exchange.developer.text}
         </p>
@@ -122,16 +157,45 @@ const LatestExchange = observer(function LatestExchange({
         </Button>
       </div>
       {last ? (
-        <div
-          className={cn(
-            'mt-1.5 max-h-24 overflow-y-auto text-sm select-text',
-            last.kind === 'error' ? 'text-foreground-warning' : 'text-foreground-body'
-          )}
-        >
-          <div className="-mb-2">
-            <Markdown content={withoutImages(last.text)} variant="compact" onOpenLink={openLink} />
+        <>
+          <div
+            ref={setAnswerBox}
+            data-testid="conductor-answer"
+            tabIndex={canOpen ? 0 : undefined}
+            className={cn(
+              'mt-2 overflow-y-auto text-sm leading-relaxed select-text focus-visible:outline-none motion-safe:transition-[max-height] motion-safe:duration-300 motion-safe:ease-out',
+              last.kind === 'error' ? 'text-foreground-warning' : 'text-foreground-body'
+            )}
+            style={{
+              maxHeight: open ? ANSWER_OPEN : ANSWER_FOLDED,
+              // Folded with more below: the text fades out instead of stopping mid-line.
+              maskImage:
+                !open && overflowing
+                  ? 'linear-gradient(to bottom, black calc(100% - 3rem), transparent)'
+                  : undefined,
+            }}
+          >
+            <div className="pr-1 pb-1">
+              <Markdown content={withoutImages(last.text)} onOpenLink={openLink} />
+            </div>
           </div>
-        </div>
+          {canOpen && (
+            <div className="mt-1.5 flex justify-center">
+              <Button
+                type="button"
+                variant="text"
+                size="xs"
+                aria-expanded={open}
+                onClick={() => {
+                  setOpenFor(open ? null : last.id);
+                  answerBox?.scrollTo({ top: 0 });
+                }}
+              >
+                {open ? 'Show less' : 'Read the whole answer'}
+              </Button>
+            </div>
+          )}
+        </>
       ) : session.busy ? (
         <div className="mt-2 flex items-center gap-2 text-xs text-foreground-muted">
           <ConductorStateGlyph glyph="working" />

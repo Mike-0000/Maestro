@@ -237,6 +237,21 @@ export function setBoardProgress(
   return { ...board, progress: [...rest, item].slice(-BOARD_LIMITS.progress) };
 }
 
+/**
+ * A chat's agent started new work: a stage past in progress described the work before it, so the
+ * chat is back in progress, without that work's words. Returns the same board when nothing moved.
+ */
+export function restartBoardChat(
+  board: ConductorBoard,
+  chatId: string,
+  now: string
+): ConductorBoard {
+  const previous = board.progress.find((item) => item.chatId === chatId);
+  if (!previous || previous.stage === 'in_progress') return board;
+  const rest = board.progress.filter((item) => item.chatId !== chatId);
+  return { ...board, progress: [...rest, { chatId, stage: 'in_progress', updatedAt: now }] };
+}
+
 /** A chat left the task for good: what the board said about it goes with it. */
 export function dropBoardChat(board: ConductorBoard, chatId: string): ConductorBoard {
   const cards = board.cards.filter((card) => card.chatId !== chatId);
