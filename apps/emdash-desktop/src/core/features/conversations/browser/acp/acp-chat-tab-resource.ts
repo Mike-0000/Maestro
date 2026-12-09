@@ -1,4 +1,5 @@
 import { conversationRegistry } from '@core/features/conversations/api/browser/stores/conversation-registry';
+import { closeAgent } from '@core/features/conversations/browser/close-agent';
 import type { TabResource } from '@core/primitives/workbench-shell/browser/tabs/core/tab-provider';
 import type { AcpChatStore } from './acp-chat-store';
 
@@ -21,11 +22,9 @@ export class AcpChatTabResource implements TabResource {
     // The manager disposes the store after grace when the last tab is closed.
   }
 
+  /** The developer closed the tab: the agent goes with it. */
   onClose(): void {
-    const conversation = conversationRegistry
-      .get(this.store.taskId)
-      ?.conversations.get(this.store.conversationId);
-    if (conversation && !conversation.seen) conversation.markSeen();
+    closeAgent(this.store.taskId, this.store.conversationId);
   }
 
   onActivate(): void {

@@ -5,10 +5,13 @@ import { ConversationTabResource } from './conversation-tab-resource';
 const registryGet = vi.hoisted(() => vi.fn());
 const setTelemetryConversationScope = vi.hoisted(() => vi.fn());
 const retryHydration = vi.hoisted(() => vi.fn());
+const closeAgent = vi.hoisted(() => vi.fn());
 
 vi.mock('@core/features/conversations/api/browser/stores/conversation-registry', () => ({
   conversationRegistry: { get: registryGet },
 }));
+
+vi.mock('@core/features/conversations/browser/close-agent', () => ({ closeAgent }));
 
 vi.mock('@core/primitives/telemetry/browser/telemetry-scope', () => ({
   setTelemetryConversationScope,
@@ -25,6 +28,7 @@ describe('ConversationTabResource activation', () => {
     registryGet.mockReset();
     setTelemetryConversationScope.mockReset();
     retryHydration.mockReset();
+    closeAgent.mockReset();
     isSessionActive.mockReset();
     registryGet.mockReturnValue({
       conversations: new Map([['conversation-1', {}]]),
@@ -62,16 +66,14 @@ describe('ConversationTabResource activation', () => {
     resource.dispose();
   });
 
-  it('keeps cleanup separate from acknowledgement on user close', () => {
-    const store = tuiStore();
-    store.seen = false;
-    const resource = new ConversationTabResource(store, 'task-1', tabHandle());
+  it('closes the agent on a user close, and not when the tab is only disposed', () => {
+    const resource = new ConversationTabResource(tuiStore(), 'task-1', tabHandle());
 
     resource.dispose();
-    expect(store.markSeen).not.toHaveBeenCalled();
+    expect(closeAgent).not.toHaveBeenCalled();
 
     resource.onClose();
-    expect(store.markSeen).toHaveBeenCalledOnce();
+    expect(closeAgent).toHaveBeenCalledWith('task-1', 'conversation-1');
   });
 });
 

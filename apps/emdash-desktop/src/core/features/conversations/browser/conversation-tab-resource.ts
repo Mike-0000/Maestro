@@ -1,6 +1,7 @@
 import { reaction } from 'mobx';
 import type { ConversationStore } from '@core/features/conversations/api/browser/conversation-manager';
 import { conversationRegistry } from '@core/features/conversations/api/browser/stores/conversation-registry';
+import { closeAgent } from '@core/features/conversations/browser/close-agent';
 import { getConversationSessionManager } from '@core/features/conversations/browser/stores/conversation-session-manager';
 import { setTelemetryConversationScope } from '@core/primitives/telemetry/browser/telemetry-scope';
 import type {
@@ -43,8 +44,9 @@ export class ConversationTabResource implements TabResource {
     for (const d of this._disposers) d();
   }
 
+  /** The developer closed the tab: the agent goes with it. */
   onClose(): void {
-    if (!this.store.seen) this.store.markSeen();
+    closeAgent(this._taskId, this.store.data.id);
   }
 
   onActivate(): void {
