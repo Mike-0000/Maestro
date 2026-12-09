@@ -134,5 +134,11 @@ function runChatCommand(
     case 'attach':
       void session.attach();
       return true;
+    case 'dismissCard':
+      if (command.key) session.dismissCard(command.key);
+      return true;
+    case 'answerCard':
+      if (command.key) session.answerCard(command.key, command.text ?? '');
+      return true;
   }
 }

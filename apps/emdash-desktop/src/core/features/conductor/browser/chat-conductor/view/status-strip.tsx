@@ -1,4 +1,5 @@
 import { StateGlyph, type StateGlyphState } from '@emdash/ui/react/components';
+import type { ReactNode } from 'react';
 import { cn } from '@core/primitives/styling/browser/cn';
 import type { ChatConductorSession } from '../session';
 import { conductorVitals, type ConductorVitals } from './vitals';
@@ -57,6 +58,8 @@ export interface StatusStripProps {
   headline: string;
   /** The developer is waited on: the headline reads in full strength. */
   needsYou: boolean;
+  /** Controls at the strip's end, such as the Conductor tab's Board and Chat switch. */
+  trailing?: ReactNode;
 }
 
 /**
@@ -64,7 +67,7 @@ export interface StatusStripProps {
  * sits on the reading surface with no rule under it. In a very narrow pane the headline steps
  * aside and stays in the tooltip.
  */
-export function StatusStrip({ glyph, headline, needsYou }: StatusStripProps) {
+export function StatusStrip({ glyph, headline, needsYou, trailing }: StatusStripProps) {
   return (
     <div className="surface-paper @container/strip flex h-9 shrink-0 items-center gap-3 bg-surface px-4">
       <span
@@ -84,6 +87,7 @@ export function StatusStrip({ glyph, headline, needsYou }: StatusStripProps) {
           </span>
         )}
       </span>
+      {trailing && <div className="flex shrink-0 items-center">{trailing}</div>}
     </div>
   );
 }

@@ -1,4 +1,4 @@
-import { toast } from '@emdash/ui/react/primitives';
+import { toast, ToggleGroup } from '@emdash/ui/react/primitives';
 import { observer } from 'mobx-react-lite';
 import { useEffect, useId, useMemo } from 'react';
 import { spokenProviderLabel } from '@core/features/canvas/api/provider-names';
@@ -16,11 +16,14 @@ import { useTaskViewContext } from '@core/features/tasks/contributions/browser/t
 import { useTaskComposition } from '@core/features/workbench/api/browser/task-composition-context';
 import { useOpenModal } from '@core/manifests/browser/modal-api';
 import { log } from '@core/primitives/logging/browser/logger';
+import { useMemento } from '@core/primitives/mementos/react';
 import { cn } from '@core/primitives/styling/browser/cn';
 import { usePaneContext } from '@core/primitives/workbench-shell/browser/tabs/pane-context';
 import type { PaneStore } from '@core/primitives/workbench-shell/browser/tabs/pane-store';
+import { ConductorBoardPanel } from '../../browser/chat-conductor/board-panel';
 import { createTaskBrowserPort } from '../../browser/chat-conductor/browser-port';
 import { ChatConductorPanel } from '../../browser/chat-conductor/chat-conductor-panel';
+import { liveState, type BoardRow } from '../../browser/chat-conductor/view/board-view';
 import { finishTask } from '../../browser/chat-conductor/view/finish-task';
 import {
   ConductorStateGlyph,
@@ -28,6 +31,7 @@ import {
   StatusStrip,
 } from '../../browser/chat-conductor/view/status-strip';
 import { entryForConversation } from '../../browser/roster';
+import { conductorViewMemento, type ConductorView } from '../mementos';
 import { getChatConductorManager, getConductorStore } from './app-stores';
 
 /** Panes that already got their first view; the conductor leads only a pane's first showing. */
@@ -77,9 +81,54 @@ export const ConductorLeadTab = observer(function ConductorLeadTab() {
   );
 });
 
+/** The task's chats as the board's rows: live state from the canvas store, in the task's order. */
+function boardRows(taskId: string, chatIds: readonly string[]): BoardRow[] {
+  const entries = getCanvasStore().agentEntries.filter((entry) => entry.taskId === taskId);
+  const order = new Map(chatIds.map((id, index) => [id, index]));
+  return entries
+    .sort(
+      (a, b) =>
+        (order.get(a.conversationId) ?? Number.MAX_SAFE_INTEGER) -
+        (order.get(b.conversationId) ?? Number.MAX_SAFE_INTEGER)
+    )
+    .map((entry) => {
+      return {
+        chatId: entry.conversationId,
+        name: entry.conversationTitle,
+        providerLabel: spokenProviderLabel(entry.providerId),
+        live: liveState(entry),
+        summary: entry.status === 'completed' ? entry.completionSummary : null,
+      };
+    });
+}
+
+/** The switch at the top of the Conductor tab between the board and the chat. */
+function ConductorViewSwitch({
+  view,
+  onChange,
+}: {
+  view: ConductorView;
+  onChange: (view: ConductorView) => void;
+}) {
+  return (
+    <ToggleGroup.Root
+      multiple={false}
+      value={[view]}
+      aria-label="Conductor view"
+      onValueChange={([value]) => {
+        if (value === 'board' || value === 'chat') onChange(value);
+      }}
+    >
+      <ToggleGroup.Item value="board">Board</ToggleGroup.Item>
+      <ToggleGroup.Item value="chat">Chat</ToggleGroup.Item>
+    </ToggleGroup.Root>
+  );
+}
+
 /**
- * What the pinned Conductor tab shows: the conductor's status line and its thread with the
- * developer. The chats' raw views stay mounted under it in their own tabs.
+ * What the pinned Conductor tab shows: the conductor's status line, then its board (the default)
+ * or its thread with the developer, as the switch at the top says. The chats' raw views stay
+ * mounted under it in their own tabs.
  */
 export const ConductorLeadContent = observer(function ConductorLeadContent() {
   const { pane, isFocusedPane } = usePaneContext();
@@ -92,6 +141,9 @@ export const ConductorLeadContent = observer(function ConductorLeadContent() {
   const browsers = useMemo(() => createTaskBrowserPort(getCanvasStore(), taskId), [taskId]);
   const ready = manager.ready;
   const session = manager.peek(taskId);
+  const [viewChoice, setViewChoice] = useMemento(conductorViewMemento);
+  const view = viewChoice.view;
+  const setView = (next: ConductorView) => setViewChoice({ version: '1', view: next });
 
   // A conductor exists once its view was shown; a task never opened this way costs nothing.
   useEffect(() => {
@@ -158,24 +210,39 @@ export const ConductorLeadContent = observer(function ConductorLeadContent() {
     pane.focusActiveContent();
   };
 
+  const onFocus = () => {
+    if (isActiveTask) taskView.setFocusedRegion('main');
+    manager.touchScreen(screenId);
+  };
+
   return (
     <div className="surface-paper flex h-full min-h-0 flex-col bg-surface">
       <StatusStrip
         glyph={sessionGlyph(session)}
         headline={session?.loaded ? (session.status?.headline ?? '') : ''}
         needsYou={session?.status?.state === 'needs_you'}
+        trailing={<ConductorViewSwitch view={view} onChange={setView} />}
       />
       <div className="relative min-h-0 flex-1">
-        {session && (
+        {session && view === 'board' && (
+          <ConductorBoardPanel
+            session={session}
+            ready={ready}
+            enabled={manager.enabled}
+            autoFocus={onScreen && taskView.focusedRegion === 'main'}
+            onFocus={onFocus}
+            rows={boardRows(taskId, session.chatIds)}
+            onOpenChat={(id) => void taskView.openConversation(id)}
+            onShowThread={() => setView('chat')}
+          />
+        )}
+        {session && view === 'chat' && (
           <ChatConductorPanel
             session={session}
             ready={ready}
             enabled={manager.enabled}
             autoFocus={onScreen && taskView.focusedRegion === 'main'}
-            onFocus={() => {
-              if (isActiveTask) taskView.setFocusedRegion('main');
-              manager.touchScreen(screenId);
-            }}
+            onFocus={onFocus}
             onShowRaw={onShowRaw}
             onDone={onDone}
             onMerge={onMerge}

@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import type Anthropic from '@anthropic-ai/sdk';
 import { redactSecrets, type Logger } from '@emdash/shared/logger';
 import type { z } from 'zod';
+import { mapBoardText } from '../api/chat-conductor/board';
 import { mapDigestText } from '../api/chat-conductor/digest';
 import {
   boundThread,
@@ -105,6 +106,9 @@ function redactThread<Thread extends ChatConductorThread | ConductorTaskThread>(
     status: thread.status
       ? { ...thread.status, headline: redactSecrets(thread.status.headline) }
       : null,
+    ...('board' in thread && thread.board
+      ? { board: mapBoardText(thread.board, redactSecrets) }
+      : {}),
   };
 }
 
