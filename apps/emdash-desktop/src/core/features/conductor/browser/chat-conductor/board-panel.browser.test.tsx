@@ -3,6 +3,7 @@ import { makeAutoObservable } from 'mobx';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { page, userEvent } from 'vitest/browser';
 import {
   answerBoardCard,
   dismissBoardCard,
@@ -28,10 +29,12 @@ vi.mock('@core/primitives/external-links/browser', () => ({
 }));
 vi.mock('../hud/hud-clearance', () => ({ useHudClearance: () => 0 }));
 
-beforeAll(() => {
+beforeAll(async () => {
   (
     globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }
   ).IS_REACT_ACT_ENVIRONMENT = true;
+  // The frame has to hold the 900px board, or a pointer sent to a card's middle misses the page.
+  await page.viewport(1000, 800);
 });
 
 const NOW = Date.now();
@@ -77,6 +80,7 @@ const rows: BoardRow[] = [
     providerLabel: 'Claude',
     live: { label: 'Working', glyph: 'working' },
     summary: null,
+    helpers: 2,
   },
   {
     chatId: 'c2',
@@ -137,6 +141,7 @@ function mount(
   const calls: string[] = [];
   host = document.createElement('div');
   host.className = 'emdark surface-paper bg-surface';
+  // Wide enough for the score to be ruled: a stave for every chat across the four bars.
   host.style.width = '900px';
   host.style.height = '700px';
   document.body.appendChild(host);
@@ -163,19 +168,89 @@ const button = (container: HTMLElement, name: string) =>
     (candidate) => candidate.textContent?.trim() === name
   );
 
+/** A chat's stave in the score (or its tile, in a narrow pane): the button that opens it. */
+const stave = (container: HTMLElement, chatId: string) =>
+  container.querySelector<HTMLButtonElement>(`[aria-label="Work"] [data-board-lane="${chatId}"]`);
+
+/** The head of one of the score's four bars, by its name. */
+const bar = (container: HTMLElement, name: string) =>
+  container.querySelector(`[aria-label="Stages"] [aria-label="${name}"]`);
+
 describe('ConductorBoardPanel', () => {
-  it('is one quiet line and the work rows when nothing needs the developer', () => {
+  it('is one line and the score when nothing needs the developer', () => {
     const { host } = mount(new FakeSession({}));
-    expect(host.textContent).toContain('Nothing needs you.');
+    const status = host.querySelector('[role="status"]')!;
+    expect(status.textContent).toContain('Nothing needs you.');
+    // The calm board still says whether anything is moving.
+    expect(status.textContent).toContain('1 of 2 agents is working.');
     expect(host.querySelector('[aria-label="Needs you"]')).toBeNull();
+    expect(host.querySelector('[aria-label="Updates"]')).toBeNull();
     const work = host.querySelector('[aria-label="Work"]')!;
-    expect(work.textContent).toContain('Zeus');
-    expect(work.textContent).toContain('Atlas');
-    // A finished chat with no word from the conductor shows what it reported.
-    expect(work.textContent).toContain('Fixed the login redirect');
+    expect(work.textContent).toContain('2 helpers');
+    // Without a stage from the conductor, an agent at work is in progress and any other stands by.
+    expect(stave(host, 'c1')?.textContent).toContain('Zeus');
+    expect(stave(host, 'c1')?.dataset.lane).toBe('in_progress');
+    expect(stave(host, 'c1')?.textContent).toContain('In progress');
+    expect(stave(host, 'c2')?.textContent).toContain('Atlas');
+    expect(stave(host, 'c2')?.dataset.lane).toBe('standby');
+    expect(stave(host, 'c2')?.textContent).toContain('Standing by');
+    // A finished chat with no word from the conductor shows what it reported, with no note to it.
+    expect(stave(host, 'c2')?.textContent).toContain('Fixed the login redirect');
+    expect(stave(host, 'c2')?.querySelector('[data-board-tile="c2"]')?.textContent).not.toContain(
+      'Fixed the login redirect'
+    );
+    // The bars are ruled over every stave, and one is marked only while work stands on it.
+    expect(bar(host, 'In progress')?.hasAttribute('data-occupied')).toBe(true);
+    expect(bar(host, 'Finished')?.hasAttribute('data-occupied')).toBe(false);
+    expect(bar(host, 'Live')).not.toBeNull();
   });
 
-  it('shows what needs the developer first, then updates, then the rows with their stage', () => {
+  it('rules no score while no work stands on a bar: the agents rest on one line', () => {
+    const atRest: BoardRow[] = [
+      { ...rows[0], live: { label: 'Idle', glyph: 'idle' }, helpers: 0 },
+      rows[1],
+    ];
+    const session = new FakeSession({});
+    const { host, calls } = mount(session, { rows: atRest });
+    expect(host.querySelector('[role="status"]')?.textContent).toContain('No agent is working.');
+    // Nothing to rule the four bars for, and every chat is still there, named and one click away.
+    expect(host.querySelector('[aria-label="Stages"]')).toBeNull();
+    expect(stave(host, 'c1')?.textContent).toContain('Zeus');
+    expect(stave(host, 'c1')?.textContent).toContain('Idle');
+    expect(stave(host, 'c2')?.dataset.lane).toBe('standby');
+    expect(stave(host, 'c2')?.textContent).toContain('Standing by');
+    expect(stave(host, 'c2')?.textContent).toContain('Fixed the login redirect');
+    expect(stave(host, 'c2')?.title).toBe('Open Atlas');
+    act(() => stave(host, 'c2')!.click());
+    expect(calls).toEqual(['open c2']);
+    // The conductor places a piece of work: the score is ruled, with that work on its bar.
+    act(() => {
+      session.board = setBoardProgress(
+        session.board,
+        'c2',
+        'finished',
+        'Login redirect fix',
+        ago(5)
+      );
+    });
+    expect(bar(host, 'Finished')?.hasAttribute('data-occupied')).toBe(true);
+    expect(stave(host, 'c2')?.dataset.lane).toBe('finished');
+    expect(stave(host, 'c1')?.dataset.lane).toBe('standby');
+  });
+
+  it('does not call the board clear while the conductor waits on an answer in the thread', () => {
+    const { host, calls } = mount(
+      new FakeSession({ status: { state: 'needs_you', headline: 'Which branch do I push?' } })
+    );
+    const status = host.querySelector('[role="status"]')!;
+    expect(status.textContent).not.toContain('Nothing needs you.');
+    expect(status.textContent).toContain('The conductor is waiting on you.');
+    expect(status.textContent).toContain('Which branch do I push?');
+    act(() => button(host, 'Open chat')!.click());
+    expect(calls).toEqual(['thread']);
+  });
+
+  it('shows what needs the developer, its notes, and each chat on the bar its work reached', () => {
     const session = new FakeSession({ board: busyBoard() });
     const { host } = mount(session);
     const needs = host.querySelector('[aria-label="Needs you"]')!;
@@ -189,10 +264,21 @@ describe('ConductorBoardPanel', () => {
     expect(host.querySelector('[aria-label="Updates"]')?.textContent).toContain(
       'Board view: ready to try'
     );
-    const work = host.querySelector('[aria-label="Work"]')!.textContent ?? '';
-    expect(work).toContain('Board view for the conductor');
-    expect(work).toContain('In progress');
-    expect(work).toContain('Finished');
+    // The first card is the hero, in ink while it waits; the rest are paper.
+    expect(
+      [...needs.querySelectorAll('article')].map((item) => item.getAttribute('data-tone'))
+    ).toEqual(['ink', 'paper']);
+    const work = host.querySelector('[aria-label="Work"]')!;
+    expect(bar(host, 'Pushed')).not.toBeNull();
+    expect(bar(host, 'Live')).not.toBeNull();
+    expect(stave(host, 'c1')?.dataset.lane).toBe('in_progress');
+    expect(work.querySelector('[data-board-tile="c1"]')?.textContent).toBe(
+      'Board view for the conductor'
+    );
+    expect(stave(host, 'c2')?.dataset.lane).toBe('finished');
+    expect(work.querySelector('[data-board-tile="c2"]')?.textContent).toBe('Login redirect fix');
+    expect(bar(host, 'Finished')?.hasAttribute('data-occupied')).toBe(true);
+    expect(bar(host, 'Pushed')?.hasAttribute('data-occupied')).toBe(false);
     expect(host.textContent).not.toContain('Nothing needs you.');
   });
 
@@ -202,22 +288,144 @@ describe('ConductorBoardPanel', () => {
     act(() => button(host, 'Push it')!.click());
     expect(session.answers).toEqual([['push', 'Push it']]);
     expect(host.textContent).toContain('You answered “Push it”');
+    expect(host.textContent).toContain('The conductor is on it');
     expect(button(host, 'Push it')).toBeUndefined();
+    // Answered, the hero is no longer the thing that waits: it turns from ink to paper.
+    expect(host.querySelector('[aria-label^="Decision:"]')?.getAttribute('data-tone')).toBe(
+      'paper'
+    );
   });
 
-  it('dismisses a card and opens a chat from its row', () => {
+  it('takes an answer in the developer’s own words', async () => {
+    const session = new FakeSession({ board: busyBoard() });
+    const { host } = mount(session);
+    const decision = host.querySelector('[aria-label^="Decision:"]')!;
+    await userEvent.click(decision.querySelector('input[aria-label="Your answer"]')!);
+    await userEvent.keyboard('After the migration is green');
+    await userEvent.keyboard('{Enter}');
+    expect(session.answers).toEqual([['push', 'After the migration is green']]);
+    await vi.waitFor(() =>
+      expect(host.textContent).toContain('You answered “After the migration is green”')
+    );
+  });
+
+  it('dismisses a card and opens a chat from its stave and from a card about it', async () => {
     const session = new FakeSession({ board: busyBoard() });
     const { host, calls } = mount(session);
     const update = host.querySelector('[aria-label="Update: Board view: ready to try"]')!;
     act(() => (update.querySelector('button[aria-label="Dismiss"]') as HTMLButtonElement).click());
     expect(session.board.cards.map((card) => card.key)).not.toContain('note');
-    expect(host.querySelector('[aria-label="Updates"]')).toBeNull();
+    // The note leaves with a short fade, then its zone goes with it.
+    await vi.waitFor(() => expect(host.querySelector('[aria-label="Updates"]')).toBeNull());
 
-    act(() => (host.querySelector('button[title="Open Atlas"]') as HTMLButtonElement).click());
-    expect(calls).toContain('open c2');
+    expect(stave(host, 'c2')?.title).toBe('Open Atlas');
+    act(() => stave(host, 'c2')!.click());
+    expect(calls).toEqual(['open c2']);
+    const attention = host.querySelector('[aria-label^="Attention:"]')!;
+    act(() => button(attention as HTMLElement, 'Zeus')!.click());
+    expect(calls).toEqual(['open c2', 'open c1']);
+
+    const decision = host.querySelector('[aria-label^="Decision:"]')!;
+    act(() =>
+      (decision.querySelector('button[aria-label="Dismiss"]') as HTMLButtonElement).click()
+    );
+    expect(session.board.cards.map((card) => card.key)).toEqual(['ci']);
   });
 
-  it("shows the developer's last message and the conductor's answer under the board", () => {
+  it('lights a chat with the card about it, and lets go when that card is taken down', async () => {
+    const session = new FakeSession({ board: busyBoard() });
+    const { host } = mount(session);
+    const lane = stave(host, 'c1')!;
+    const note = host.querySelector('[data-board-tile="c1"]')!;
+    const attention = host.querySelector('[aria-label^="Attention:"]')!;
+    expect(lane.hasAttribute('data-hot')).toBe(false);
+    await userEvent.hover(attention);
+    await vi.waitFor(() => expect(lane.hasAttribute('data-hot')).toBe(true));
+    expect(note.hasAttribute('data-hot')).toBe(true);
+    expect(attention.hasAttribute('data-hot')).toBe(true);
+    // The card goes from under the pointer, which never leaves it: the stave must not stay lit.
+    act(() => session.dismissCard('ci'));
+    await vi.waitFor(() => expect(lane.hasAttribute('data-hot')).toBe(false));
+    expect(note.hasAttribute('data-hot')).toBe(false);
+  });
+
+  it('keeps the focus on the board when an answer or a dismissal takes away what held it', async () => {
+    const session = new FakeSession({ board: busyBoard() });
+    const { host } = mount(session);
+    const dismissOn = (prefix: string) =>
+      host.querySelector<HTMLButtonElement>(
+        `[aria-label^="${prefix}"] button[aria-label="Dismiss"]`
+      )!;
+    // The key that was pressed is gone with the answer: the focus is on what was answered.
+    await userEvent.click(button(host, 'Push it')!);
+    await vi.waitFor(() => expect(document.activeElement?.textContent).toContain('You answered'));
+    expect(host.contains(document.activeElement)).toBe(true);
+    // A dismissed card hands the focus to the card after it, and the last one to the composer.
+    await userEvent.click(dismissOn('Decision:'));
+    await vi.waitFor(() =>
+      expect(document.activeElement?.getAttribute('aria-label')).toBe(
+        'Attention: Zeus hit a failing migration test'
+      )
+    );
+    await userEvent.click(dismissOn('Attention:'));
+    await vi.waitFor(() =>
+      expect(document.activeElement?.getAttribute('aria-label')).toBe(
+        'Update: Board view: ready to try'
+      )
+    );
+    await userEvent.click(dismissOn('Update:'));
+    await vi.waitFor(() => expect(document.activeElement?.tagName).toBe('TEXTAREA'));
+    expect(session.board.cards).toEqual([]);
+  });
+
+  it('leaves the focus alone when a card is taken down from elsewhere', () => {
+    const session = new FakeSession({ board: busyBoard() });
+    const { host } = mount(session);
+    const held = stave(host, 'c2')!;
+    act(() => held.focus());
+    // The button is pressed without the focus being on its card (as a script would).
+    act(() =>
+      host
+        .querySelector<HTMLButtonElement>('[aria-label^="Update:"] button[aria-label="Dismiss"]')!
+        .click()
+    );
+    expect(document.activeElement).toBe(held);
+  });
+
+  it('lights the chat a note is about while the keyboard is on the note', () => {
+    const board = putBoardCard(
+      emptyBoard(),
+      { key: 'half', kind: 'update', title: 'Zeus is half way', chatId: 'c1' },
+      ago(30)
+    ).board;
+    const { host } = mount(new FakeSession({ board }));
+    const onNote = host.querySelector<HTMLButtonElement>(
+      '[aria-label^="Update:"] button[aria-label="Dismiss"]'
+    )!;
+    expect(stave(host, 'c1')?.hasAttribute('data-hot')).toBe(false);
+    act(() => onNote.focus());
+    expect(stave(host, 'c1')?.hasAttribute('data-hot')).toBe(true);
+    act(() => onNote.blur());
+    expect(stave(host, 'c1')?.hasAttribute('data-hot')).toBe(false);
+  });
+
+  it('goes back to the clear board when the last card is dismissed', async () => {
+    let board = putBoardCard(
+      emptyBoard(),
+      { key: 'ci', kind: 'attention', title: 'A test fails on main', chatId: null },
+      ago(60)
+    ).board;
+    board = setBoardProgress(board, 'c2', 'live', 'Login redirect fix', ago(30));
+    const session = new FakeSession({ board });
+    const { host } = mount(session);
+    expect(stave(host, 'c2')?.dataset.lane).toBe('live');
+    expect(bar(host, 'Live')?.hasAttribute('data-occupied')).toBe(true);
+    act(() => (host.querySelector('button[aria-label="Dismiss"]') as HTMLButtonElement).click());
+    await vi.waitFor(() => expect(host.querySelector('[aria-label="Needs you"]')).toBeNull());
+    expect(host.querySelector('[role="status"]')?.textContent).toContain('Nothing needs you.');
+  });
+
+  it("shows the developer's last message and the conductor's answer over the composer", () => {
     const session = new FakeSession({
       entries: [
         { kind: 'developer', id: 'd1', at: ago(60), text: 'Is the fix pushed?' },
@@ -233,7 +441,45 @@ describe('ConductorBoardPanel', () => {
   });
 
   it('says why nothing new reaches the board when the conductor cannot run', () => {
-    const { host } = mount(new FakeSession({}), { ready: false });
+    const { host } = mount(new FakeSession({ board: busyBoard() }), { ready: false });
     expect(host.textContent).toContain('The conductor has no API key');
+    expect(button(host, 'Open settings')).toBeDefined();
+    // An answer would have nowhere to go: the choices are there to read, not to press.
+    expect(button(host, 'Push it')?.disabled).toBe(true);
+    expect(host.querySelector('input[aria-label="Your answer"]')).toBeNull();
+  });
+
+  it('makes every chat a tile with a stave of its own when the pane is narrow', () => {
+    const session = new FakeSession({ board: busyBoard() });
+    const calls: string[] = [];
+    const pane = document.createElement('div');
+    host = pane;
+    pane.className = 'emdark surface-paper bg-surface';
+    pane.style.width = '420px';
+    pane.style.height = '700px';
+    document.body.appendChild(pane);
+    root = createRoot(pane);
+    act(() =>
+      root!.render(
+        <ConductorBoardPanel
+          session={session as unknown as ChatConductorSession}
+          ready
+          enabled
+          autoFocus={false}
+          rows={rows}
+          onOpenChat={(id) => calls.push(`open ${id}`)}
+          onShowThread={() => {}}
+        />
+      )
+    );
+    // No bars ruled across the board: every tile says its own stage.
+    expect(pane.querySelector('[aria-label="Stages"]')).toBeNull();
+    expect(stave(pane, 'c2')?.querySelector('[title="Stage: Finished"]')?.textContent).toBe(
+      'Finished'
+    );
+    expect(stave(pane, 'c1')?.querySelector('[title="Stage: In progress"]')).not.toBeNull();
+    expect(stave(pane, 'c1')?.title).toBe('Open Zeus');
+    act(() => stave(pane, 'c1')!.click());
+    expect(calls).toEqual(['open c1']);
   });
 });
