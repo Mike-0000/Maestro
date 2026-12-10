@@ -5,6 +5,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createConversationTerminalAttachments } from '@core/features/conversations/browser/terminal-attachments';
 import { FrontendPty } from '@core/features/terminals/api/browser/pty/pty';
+import { setLeavesPasteToBrowserForTesting } from '@core/features/terminals/browser/pty/pty-keybindings';
 import type { PtyPane as PtyPaneType } from '@core/features/terminals/contributions/browser/pty/pty-pane';
 import type * as hostClientModule from '@core/primitives/desktop-host/browser/host-client';
 import {
@@ -18,6 +19,10 @@ const persistClipboardImage = vi.hoisted(() =>
   vi.fn(async () => ({ success: true as const, path: '/laptop/tmp/paste.png' }))
 );
 
+// The PTY size model lives on the host; these terminals have no host, so it never loads.
+vi.mock('@core/features/viewers/api/browser/client', () => ({
+  getViewersClient: () => new Promise(() => {}),
+}));
 vi.mock('@core/services/settings/api/client', () => ({
   getAppSettingsClient: async () => ({ get: async () => ({}) }),
 }));
@@ -151,10 +156,13 @@ describe('terminal attachments through PtyPane and real xterm', () => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     vi.spyOn(navigator, 'platform', 'get').mockReturnValue('Linux x86_64');
     vi.spyOn(navigator.clipboard, 'readText').mockResolvedValue('');
+    // These tests drive the desktop app's paste shortcut; the web client's is tested on its own.
+    setLeavesPasteToBrowserForTesting(false);
     ({ PtyPane } = await import('@core/features/terminals/contributions/browser/pty/pty-pane'));
   });
 
   afterAll(() => {
+    setLeavesPasteToBrowserForTesting(undefined);
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
   });
@@ -230,6 +238,39 @@ describe('terminal attachments through PtyPane and real xterm', () => {
     // Assert the actual PTY writes: no extra byte may follow the paste-end marker,
     // even if the pane changes how it sends the correctly formatted payload.
     expect(input).toEqual(['\x1b[200~/remote/attachments/image.png \x1b[201~']);
+  });
+
+  it('in the web client, leaves Ctrl+V to the browser and uploads the image its paste carries', async () => {
+    setLeavesPasteToBrowserForTesting(true);
+    try {
+      // The web client has no local path for a pasted file: it is uploaded from the browser.
+      vi.stubGlobal('electronAPI', { getPathForFile: () => '' });
+      const textarea = pty.terminal.textarea;
+      if (!textarea) throw new Error('Expected the xterm textarea');
+      const key = new KeyboardEvent('keydown', {
+        key: 'v',
+        code: 'KeyV',
+        ctrlKey: true,
+        bubbles: true,
+        cancelable: true,
+      });
+      textarea.dispatchEvent(key);
+      await flushAsyncWork();
+      // The browser goes on to fire its own paste event; nothing was typed and the host's
+      // clipboard (another computer's) was not read.
+      expect(key.defaultPrevented).toBe(false);
+      expect(persistClipboardImage).not.toHaveBeenCalled();
+      expect(input).toEqual([]);
+
+      upload.mockResolvedValue(uploaded);
+      dispatchImagePaste(terminalContainer(), 'snip.png');
+      await flushAsyncWork();
+      expect(upload).toHaveBeenCalledOnce();
+      expect(upload.mock.calls[0][1]).toMatchObject({ name: 'snip.png', mimeType: 'image/png' });
+      expect(input).toEqual(['\x1b[200~/remote/attachments/image.png \x1b[201~']);
+    } finally {
+      setLeavesPasteToBrowserForTesting(false);
+    }
   });
 
   it.each(['unmount', 'replace', 'read-only'] as const)(

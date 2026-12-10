@@ -139,3 +139,22 @@ export function shouldPasteToTerminal(
   // Linux: Ctrl+Shift+V only.
   return shift;
 }
+
+let nativePasteOverride: boolean | undefined;
+
+/**
+ * Whether the terminal leaves the paste shortcut to the browser. In a plain browser (the web
+ * client) only the browser's own paste event carries the clipboard: there is no Electron main
+ * process on this device to read it, so an image (a snip, a screenshot) reaches the terminal only
+ * through that event. In the desktop app the shortcut is intercepted and the main process reads
+ * the clipboard, which also covers files copied in the file manager.
+ */
+export function leavesPasteToBrowser(): boolean {
+  if (nativePasteOverride !== undefined) return nativePasteOverride;
+  return typeof navigator !== 'undefined' && !/\bElectron\//.test(navigator.userAgent);
+}
+
+/** Tests only: force `leavesPasteToBrowser`, or pass undefined to read the user agent again. */
+export function setLeavesPasteToBrowserForTesting(value: boolean | undefined): void {
+  nativePasteOverride = value;
+}
