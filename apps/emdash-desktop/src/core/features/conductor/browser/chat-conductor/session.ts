@@ -38,6 +38,7 @@ import {
 } from '../../api/chat-conductor/observer';
 import { CHAT_NOTHING_NEW } from '../../api/chat-conductor/prompt';
 import { STEER_TOOLS, type SteerReason } from '../../api/chat-conductor/steer';
+import { taskRenameRefusal } from '../../api/chat-conductor/task-name';
 import {
   adoptChatThreads,
   boundThread,
@@ -187,7 +188,12 @@ export interface TaskAgentPort {
    * when one goes. Returns the stop function.
    */
   watch(onChange: (chatId: string, snapshot: AgentSnapshot | null) => void): () => void;
-  facts(): Pick<ChatFacts, 'taskName' | 'projectName'>;
+  facts(): Pick<ChatFacts, 'taskName' | 'projectName' | 'taskNamePlaceholder'>;
+  /**
+   * Renames the task, as the sidebar and title bar show it; resolves to what happened and rejects
+   * when the name was refused (empty once cleaned, or another task's name).
+   */
+  renameTask(name: string): Promise<string>;
   /** A chat agent's recent raw output; empty when there is none to read. */
   readOutput(chatId: string, lines: number): Promise<string>;
   /**
@@ -2144,6 +2150,18 @@ export class ChatConductorSession {
         );
         this.persist();
         return stage === null ? 'Stage cleared.' : 'Progress set.';
+      }
+      case 'name_task': {
+        const { name: wanted } = input as ChatConductorToolInput<'name_task'>;
+        const refused = taskRenameRefusal({
+          trigger,
+          placeholder: agent.facts().taskNamePlaceholder === true,
+        });
+        if (refused) throw new Error(refused);
+        this.setActivity('Naming the task…');
+        const result = await agent.renameTask(wanted);
+        show({ kind: 'action', tool: name, summary: result, status: 'done' });
+        return result;
       }
       case 'set_status': {
         const {

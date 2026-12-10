@@ -4,6 +4,7 @@ import { DECISION_DETAIL_CHARS } from '@core/primitives/agents/api/conductor-dec
 import { BOARD_LIMITS, boardCardKindSchema, boardStageSchema } from './board';
 import { postDigestInputSchema } from './digest';
 import { steerReasonSchema } from './steer';
+import { CONDUCTOR_TASK_NAME_CHARS } from './task-name';
 import { CHAT_THREAD_LIMITS, chatConductorStateSchema } from './thread';
 import { yoloBlockerSchema } from './yolo';
 
@@ -286,6 +287,15 @@ export const chatConductorToolSchemas = {
         'What the work is, in a few words, such as "Board view for the conductor". Omit it to keep what the row already says.'
       ),
   }),
+  name_task: z.object({
+    name: z
+      .string()
+      .min(1)
+      .max(CONDUCTOR_TASK_NAME_CHARS)
+      .describe(
+        'The task\'s new name: two to six plain words that say what the work is, as a person would title it, such as "Board status fixes" or "Close agents from the tab bar". No quotes, no ending punctuation.'
+      ),
+  }),
 } as const;
 
 export type ChatConductorToolName = keyof typeof chatConductorToolSchemas;
@@ -336,6 +346,8 @@ const descriptions: Record<ChatConductorToolName, string> = {
     "Take cards off the developer's board by key: a decision once it is made, a problem once it is solved, an update once it is no longer news or the work moved on. An empty board tells the developer nothing needs them.",
   board_progress:
     "Set where one chat's work stands on its row of the board: in progress, finished, pushed or live, with what it is in a few words. Name the chat unless the task has only one. Whether its agent is working, waiting or done right now shows by itself; this is the delivery stage only Maestro cannot see. Move it on as the work does, and say pushed or live only when a tool result or the agent's output shows it happened.",
+  name_task:
+    "Rename this task: the name the developer sees for it in Maestro's sidebar and title bar. When the context says the name is a placeholder Maestro made up, give the task a real name as soon as you know what the work is, usually at the first chat event, and before anything else that turn. Name the work, not the agent or its state. A name the developer gave is theirs: change it only when they ask.",
 };
 
 function toolDefinition(name: ChatConductorToolName): Anthropic.Beta.BetaTool {

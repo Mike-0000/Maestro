@@ -105,6 +105,8 @@ export type ChatSummary = {
 
 export type ChatFacts = {
   taskName: string;
+  /** The task's name is the placeholder Maestro made up when nobody named it. */
+  taskNamePlaceholder?: boolean;
   projectName: string;
   chats: readonly ChatSummary[];
   /** The chat the conductor last dealt with, by name. */
@@ -183,7 +185,7 @@ export function chatContextBlock(facts: ChatFacts): string {
   return [
     '<context>',
     `Time: ${oneLine(facts.now)}`,
-    `Task: "${oneLine(facts.taskName)}", project "${oneLine(facts.projectName)}"`,
+    `Task: "${oneLine(facts.taskName)}"${facts.taskNamePlaceholder ? ' (a placeholder name Maestro made up: give the task a real name with name_task once you know what the work is)' : ''}, project "${oneLine(facts.projectName)}"`,
     chatsLines(facts),
     autonomyLine(facts),
     facts.status

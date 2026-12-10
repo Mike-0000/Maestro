@@ -79,6 +79,7 @@ function harness(options: { thread?: ConductorTaskThread | null; autonomy?: bool
       return () => (onChange = null);
     },
     facts: () => ({ taskName: 'Fix login', projectName: 'Shop' }),
+    renameTask: vi.fn(async (name: string) => `Named the task "${name}".`),
     readOutput: vi.fn(async (_chatId: string, _lines: number) => 'raw output'),
     readTranscript: vi.fn(async (_chatId: string) => 'raw output'),
     finishedReport: vi.fn(async (_chatId: string) => null),
