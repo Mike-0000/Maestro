@@ -7,8 +7,11 @@ import { page, userEvent } from 'vitest/browser';
 import {
   answerBoardCard,
   dismissBoardCard,
+  dismissBoardNote,
   emptyBoard,
   putBoardCard,
+  putBoardNote,
+  readBoardNote,
   setBoardProgress,
   type ConductorBoard,
 } from '../../api/chat-conductor/board';
@@ -51,6 +54,7 @@ class FakeSession {
   images: ConductorImage[] = [];
   sent: string[] = [];
   answers: [string, string][] = [];
+  read: string[] = [];
   constructor(init: Partial<FakeSession>) {
     Object.assign(this, init);
     makeAutoObservable(this);
@@ -66,6 +70,13 @@ class FakeSession {
   clearImages() {}
   dismissCard(key: string) {
     this.board = dismissBoardCard(this.board, key, new Date().toISOString());
+  }
+  dismissNote(key: string) {
+    this.board = dismissBoardNote(this.board, key, new Date().toISOString());
+  }
+  markNoteRead(key: string) {
+    this.read.push(key);
+    this.board = readBoardNote(this.board, key, new Date().toISOString());
   }
   answerCard(key: string, answer: string) {
     this.answers.push([key, answer]);
@@ -123,6 +134,51 @@ function busyBoard(): ConductorBoard {
   board = setBoardProgress(board, 'c2', 'finished', 'Login redirect fix', ago(30));
   return board;
 }
+
+const SETUP_GUIDE = [
+  '## After the merge',
+  '',
+  '1. Add the redirect URL to the OAuth app.',
+  '2. Run the migration:',
+  '',
+  '```sh',
+  `pnpm run db:migrate --env production --really-long-flag ${'x'.repeat(240)}`,
+  '```',
+  '',
+  'Then restart the server.',
+].join('\n');
+
+/** A board with no cards and two notes: a guide from the conductor and an answer from Atlas. */
+function notesBoard(): ConductorBoard {
+  let board = putBoardNote(
+    emptyBoard(),
+    {
+      key: 'setup',
+      kind: 'guide',
+      title: 'What to set up after the login fix',
+      markdown: SETUP_GUIDE,
+      chatId: 'c2',
+      author: 'conductor',
+    },
+    ago(300)
+  ).board;
+  board = putBoardNote(
+    board,
+    {
+      key: 'why',
+      kind: 'answer',
+      title: 'Why the redirect looped',
+      markdown: 'The cookie was set on the **wrong path**, so every visit started over.',
+      chatId: 'c2',
+      author: 'agent',
+    },
+    ago(60)
+  ).board;
+  return board;
+}
+
+const noteSheet = (container: HTMLElement, key: string) =>
+  container.querySelector<HTMLElement>(`[data-board-note="${key}"]`);
 
 let root: Root | null = null;
 let host: HTMLDivElement | null = null;
@@ -513,5 +569,91 @@ describe('ConductorBoardPanel', () => {
     expect(stave(pane, 'c1')?.title).toBe('Open Zeus');
     act(() => stave(pane, 'c1')!.click());
     expect(calls).toEqual(['open c1']);
+  });
+
+  it('shows no shelf of notes while the board has none', () => {
+    const { host } = mount(new FakeSession({ board: busyBoard() }));
+    expect(host.querySelector('[aria-label="Notes"]')).toBeNull();
+    expect(host.querySelector('[data-board-note]')).toBeNull();
+  });
+
+  it('keeps notes on a shelf under a clear board, newest first, with what and whose they are', () => {
+    const { host } = mount(new FakeSession({ board: notesBoard() }));
+    // Notes are read at leisure: they never make the board say something needs the developer.
+    expect(host.querySelector('[role="status"]')?.textContent).toContain('Nothing needs you.');
+    const shelf = host.querySelector('[aria-label="Notes"]')!;
+    expect(shelf.textContent).toContain('2 new');
+    const sheets = [...shelf.querySelectorAll('article')].map((item) =>
+      item.getAttribute('aria-label')
+    );
+    expect(sheets).toEqual([
+      'Answer: Why the redirect looped',
+      'Guide: What to set up after the login fix',
+    ]);
+    const answer = noteSheet(host, 'why')!;
+    expect(answer.textContent).toContain('From Atlas');
+    expect(answer.textContent).toContain('1m ago');
+    expect(answer.hasAttribute('data-unread')).toBe(true);
+    const guide = noteSheet(host, 'setup')!;
+    expect(guide.textContent).toContain('Conductor · about Atlas');
+    // Folded, the sheet shows only the start of the note, and nothing in it can be pressed.
+    expect(guide.querySelector('[data-testid="board-note-body"]')).toBeNull();
+    expect(guide.querySelector('[inert]')?.textContent).toContain('After the merge');
+  });
+
+  it('opens a note to its full text and marks it read, and folds it again on Escape', async () => {
+    const session = new FakeSession({ board: notesBoard() });
+    const { host } = mount(session);
+    const opener = noteSheet(host, 'setup')!.querySelector<HTMLButtonElement>(
+      'button[aria-expanded="false"]'
+    )!;
+    await userEvent.click(opener);
+    const body = await vi.waitFor(() => {
+      const found = noteSheet(host, 'setup')?.querySelector<HTMLElement>(
+        '[data-testid="board-note-body"]'
+      );
+      expect(found).toBeTruthy();
+      return found!;
+    });
+    expect(body.querySelector('h2')?.textContent).toBe('After the merge');
+    expect(body.querySelectorAll('ol > li')).toHaveLength(2);
+    const pre = body.querySelector('pre')!;
+    expect(pre.textContent).toContain('pnpm run db:migrate --env production');
+    // The long command scrolls inside its well instead of widening the sheet.
+    const sheet = noteSheet(host, 'setup')!;
+    expect(pre.scrollWidth).toBeGreaterThan(pre.clientWidth);
+    expect(sheet.scrollWidth).toBeLessThanOrEqual(sheet.clientWidth + 1);
+    expect(session.read).toEqual(['setup']);
+    expect(sheet.hasAttribute('data-unread')).toBe(false);
+    expect(host.querySelector('[aria-label="Notes"]')?.textContent).toContain('1 new');
+    // Escape folds it and leaves the focus on the note's title.
+    const toggle = sheet.querySelector<HTMLButtonElement>('button[aria-expanded="true"]')!;
+    act(() => toggle.focus());
+    await userEvent.keyboard('{Escape}');
+    await vi.waitFor(() =>
+      expect(noteSheet(host, 'setup')?.querySelector('[data-testid="board-note-body"]')).toBeNull()
+    );
+    expect(document.activeElement?.getAttribute('aria-expanded')).toBe('false');
+    // Opening a note already read does not mark it again.
+    await userEvent.click(button(noteSheet(host, 'setup')!, 'What to set up after the login fix')!);
+    await vi.waitFor(() => expect(button(noteSheet(host, 'setup')!, 'Show less')).toBeDefined());
+    expect(session.read).toEqual(['setup']);
+  });
+
+  it('takes a note off when the developer is done with it, handing on the focus', async () => {
+    const session = new FakeSession({ board: notesBoard() });
+    const { host } = mount(session);
+    await userEvent.click(noteSheet(host, 'why')!.querySelector('button[aria-label="Done"]')!);
+    expect(session.board.notes.map((note) => note.key)).toEqual(['setup']);
+    await vi.waitFor(() => expect(noteSheet(host, 'why')).toBeNull());
+    expect(document.activeElement).toBe(noteSheet(host, 'setup'));
+    // The last note, opened, goes from its own Done: the shelf goes and the composer has the focus.
+    await userEvent.click(button(noteSheet(host, 'setup')!, 'What to set up after the login fix')!);
+    await vi.waitFor(() => expect(button(noteSheet(host, 'setup')!, 'Done')).toBeDefined());
+    await userEvent.click(button(noteSheet(host, 'setup')!, 'Done')!);
+    expect(session.board.notes).toEqual([]);
+    await vi.waitFor(() => expect(host.querySelector('[aria-label="Notes"]')).toBeNull());
+    expect(document.activeElement?.tagName).toBe('TEXTAREA');
+    expect(host.querySelector('[role="status"]')?.textContent).toContain('Nothing needs you.');
   });
 });

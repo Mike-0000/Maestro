@@ -140,5 +140,11 @@ function runChatCommand(
     case 'answerCard':
       if (command.key) session.answerCard(command.key, command.text ?? '');
       return true;
+    case 'dismissNote':
+      if (command.key) session.dismissNote(command.key);
+      return true;
+    case 'readNote':
+      if (command.key) session.markNoteRead(command.key);
+      return true;
   }
 }

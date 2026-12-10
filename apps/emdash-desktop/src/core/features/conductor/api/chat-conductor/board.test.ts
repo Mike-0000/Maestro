@@ -5,15 +5,20 @@ import {
   boardContextLines,
   boardSchema,
   dismissBoardCard,
+  dismissBoardNote,
   dropBoardChat,
   emptyBoard,
   mapBoardText,
   normalizeCardKey,
   putBoardCard,
+  putBoardNote,
+  readBoardNote,
   removeBoardCards,
+  removeBoardNotes,
   restartBoardChat,
   setBoardProgress,
   sortedBoardCards,
+  sortedBoardNotes,
   type ConductorBoard,
 } from './board';
 import { conductorTaskThreadSchema, emptyTaskThread } from './thread';
@@ -181,6 +186,9 @@ describe('board', () => {
       dismissed: [],
     });
     expect(parsed.cards.map((card) => card.key)).toEqual(['ok']);
+    // A board saved before notes existed has none.
+    expect(parsed.notes).toEqual([]);
+    expect(parsed.dismissedNotes).toEqual([]);
   });
 
   it('normalizes keys', () => {
@@ -213,5 +221,179 @@ describe('restartBoardChat', () => {
     const board = setBoardProgress(emptyBoard(), 'c1', 'in_progress', 'Login fix', T);
     expect(restartBoardChat(board, 'c1', L)).toBe(board);
     expect(restartBoardChat(board, 'c2', L)).toBe(board);
+  });
+});
+
+function withNote(
+  board: ConductorBoard,
+  key: string,
+  now = T1,
+  markdown = `# ${key}\n\nSome text.`
+): ConductorBoard {
+  return putBoardNote(
+    board,
+    { key, kind: 'guide', title: `Note ${key}`, markdown, chatId: null, author: 'conductor' },
+    now
+  ).board;
+}
+
+describe('board notes', () => {
+  it('puts a note first, replaces one by key, and keeps its markdown as written', () => {
+    const markdown = '## Steps\n\n1. Run:\n\n```sh\npnpm install\n```\n\n| a | b |\n|---|---|';
+    let board = withNote(emptyBoard(), 'a', T1, markdown);
+    board = withNote(board, 'b');
+    expect(board.notes.map((note) => note.key)).toEqual(['b', 'a']);
+    expect(board.notes[1]?.markdown).toBe(markdown);
+
+    const put = putBoardNote(
+      board,
+      {
+        key: 'A',
+        kind: 'answer',
+        title: 'Changed',
+        markdown: 'New',
+        chatId: 'c1',
+        author: 'agent',
+      },
+      T2
+    );
+    expect(put.replaced).toBe(true);
+    expect(put.board.notes.map((note) => note.key)).toEqual(['b', 'a']);
+    expect(put.board.notes[1]).toMatchObject({
+      kind: 'answer',
+      title: 'Changed',
+      markdown: 'New',
+      chatId: 'c1',
+      author: 'agent',
+      createdAt: T1,
+      updatedAt: T2,
+    });
+  });
+
+  it('strips control characters and cuts a note that is too long, saying so', () => {
+    const board = withNote(emptyBoard(), 'a', T1, '\n\nline\u001b[31m red\r\nnext\u0007  \n');
+    expect(board.notes[0]?.markdown).toBe('line[31m red\nnext');
+    const long = withNote(emptyBoard(), 'b', T1, 'x'.repeat(BOARD_LIMITS.noteChars + 500));
+    const cut = long.notes[0]?.markdown ?? '';
+    expect(cut.length).toBeLessThanOrEqual(BOARD_LIMITS.noteChars);
+    expect(cut).toContain('too long for the board');
+  });
+
+  it('marks a note read, and makes it new again only when what it says changes', () => {
+    let board = withNote(emptyBoard(), 'a');
+    expect(board.notes[0]?.readAt).toBeUndefined();
+    board = readBoardNote(board, 'a', T2);
+    expect(board.notes[0]?.readAt).toBe(T2);
+    expect(readBoardNote(board, 'a', T2)).toBe(board);
+    expect(readBoardNote(board, 'missing', T2)).toBe(board);
+
+    // Put again with the same words (a new title): still read.
+    board = putBoardNote(
+      board,
+      {
+        key: 'a',
+        kind: 'guide',
+        title: 'Renamed',
+        markdown: '# a\n\nSome text.',
+        chatId: null,
+        author: 'conductor',
+      },
+      T2
+    ).board;
+    expect(board.notes[0]?.readAt).toBe(T2);
+    board = withNote(board, 'a', T2, 'Different words');
+    expect(board.notes[0]?.readAt).toBeUndefined();
+  });
+
+  it('over the limit drops the oldest note the developer read, else the oldest', () => {
+    let board = emptyBoard();
+    for (let index = 0; index < BOARD_LIMITS.notes; index++) {
+      board = withNote(
+        board,
+        `n${index}`,
+        `2026-12-08T10:${String(index).padStart(2, '0')}:00.000Z`
+      );
+    }
+    board = readBoardNote(board, 'n3', T2);
+    const first = putBoardNote(
+      board,
+      { key: 'new', kind: 'info', title: 'New', markdown: 'x', chatId: null, author: 'conductor' },
+      '2026-12-08T11:00:00.000Z'
+    );
+    expect(first.evicted?.key).toBe('n3');
+    expect(first.board.notes).toHaveLength(BOARD_LIMITS.notes);
+    const second = putBoardNote(
+      first.board,
+      {
+        key: 'newer',
+        kind: 'info',
+        title: 'Newer',
+        markdown: 'x',
+        chatId: null,
+        author: 'conductor',
+      },
+      '2026-12-08T11:01:00.000Z'
+    );
+    expect(second.evicted?.key).toBe('n0');
+  });
+
+  it('is taken down by the conductor or marked done by the developer, who is remembered', () => {
+    let board = withNote(withNote(emptyBoard(), 'a'), 'b');
+    const removed = removeBoardNotes(board, ['A', 'zzz']);
+    expect(removed.removed.map((note) => note.key)).toEqual(['a']);
+    expect(removed.missing).toEqual(['zzz']);
+    expect(removed.board.dismissedNotes).toEqual([]);
+
+    board = dismissBoardNote(removed.board, 'b', T2);
+    expect(board.notes).toEqual([]);
+    expect(board.dismissedNotes).toEqual([{ key: 'b', title: 'Note b', at: T2 }]);
+    expect(dismissBoardNote(board, 'b', T2)).toBe(board);
+    // Put back on purpose: no longer listed as done.
+    expect(withNote(board, 'b').dismissedNotes).toEqual([]);
+    // Notes and cards are apart: dismissing a note leaves the cards' list alone.
+    expect(board.dismissed).toEqual([]);
+  });
+
+  it('outlives the chat it came from', () => {
+    const board = putBoardNote(
+      emptyBoard(),
+      { key: 'g', kind: 'guide', title: 'Setup', markdown: 'x', chatId: 'c1', author: 'agent' },
+      T1
+    ).board;
+    expect(dropBoardChat(board, 'c1')).toBe(board);
+  });
+
+  it('sorts newest first, counts as content, maps for redaction, and shows in the context', () => {
+    let board = withNote(emptyBoard(), 'old', T1);
+    board = putBoardNote(
+      board,
+      {
+        key: 'fresh',
+        kind: 'answer',
+        title: 'How to rotate the secret key',
+        markdown: 'Use secret-123',
+        chatId: 'c1',
+        author: 'agent',
+      },
+      T2
+    ).board;
+    board = readBoardNote(board, 'old', T2);
+    board = dismissBoardNote(withNote(board, 'gone'), 'gone', T2);
+    expect(sortedBoardNotes(board.notes).map((note) => note.key)).toEqual(['fresh', 'old']);
+    expect(
+      JSON.stringify(mapBoardText(board, (text) => text.replaceAll('secret', 'X')))
+    ).not.toContain('secret');
+
+    const lines = boardContextLines(board, (id) => (id === 'c1' ? 'Zeus' : null)).join('\n');
+    expect(lines).toContain('Board notes (2):');
+    expect(lines).toContain(
+      '[fresh] answer: "How to rotate the secret key", the reply of "Zeus", 14 characters, not read yet'
+    );
+    expect(lines).toContain('[old] guide: "Note old"');
+    expect(lines).toContain('the developer has read it');
+    expect(lines).toContain('Notes the developer marked done');
+    expect(lines).toContain('[gone] "Note gone"');
+    // The note's words are not in the context: only what it is.
+    expect(lines).not.toContain('secret-123');
   });
 });

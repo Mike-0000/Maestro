@@ -73,6 +73,8 @@ export function createChatMirrorSession(
     attach: () => void send({ action: 'attach' }),
     dismissCard: (key) => void send({ action: 'dismissCard', key }),
     answerCard: (key, text) => void send({ action: 'answerCard', key, text }),
+    dismissNote: (key) => void send({ action: 'dismissNote', key }),
+    readNote: (key) => void send({ action: 'readNote', key }),
     dispose: () => {
       stopApplying?.();
       mirror.dispose();

@@ -12,11 +12,15 @@ import {
   answerBoardCard,
   boardContextLines,
   dismissBoardCard,
+  dismissBoardNote,
   dropBoardChat,
   emptyBoard,
   normalizeCardKey,
   putBoardCard,
+  putBoardNote,
+  readBoardNote,
   removeBoardCards,
+  removeBoardNotes,
   restartBoardChat,
   setBoardProgress,
   type ConductorBoard,
@@ -118,6 +122,28 @@ const IMAGES_ONLY_TEXT = 'See the attached images.';
 
 /** A message the developer sent that waits for its turn. */
 type DeveloperMessage = { text: string; images: readonly ConductorImage[] };
+
+/**
+ * The text of a board note copied from a chat's last finished reply. Refused (thrown, for the
+ * model to read) when there is no reply, when only the terminal's tail stands in for it, or when
+ * its middle was cut: a guide with steps missing is worse than none.
+ */
+export function boardNoteReply(report: CompletionReport | null, chatName: string): string {
+  if (!report || !report.text.trim()) {
+    throw new Error(`${chatName} has no finished reply to copy. Write the note yourself.`);
+  }
+  if (report.source === 'terminal-tail') {
+    throw new Error(
+      `${chatName}'s agent reported no reply, only its terminal, which holds tool output and screen chrome. Write the note yourself from read_chat.`
+    );
+  }
+  if (report.truncated) {
+    throw new Error(
+      `${chatName}'s reply is too long to copy whole: its middle was cut. Write the note yourself from read_chat, keeping every step.`
+    );
+  }
+  return report.text;
+}
 
 /** The developer's message for an answer they gave on a board card. */
 export function boardAnswerText(title: string | null, key: string, answer: string): string {
@@ -335,6 +361,8 @@ export interface ChatSessionRemote {
   attach(): void;
   dismissCard(key: string): void;
   answerCard(key: string, answer: string): void;
+  dismissNote(key: string): void;
+  readNote(key: string): void;
   dispose(): void;
 }
 
@@ -680,6 +708,8 @@ export class ChatConductorSession {
       applyMirror: action,
       dismissCard: action,
       answerCard: action,
+      dismissNote: action,
+      markNoteRead: action,
     });
   }
 
@@ -941,6 +971,33 @@ export class ChatConductorSession {
     // A card the conductor took down while the answer was on its way (from a view): the answer
     // still reaches it, never dropped.
     this.send(boardAnswerText(card?.title ?? null, key, said));
+  }
+
+  /**
+   * The developer is done with a board note. The conductor sees it gone, and listed as done, in its
+   * next turn's context; nothing runs for it now.
+   */
+  dismissNote(key: string): void {
+    if (this.disposed || !this.board.notes.some((note) => note.key === key)) return;
+    this.board = dismissBoardNote(this.board, key, this.ports.now().toISOString());
+    if (this.remote) {
+      this.remote.dismissNote(key);
+      return;
+    }
+    this.persist();
+  }
+
+  /** The developer opened a board note: it is no longer new to them. */
+  markNoteRead(key: string): void {
+    if (this.disposed) return;
+    const board = readBoardNote(this.board, key, this.ports.now().toISOString());
+    if (board === this.board) return;
+    this.board = board;
+    if (this.remote) {
+      this.remote.readNote(key);
+      return;
+    }
+    this.persist();
   }
 
   setDraft(text: string): void {
@@ -2150,6 +2207,59 @@ export class ChatConductorSession {
         );
         this.persist();
         return stage === null ? 'Stage cleared.' : 'Progress set.';
+      }
+      case 'board_note': {
+        const note = input as ChatConductorToolInput<'board_note'>;
+        let about: ChatInfo | null = null;
+        if (note.chat) {
+          const resolved = this.resolveChat(note.chat);
+          if ('error' in resolved) throw new Error(resolved.error);
+          about = resolved;
+        }
+        let markdown = note.markdown ?? '';
+        if (note.copy_reply) {
+          if (!about) throw new Error('copy_reply needs chat: the chat whose reply to copy.');
+          markdown = boardNoteReply(await agent.finishedReport(about.id), about.name);
+        } else if (!markdown.trim()) {
+          throw new Error('Write the note in markdown, or pass copy_reply with a chat.');
+        }
+        this.setActivity('Writing a note for the board…');
+        const put = putBoardNote(
+          this.board,
+          {
+            key: note.key,
+            kind: note.kind,
+            title: note.title,
+            markdown,
+            chatId: about?.id ?? null,
+            author: note.copy_reply ? 'agent' : 'conductor',
+          },
+          this.ports.now().toISOString()
+        );
+        runInAction(() => (this.board = put.board));
+        this.persist();
+        const key = normalizeCardKey(note.key);
+        show({
+          kind: 'action',
+          tool: name,
+          summary: `${put.replaced ? 'Updated the note' : 'Put a note on the board'}: "${put.board.notes.find((item) => item.key === key)?.title ?? note.title}"`,
+          status: 'done',
+        });
+        const evicted = put.evicted
+          ? ` The board held too many notes, so "${put.evicted.key}" was taken off: remove notes that are done with.`
+          : '';
+        return `${put.replaced ? 'Note replaced' : 'Note put up'} as "${key}".${evicted}`;
+      }
+      case 'board_note_remove': {
+        const { keys } = input as ChatConductorToolInput<'board_note_remove'>;
+        const removed = removeBoardNotes(this.board, keys);
+        runInAction(() => (this.board = removed.board));
+        if (removed.removed.length > 0) this.persist();
+        const missing =
+          removed.missing.length > 0
+            ? ` Not on the board: ${removed.missing.map((key) => `"${key}"`).join(', ')}.`
+            : '';
+        return `Removed ${removed.removed.length} ${removed.removed.length === 1 ? 'note' : 'notes'}.${missing}`;
       }
       case 'name_task': {
         const { name: wanted } = input as ChatConductorToolInput<'name_task'>;

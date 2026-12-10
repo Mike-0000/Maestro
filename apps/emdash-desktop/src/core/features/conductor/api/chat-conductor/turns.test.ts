@@ -77,6 +77,8 @@ describe('chat conductor tools', () => {
       'board_card',
       'board_remove',
       'board_progress',
+      'board_note',
+      'board_note_remove',
       'name_task',
     ]);
     for (const tool of tools) {
