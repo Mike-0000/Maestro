@@ -18,6 +18,7 @@ import {
   CTRL_J_ASCII,
   CTRL_U_ASCII,
   getMacOptionArrowSequence,
+  leavesPasteToBrowser,
   shouldCopySelectionFromTerminal,
   shouldHandleInterruptFromTerminal,
   shouldKillLineFromTerminal,
@@ -415,6 +416,12 @@ export function usePty(
         }
 
         if (shouldPasteToTerminal(event, IS_MAC_PLATFORM, IS_WINDOWS_PLATFORM)) {
+          // In the web client the browser's own paste event carries the clipboard, images
+          // included: let it happen, and keep xterm from typing the key as ^V.
+          if (leavesPasteToBrowser()) {
+            event.stopPropagation();
+            return false;
+          }
           event.preventDefault();
           event.stopImmediatePropagation();
           event.stopPropagation();
