@@ -15,8 +15,17 @@ import { z } from 'zod';
  *   is not stored: the board reads it live from Maestro's own state, with the few-word synopsis
  *   Maestro already shows of a finished agent elsewhere, until the conductor describes the work.
  *
- * Cards the developer dismissed are remembered for a while, so the conductor sees they went and
- * does not put them straight back.
+ * - notes: what the developer should be able to read at leisure and come back to, in Markdown: an
+ *   answer to a question they asked, a guide for something they have to do themselves (setup
+ *   after the code work, how to do something), or information worth keeping. A note is the
+ *   conductor's own writing, or a chat's agent's final reply copied word for word when the
+ *   conductor chooses to pass it on; agents still never put one up themselves. Notes stay until
+ *   the developer marks one done or the conductor takes it down, and outlive the chat they came
+ *   from (a setup guide is often needed after its agent is closed). Past the limit the oldest
+ *   note the developer has read goes first.
+ *
+ * Cards and notes the developer dismissed are remembered for a while, so the conductor sees they
+ * went and does not put them straight back.
  */
 
 export const BOARD_LIMITS = {
@@ -29,6 +38,9 @@ export const BOARD_LIMITS = {
   whatChars: 120,
   progress: 30,
   dismissed: 10,
+  notes: 12,
+  /** A long guide with code fits; a whole document belongs in a file. */
+  noteChars: 16_000,
 } as const;
 
 export const boardCardKindSchema = z.enum(['decision', 'attention', 'update']);
@@ -69,6 +81,28 @@ export const boardProgressSchema = z.object({
 });
 export type BoardProgress = z.infer<typeof boardProgressSchema>;
 
+export const boardNoteKindSchema = z.enum(['answer', 'guide', 'info']);
+export type BoardNoteKind = z.infer<typeof boardNoteKindSchema>;
+
+export const boardNoteAuthorSchema = z.enum(['conductor', 'agent']);
+export type BoardNoteAuthor = z.infer<typeof boardNoteAuthorSchema>;
+
+export const boardNoteSchema = z.object({
+  key: z.string().min(1).max(BOARD_LIMITS.keyChars),
+  kind: boardNoteKindSchema,
+  title: z.string().min(1).max(BOARD_LIMITS.titleChars),
+  markdown: z.string().min(1).max(BOARD_LIMITS.noteChars),
+  /** The chat it came from or is about (conversation id), or null for the task as a whole. */
+  chatId: z.string().nullable(),
+  /** Whose words: the conductor's own, or the chat's agent's reply copied word for word. */
+  author: boardNoteAuthorSchema,
+  createdAt: z.string(),
+  updatedAt: z.string(),
+  /** When the developer opened it; absent while it is new to them. */
+  readAt: z.string().optional(),
+});
+export type BoardNote = z.infer<typeof boardNoteSchema>;
+
 export const boardDismissalSchema = z.object({
   key: z.string(),
   title: z.string(),
@@ -90,15 +124,18 @@ export const boardSchema = z.object({
   cards: lenientArray(boardCardSchema),
   progress: lenientArray(boardProgressSchema),
   dismissed: lenientArray(boardDismissalSchema),
+  /** Absent in boards saved before notes existed. */
+  notes: lenientArray(boardNoteSchema).default([]),
+  dismissedNotes: lenientArray(boardDismissalSchema).default([]),
 });
 export type ConductorBoard = z.infer<typeof boardSchema>;
 
 export function emptyBoard(): ConductorBoard {
-  return { cards: [], progress: [], dismissed: [] };
+  return { cards: [], progress: [], dismissed: [], notes: [], dismissedNotes: [] };
 }
 
 export function isBoardEmpty(board: ConductorBoard): boolean {
-  return board.cards.length === 0 && board.progress.length === 0;
+  return board.cards.length === 0 && board.progress.length === 0 && board.notes.length === 0;
 }
 
 function cut(text: string, max: number): string {
@@ -262,6 +299,123 @@ export function dropBoardChat(board: ConductorBoard, chatId: string): ConductorB
   return { ...board, cards, progress };
 }
 
+export type BoardPutNote = {
+  key: string;
+  kind: BoardNoteKind;
+  title: string;
+  markdown: string;
+  chatId: string | null;
+  author: BoardNoteAuthor;
+};
+
+/** Markdown kept as written, apart from what no reader wants: control characters, edge blanks. */
+function cleanMarkdown(text: string): string {
+  let clean = '';
+  for (const char of text.replace(/\r\n?/g, '\n')) {
+    const code = char.codePointAt(0) ?? 0;
+    const control = code < 0x20 || (code >= 0x7f && code <= 0x9f);
+    if (!control || char === '\n' || char === '\t') clean += char;
+  }
+  clean = clean.replace(/^\s*\n/, '').trimEnd();
+  if (clean.length <= BOARD_LIMITS.noteChars) return clean;
+  const marker = '\n\n*[… cut here: the note was too long for the board.]*';
+  return clean.slice(0, BOARD_LIMITS.noteChars - marker.length).trimEnd() + marker;
+}
+
+/**
+ * Puts a note on the board: a note with the same key is replaced in place, and is new to the
+ * developer again when what it says changed; a new one goes first. Over the limit, the oldest
+ * note the developer has read goes, else the oldest.
+ */
+export function putBoardNote(
+  board: ConductorBoard,
+  input: BoardPutNote,
+  now: string
+): { board: ConductorBoard; replaced: boolean; evicted: BoardNote | null } {
+  const key = normalizeCardKey(input.key);
+  const existing = board.notes.find((note) => note.key === key);
+  const markdown = cleanMarkdown(input.markdown) || '*(empty)*';
+  const kept = existing?.readAt !== undefined && existing.markdown === markdown;
+  const note: BoardNote = {
+    key,
+    kind: input.kind,
+    title: cut(input.title, BOARD_LIMITS.titleChars) || 'Untitled',
+    markdown,
+    chatId: input.chatId,
+    author: input.author,
+    createdAt: existing?.createdAt ?? now,
+    updatedAt: now,
+    ...(kept && existing?.readAt ? { readAt: existing.readAt } : {}),
+  };
+  let notes = existing
+    ? board.notes.map((item) => (item.key === key ? note : item))
+    : [note, ...board.notes];
+  let evicted: BoardNote | null = null;
+  if (notes.length > BOARD_LIMITS.notes) {
+    const byAge = [...notes]
+      .filter((item) => item.key !== key)
+      .sort((a, b) => a.updatedAt.localeCompare(b.updatedAt));
+    evicted = byAge.find((item) => item.readAt !== undefined) ?? byAge[0] ?? null;
+    notes = notes.filter((item) => item !== evicted);
+  }
+  const dismissedNotes = board.dismissedNotes.filter((item) => item.key !== key);
+  return { board: { ...board, notes, dismissedNotes }, replaced: existing !== undefined, evicted };
+}
+
+/** Takes notes off the board by key; returns the keys that were not on it. */
+export function removeBoardNotes(
+  board: ConductorBoard,
+  keys: readonly string[]
+): { board: ConductorBoard; removed: BoardNote[]; missing: string[] } {
+  const wanted = new Set(keys.map(normalizeCardKey));
+  const removed = board.notes.filter((note) => wanted.has(note.key));
+  const found = new Set(removed.map((note) => note.key));
+  return {
+    board: { ...board, notes: board.notes.filter((note) => !wanted.has(note.key)) },
+    removed,
+    missing: [...wanted].filter((key) => !found.has(key)),
+  };
+}
+
+/** The developer is done with a note. */
+export function dismissBoardNote(board: ConductorBoard, key: string, now: string): ConductorBoard {
+  const note = board.notes.find((item) => item.key === key);
+  if (!note) return board;
+  return {
+    ...board,
+    notes: board.notes.filter((item) => item.key !== key),
+    dismissedNotes: [
+      ...board.dismissedNotes.filter((item) => item.key !== key),
+      { key, title: note.title, at: now },
+    ].slice(-BOARD_LIMITS.dismissed),
+  };
+}
+
+/** The developer opened a note. Returns the same board when it was already read, or is gone. */
+export function readBoardNote(board: ConductorBoard, key: string, now: string): ConductorBoard {
+  const note = board.notes.find((item) => item.key === key);
+  if (!note || note.readAt !== undefined) return board;
+  return {
+    ...board,
+    notes: board.notes.map((item) => (item.key === key ? { ...item, readAt: now } : item)),
+  };
+}
+
+/** Notes newest first: the one just put up is the one the developer is told about. */
+export function sortedBoardNotes(notes: readonly BoardNote[]): BoardNote[] {
+  return [...notes].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+}
+
+const NOTE_KIND_WORDS: Record<BoardNoteKind, string> = {
+  answer: 'Answer',
+  guide: 'Guide',
+  info: 'Note',
+};
+
+export function boardNoteKindLabel(kind: BoardNoteKind): string {
+  return NOTE_KIND_WORDS[kind];
+}
+
 /** Every text field of the board through `map`, for redaction before it is written to disk. */
 export function mapBoardText(board: ConductorBoard, map: (text: string) => string): ConductorBoard {
   return {
@@ -277,6 +431,12 @@ export function mapBoardText(board: ConductorBoard, map: (text: string) => strin
       ...(item.what === undefined ? {} : { what: map(item.what) }),
     })),
     dismissed: board.dismissed.map((item) => ({ ...item, title: map(item.title) })),
+    notes: board.notes.map((note) => ({
+      ...note,
+      title: map(note.title),
+      markdown: map(note.markdown),
+    })),
+    dismissedNotes: board.dismissedNotes.map((item) => ({ ...item, title: map(item.title) })),
   };
 }
 
@@ -333,6 +493,27 @@ export function boardContextLines(
     ];
   });
   const dismissed = board.dismissed.map((item) => `- [${item.key}] "${flat(item.title, 120)}"`);
+  const notes = sortedBoardNotes(board.notes).map((note) => {
+    const about = name(note.chatId);
+    return [
+      `- [${note.key}] ${note.kind}: "${flat(note.title, 160)}"`,
+      note.author === 'agent' && about
+        ? `the reply of "${flat(about, 80)}"`
+        : about
+          ? `about "${flat(about, 80)}"`
+          : null,
+      note.markdown.length === 1
+        ? '1 character'
+        : `${note.markdown.length.toLocaleString('en-US')} characters`,
+      note.readAt ? 'the developer has read it' : 'not read yet',
+      `since ${note.updatedAt}`,
+    ]
+      .filter(Boolean)
+      .join(', ');
+  });
+  const dismissedNotes = board.dismissedNotes.map(
+    (item) => `- [${item.key}] "${flat(item.title, 120)}"`
+  );
   return [
     cards.length > 0
       ? [`Board cards (${cards.length}):`, ...cards].join('\n')
@@ -343,6 +524,15 @@ export function boardContextLines(
           [
             'Cards the developer dismissed (do not put back unless something new):',
             ...dismissed,
+          ].join('\n'),
+        ]
+      : []),
+    ...(notes.length > 0 ? [[`Board notes (${notes.length}):`, ...notes].join('\n')] : []),
+    ...(dismissedNotes.length > 0
+      ? [
+          [
+            'Notes the developer marked done (do not put back unless something new):',
+            ...dismissedNotes,
           ].join('\n'),
         ]
       : []),

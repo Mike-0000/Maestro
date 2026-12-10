@@ -1,7 +1,7 @@
 import type Anthropic from '@anthropic-ai/sdk';
 import { z } from 'zod';
 import { DECISION_DETAIL_CHARS } from '@core/primitives/agents/api/conductor-decisions';
-import { BOARD_LIMITS, boardCardKindSchema, boardStageSchema } from './board';
+import { BOARD_LIMITS, boardCardKindSchema, boardNoteKindSchema, boardStageSchema } from './board';
 import { postDigestInputSchema } from './digest';
 import { steerReasonSchema } from './steer';
 import { CONDUCTOR_TASK_NAME_CHARS } from './task-name';
@@ -287,6 +287,51 @@ export const chatConductorToolSchemas = {
         'What the work is, in a few words, such as "Board view for the conductor". Omit it to keep what the row already says.'
       ),
   }),
+  board_note: z.object({
+    key: z
+      .string()
+      .min(1)
+      .max(BOARD_LIMITS.keyChars)
+      .describe(
+        'A short name of your own for the note, such as "stripe-setup". A note with the same key is replaced, so one topic is always one note.'
+      ),
+    kind: boardNoteKindSchema.describe(
+      'answer: the answer to something the developer asked. guide: steps the developer has to take themselves, such as setup after the code work or how to do something. info: anything else worth keeping to read.'
+    ),
+    title: z
+      .string()
+      .min(1)
+      .max(BOARD_LIMITS.titleChars)
+      .describe('One line that says what the note is, such as "Set up the Stripe webhook".'),
+    markdown: z
+      .string()
+      .max(BOARD_LIMITS.noteChars)
+      .optional()
+      .describe(
+        'The note in Markdown: headings, numbered steps, code blocks with the commands to run, links. Write it for the developer to follow without the thread. Omit it with copy_reply.'
+      ),
+    chat: z
+      .string()
+      .min(1)
+      .max(120)
+      .optional()
+      .describe(
+        'The chat it is about or came from, by name. Omit it when it is about the task as a whole.'
+      ),
+    copy_reply: z
+      .boolean()
+      .optional()
+      .describe(
+        "true makes the note the chat's agent's last finished reply, word for word, instead of markdown: use it when that reply already says it well. Needs chat."
+      ),
+  }),
+  board_note_remove: z.object({
+    keys: z
+      .array(z.string().min(1).max(BOARD_LIMITS.keyChars))
+      .min(1)
+      .max(BOARD_LIMITS.notes)
+      .describe('The keys of the notes to take off the board.'),
+  }),
   name_task: z.object({
     name: z
       .string()
@@ -346,6 +391,10 @@ const descriptions: Record<ChatConductorToolName, string> = {
     "Take cards off the developer's board by key: a decision once it is made, a problem once it is solved, an update once it is no longer news or the work moved on. An empty board tells the developer nothing needs them.",
   board_progress:
     "Set where one chat's work stands on its row of the board: in progress, finished, pushed or live, with what it is in a few words. Name the chat unless the task has only one. Whether its agent is working, waiting or done right now shows by itself; this is the delivery stage only Maestro cannot see. Move it on as the work does, and say pushed or live only when a tool result or the agent's output shows it happened.",
+  board_note:
+    "Put a note on the developer's board, or replace the note with the same key: Markdown they can read at their own pace and come back to, below the cards. Use it for an answer to their question that is more than a couple of lines or worth keeping, for a guide to something they must do themselves (setup after the code work, accounts, keys, commands to run, how to do something), and for information they asked to have. A note is not a card: it never means something waits on them, and it is not a log of what happened. With copy_reply the note is the chat's agent's last finished reply, word for word, labelled as that agent's. Keep one note per topic and replace it as it changes.",
+  board_note_remove:
+    "Take notes off the developer's board by key: a guide once its steps are done, an answer that is outdated or replaced, anything no longer worth reading. Notes the developer has read and no longer needs clutter the board.",
   name_task:
     "Rename this task: the name the developer sees for it in Maestro's sidebar and title bar. When the context says the name is a placeholder Maestro made up, give the task a real name as soon as you know what the work is, usually at the first chat event, and before anything else that turn. Name the work, not the agent or its state. A name the developer gave is theirs: change it only when they ask.",
 };

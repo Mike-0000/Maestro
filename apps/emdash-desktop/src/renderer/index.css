@@ -1270,6 +1270,43 @@
     min-height: 0 !important;
   }
 
+  /* A note folded on the shelf: the start of what it says, fading out before the sheet's foot
+     instead of stopping mid-line. */
+  .cboard-note-fold {
+    mask-image: linear-gradient(to bottom, #000 40%, transparent);
+  }
+
+  /* An opened note's title: a step under the hero's question, as a page's heading. */
+  .cboard-note-title {
+    font-size: var(--text-lg);
+    line-height: 1.3;
+    font-weight: 500;
+    letter-spacing: -0.01em;
+  }
+
+  @container note (min-width: 34rem) {
+    .cboard-note-title {
+      font-size: var(--text-xl);
+      line-height: 1.25;
+      letter-spacing: -0.014em;
+    }
+  }
+
+  /* An opened note's text. A long word or address breaks rather than widening the page; code
+     keeps its lines and its well scrolls sideways inside the sheet. */
+  .cboard-note-body {
+    overflow-wrap: break-word;
+  }
+
+  .cboard-note-body pre {
+    max-width: 100%;
+    overflow-wrap: normal;
+  }
+
+  .cboard-note-body pre code {
+    white-space: pre;
+  }
+
   /* An attention card's edge: hazard hatching in the card's own ink. */
   .cboard-hatch {
     position: absolute;

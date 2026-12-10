@@ -8,12 +8,14 @@ import { settingsViewDef } from '@core/features/settings/contributions/views';
 import { useMarkdownLinkOpener } from '@core/primitives/external-links/browser';
 import { getNavigation } from '@core/primitives/navigation/browser/navigation-selectors';
 import { cn } from '@core/primitives/styling/browser/cn';
+import { sortedBoardNotes } from '../../api/chat-conductor/board';
 import { useHudClearance } from '../hud/hud-clearance';
 import { withoutImages } from './safe-markdown';
 import type { ChatConductorSession } from './session';
 import { NeedsYouCard, UpdateNote } from './view/board-cards';
 import { BoardEmblem } from './view/board-emblem';
 import { BOARD_SPRING, trackCanvas, useWidthAtLeast } from './view/board-kit';
+import { BoardNotes } from './view/board-notes';
 import { BoardScore } from './view/board-score';
 import { BoardTethers } from './view/board-tethers';
 import { buildBoardView, latestExchange, quietLine, type BoardRow } from './view/board-view';
@@ -263,6 +265,8 @@ export const ConductorBoardPanel = observer(function ConductorBoardPanel({
   const [hotSpot, setHotSpot] = useState<HotSpot | null>(null);
   const { board, busy, loaded, draft, images, status } = session;
   const view = buildBoardView(board, rows);
+  // Notes are read at leisure, not waited on: a board with only notes is still clear.
+  const notes = sortedBoardNotes(board.notes);
   // A card taken down under the pointer never sees the pointer leave: what it lit goes out
   // with it, instead of staying lit until the pointer finds something else.
   const hotChat =
@@ -297,6 +301,7 @@ export const ConductorBoardPanel = observer(function ConductorBoardPanel({
   const layoutKey = [
     view.needsYou.map((card) => `${card.key}${card.answer ? '!' : ''}`).join(','),
     view.updates.map((card) => card.key).join(','),
+    notes.map((note) => note.key).join(','),
     view.rows.map((row) => `${row.chatId}@${row.lane}`).join(','),
     ruled ? 'ruled' : 'tiles',
   ].join('|');
@@ -358,6 +363,11 @@ export const ConductorBoardPanel = observer(function ConductorBoardPanel({
     next?.focus({ preventScroll: true });
     // A composer that is switched off cannot take it: the board itself does.
     if (document.activeElement !== next) panel?.focus({ preventScroll: true });
+  };
+  /** Where the focus goes when the last note it was on is done: the composer, or the board. */
+  const focusComposer = () => {
+    composerRef.current?.focus({ preventScroll: true });
+    if (document.activeElement !== composerRef.current) panel?.focus({ preventScroll: true });
   };
 
   return (
@@ -502,6 +512,16 @@ export const ConductorBoardPanel = observer(function ConductorBoardPanel({
                     ))}
                   </Zone>
                 </motion.div>
+
+                <BoardNotes
+                  notes={notes}
+                  chatName={chatName}
+                  onOpenChat={onOpenChat}
+                  nowMs={nowMs}
+                  onRead={(key) => session.markNoteRead(key)}
+                  onDone={(key) => session.dismissNote(key)}
+                  onFocusLost={focusComposer}
+                />
 
                 {!ruled && score && (
                   <motion.div

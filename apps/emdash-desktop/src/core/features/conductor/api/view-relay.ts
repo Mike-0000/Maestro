@@ -85,6 +85,8 @@ export const chatViewActions = [
   'attach',
   'dismissCard',
   'answerCard',
+  'dismissNote',
+  'readNote',
 ] as const;
 export type ChatViewAction = (typeof chatViewActions)[number];
 
@@ -132,7 +134,7 @@ export const conductorViewCommandSchema = z.discriminatedUnion('type', [
     text: z.string().max(100_000).optional(),
     images: z.array(conductorImageSchema).max(MAX_CONDUCTOR_IMAGES).optional(),
     on: z.boolean().optional(),
-    /** The board card a `dismissCard` or `answerCard` is about. */
+    /** The board card or note a card or note action is about. */
     key: z.string().min(1).max(100).optional(),
   }),
 ]);

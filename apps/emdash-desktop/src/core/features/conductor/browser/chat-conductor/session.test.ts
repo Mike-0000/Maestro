@@ -2364,6 +2364,8 @@ describe('the board', () => {
         ],
         progress: [],
         dismissed: [],
+        notes: [],
+        dismissedNotes: [],
       },
       updatedAt: '2026-12-08T10:00:00.000Z',
     };
@@ -2382,5 +2384,160 @@ describe('board answers', () => {
     expect(lastUserText(h.calls.at(-1)!)).toContain(
       'About the board card [gone], no longer on the board: Push it'
     );
+  });
+});
+
+describe('board notes', () => {
+  const guide =
+    '## Set up Stripe\n\n1. Add the key:\n\n```sh\necho STRIPE_KEY=... >> .env.local\n```';
+
+  it('puts a written note up, shows it in the thread, and lists it in the next context', async () => {
+    const h = await following();
+    h.replies.push(
+      says(
+        tool('board_note', {
+          key: 'Stripe setup',
+          kind: 'guide',
+          title: 'Set up Stripe',
+          markdown: guide,
+          chat: 'Zeus',
+        })
+      ),
+      says(text('It is on the board.'))
+    );
+    h.session.send('How do I set up Stripe?');
+    await h.idle();
+    expect(h.session.board.notes).toMatchObject([
+      {
+        key: 'stripe-setup',
+        kind: 'guide',
+        title: 'Set up Stripe',
+        markdown: guide,
+        chatId: 'conv-1',
+        author: 'conductor',
+      },
+    ]);
+    expect(h.session.board.notes[0]?.readAt).toBeUndefined();
+    expect(h.saved.at(-1)?.board?.notes).toHaveLength(1);
+    expect(
+      h.session.entries.some(
+        (entry) => entry.kind === 'action' && entry.summary.includes('Set up Stripe')
+      )
+    ).toBe(true);
+    // A note never says something waits on the developer: no card went up.
+    expect(h.session.board.cards).toEqual([]);
+
+    h.replies.push(says(text('OK.')));
+    h.session.send('Thanks.');
+    await h.idle();
+    expect(lastUserText(h.calls.at(-1)!)).toContain(
+      '[stripe-setup] guide: "Set up Stripe", about "Zeus"'
+    );
+  });
+
+  it("copies a chat's finished reply word for word, labelled as the agent's", async () => {
+    const h = await following();
+    const reply = 'Done. To finish setup:\n\n1. Run `pnpm db:migrate`\n2. Restart the app';
+    h.agent.finishedReport.mockResolvedValueOnce({
+      text: reply,
+      truncated: false,
+      appUrls: [],
+    } as never);
+    h.replies.push(
+      says(
+        tool('board_note', {
+          key: 'db-setup',
+          kind: 'guide',
+          title: 'Finish the database setup',
+          chat: 'Zeus',
+          copy_reply: true,
+        })
+      ),
+      says(text('Up.'))
+    );
+    h.session.send('What do I do next?');
+    await h.idle();
+    expect(h.agent.finishedReport).toHaveBeenCalledWith('conv-1');
+    expect(h.session.board.notes[0]).toMatchObject({
+      markdown: reply,
+      author: 'agent',
+      chatId: 'conv-1',
+    });
+  });
+
+  it.each([
+    ['no reply', null, 'has no finished reply'],
+    [
+      'a cut reply',
+      { text: 'Start [… 9 characters omitted …] end', truncated: true, appUrls: [] },
+      'too long to copy whole',
+    ],
+    [
+      'only the terminal',
+      { text: '> tool output', truncated: false, appUrls: [], source: 'terminal-tail' as const },
+      'reported no reply',
+    ],
+  ])('refuses to copy %s, and leaves the board as it was', async (_label, report, error) => {
+    const h = await following();
+    h.agent.finishedReport.mockResolvedValueOnce(report as never);
+    h.replies.push(
+      says(
+        tool('board_note', { key: 'x', kind: 'guide', title: 'X', chat: 'Zeus', copy_reply: true })
+      ),
+      says(text('Could not.'))
+    );
+    h.session.send('Go.');
+    await h.idle();
+    const results = h.calls.at(-1)!.at(-1)!.content as Anthropic.Beta.BetaToolResultBlockParam[];
+    expect(results[0]!.is_error).toBe(true);
+    expect(JSON.stringify(results[0]!.content)).toContain(error);
+    expect(h.session.board.notes).toEqual([]);
+  });
+
+  it('refuses a note with nothing in it', async () => {
+    const h = await following();
+    h.replies.push(
+      says(tool('board_note', { key: 'x', kind: 'info', title: 'X', markdown: '   ' })),
+      says(tool('board_note', { key: 'y', kind: 'info', title: 'Y', copy_reply: true })),
+      says(text('Could not.'))
+    );
+    h.session.send('Go.');
+    await h.idle();
+    for (const call of h.calls.slice(-2)) {
+      const results = call.at(-1)!.content as Anthropic.Beta.BetaToolResultBlockParam[];
+      expect(results[0]!.is_error).toBe(true);
+    }
+    expect(h.session.board.notes).toEqual([]);
+  });
+
+  it('is marked read and done by the developer, and taken down by the conductor', async () => {
+    const h = await following();
+    h.replies.push(
+      says(
+        tool('board_note', { key: 'a', kind: 'answer', title: 'Answer A', markdown: 'A' }),
+        tool('board_note', { key: 'b', kind: 'info', title: 'Info B', markdown: 'B' })
+      ),
+      says(text('Up.'))
+    );
+    h.session.send('Go.');
+    await h.idle();
+
+    h.session.markNoteRead('a');
+    await h.session.flushed();
+    expect(h.saved.at(-1)?.board?.notes.find((note) => note.key === 'a')?.readAt).toBeDefined();
+
+    h.session.dismissNote('b');
+    await h.session.flushed();
+    expect(h.saved.at(-1)?.board?.dismissedNotes).toMatchObject([{ key: 'b', title: 'Info B' }]);
+
+    h.replies.push(says(tool('board_note_remove', { keys: ['a', 'nope'] })), says(text('Tidied.')));
+    h.session.send('Next.');
+    await h.idle();
+    const context = lastUserText(h.calls.at(-2)!);
+    expect(context).toContain('[a] answer: "Answer A", 1 character, the developer has read it');
+    expect(context).toContain('Notes the developer marked done');
+    const results = h.calls.at(-1)!.at(-1)!.content as Anthropic.Beta.BetaToolResultBlockParam[];
+    expect(JSON.stringify(results[0]!.content)).toContain('Not on the board: \\"nope\\"');
+    expect(h.session.board.notes).toEqual([]);
   });
 });
