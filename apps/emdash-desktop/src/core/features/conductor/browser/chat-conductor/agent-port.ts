@@ -13,7 +13,12 @@ import {
 import { getConversationsClient } from '@core/features/conversations/api/browser/client';
 import { formatConversationTitleForDisplay } from '@core/features/conversations/api/browser/conversation-title-utils';
 import { conversationRegistry } from '@core/features/conversations/api/browser/stores/conversation-registry';
-import { getTaskStore } from '@core/features/tasks/api/browser/task-state/task-selectors';
+import {
+  getTaskManagerStore,
+  getTaskStore,
+} from '@core/features/tasks/api/browser/task-state/task-selectors';
+import { taskNameCollisionKey } from '@core/features/tasks/api/browser/taskNames';
+import { isGeneratedTaskName } from '@core/features/tasks/api/generated-task-name';
 import { developerSubmissionsSince } from '@core/features/terminals/api/browser/pty/developer-typing';
 import { getTaskComposition } from '@core/features/workbench/api/browser/task-composition-selectors';
 import {
@@ -23,6 +28,7 @@ import {
 } from '@core/primitives/agents/api/completion-report';
 import { log } from '@core/primitives/logging/browser/logger';
 import { actionsFromTerminal, actionsFromTranscript } from '../../api/chat-conductor/observer';
+import { cleanTaskName } from '../../api/chat-conductor/task-name';
 import { matchInstalledProvider } from '../../api/provider-match';
 import {
   answerPermission,
@@ -240,7 +246,32 @@ export function createTaskAgentPort(canvas: CanvasStore, taskId: string): TaskAg
       return {
         taskName: first?.taskName ?? 'unknown',
         projectName: first?.projectName ?? 'unknown',
+        taskNamePlaceholder: first ? isGeneratedTaskName(first.taskName) : false,
       };
+    },
+
+    async renameTask(wanted) {
+      const [first] = entries();
+      const task = first ? getTaskStore(first.projectId, taskId) : undefined;
+      if (!first || !task || task.state === 'unregistered') {
+        throw new Error('The task is not loaded, so it cannot be renamed.');
+      }
+      const name = cleanTaskName(wanted);
+      if (!name) throw new Error('That name has nothing left once quotes and symbols are removed.');
+      if (name === task.data.name) return `The task is already named "${name}".`;
+      const key = taskNameCollisionKey(name);
+      const clash = [...(getTaskManagerStore(first.projectId)?.tasks.values() ?? [])].some(
+        (other) =>
+          other.state !== 'unregistered' &&
+          other.data.id !== taskId &&
+          taskNameCollisionKey(other.data.name) === key
+      );
+      if (clash) {
+        throw new Error(`Another task in this project is already named "${name}": pick another.`);
+      }
+      const result = await task.rename(name);
+      if (!result.success) throw new Error('The task was not found, so it was not renamed.');
+      return `Named the task "${name}".`;
     },
 
     async readOutput(chatId, lines) {

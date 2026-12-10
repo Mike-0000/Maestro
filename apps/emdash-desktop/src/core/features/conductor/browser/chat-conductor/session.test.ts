@@ -1,5 +1,6 @@
 import type Anthropic from '@anthropic-ai/sdk';
 import { describe, expect, it, vi } from 'vitest';
+import { isGeneratedTaskName } from '@core/features/tasks/api/generated-task-name';
 import type { ConductorDecision } from '@core/primitives/agents/api/conductor-decisions';
 import { LOOP_THRESHOLD, type ObservedAction } from '../../api/chat-conductor/observer';
 import { CHAT_NOTHING_NEW } from '../../api/chat-conductor/prompt';
@@ -57,8 +58,10 @@ function harness(
     autonomy?: boolean;
     yolo?: boolean;
     chats?: Chat[];
+    taskName?: string;
   } = {}
 ) {
+  let taskName = options.taskName ?? 'Fix login';
   const replies: (ChatTurnResult | Promise<ChatTurnResult> | Error)[] = [];
   const calls: Message[][] = [];
   /** Whether each model call was sent in YOLO mode, in call order. */
@@ -88,7 +91,15 @@ function harness(
       onChange = listener;
       return () => (onChange = null);
     },
-    facts: () => ({ taskName: 'Fix login', projectName: 'Shop' }),
+    facts: () => ({
+      taskName,
+      projectName: 'Shop',
+      taskNamePlaceholder: isGeneratedTaskName(taskName),
+    }),
+    renameTask: vi.fn(async (name: string) => {
+      taskName = name;
+      return `Named the task "${name}".`;
+    }),
     readOutput: vi.fn(async (_chatId: string, _lines: number) => 'raw output'),
     readTranscript: vi.fn(async (_chatId: string) => 'raw output'),
     finishedReport: vi.fn(async (_chatId: string) => null),
@@ -240,7 +251,7 @@ function harness(
 }
 
 /** A session that already follows its chat, with a thread that is not empty. */
-async function following(options: { autonomy?: boolean; yolo?: boolean } = {}) {
+async function following(options: { autonomy?: boolean; yolo?: boolean; taskName?: string } = {}) {
   const h = harness(options);
   h.replies.push(says(text('Caught up.')));
   await h.session.attach();
@@ -2149,6 +2160,48 @@ describe('open_file in a chat conductor session', () => {
     await h.idle();
 
     expect(h.files.open).not.toHaveBeenCalled();
+  });
+});
+
+describe('naming the task', () => {
+  it('replaces the placeholder name on the first chat event, even with autonomy off', async () => {
+    const h = await following({ taskName: 'deep-ads-brush', autonomy: false });
+    h.replies.push(
+      says(tool('name_task', { name: 'Login redirect fix' })),
+      says(text('Nothing new.'))
+    );
+    h.agentIs(working);
+    h.agentIs(finished('Fixed the login redirect.'));
+    await h.idle();
+
+    const context = lastUserText(h.calls[0]!);
+    expect(context).toContain('Task: "deep-ads-brush" (a placeholder name Maestro made up');
+    expect(h.agent.renameTask).toHaveBeenCalledWith('Login redirect fix');
+    expect(h.session.entries.some((entry) => entry.kind === 'action')).toBe(true);
+
+    // Named now: the next turn's context no longer asks for a name.
+    h.replies.push(says(text('Nothing new.')));
+    h.agentIs(working);
+    h.agentIs(finished('Added a test.'));
+    await h.idle();
+    const next = lastUserText(h.calls.at(-1)!);
+    expect(next).toContain('Task: "Login redirect fix", project');
+    expect(next).not.toContain('placeholder name');
+  });
+
+  it('leaves a name someone gave alone on a chat event, and renames it when the developer asks', async () => {
+    const h = await following({ taskName: 'fix-login-bug' });
+    h.replies.push(says(tool('name_task', { name: 'Something else' })), says(text('Ok.')));
+    h.agentIs(working);
+    h.agentIs(finished('Done.'));
+    await h.idle();
+    expect(h.agent.renameTask).not.toHaveBeenCalled();
+    expect(JSON.stringify(h.calls.at(-1))).toContain('the task already has a name');
+
+    h.replies.push(says(tool('name_task', { name: 'Login work' })), says(text('Renamed.')));
+    h.session.send('Call this task Login work.');
+    await h.idle();
+    expect(h.agent.renameTask).toHaveBeenCalledWith('Login work');
   });
 });
 
