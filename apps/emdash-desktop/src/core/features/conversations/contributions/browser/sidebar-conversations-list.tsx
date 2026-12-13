@@ -25,6 +25,8 @@ import {
   getConversationClaudeAccountLabel,
   getConversationCodexAccountLabel,
 } from '@core/features/claude-accounts/contributions/browser/conversation-account';
+import { OmpAccountMoveSubmenu } from '@core/features/claude-accounts/contributions/browser/omp-account-move-menu';
+import { getConversationOmpAccountLabel } from '@core/features/claude-accounts/contributions/browser/omp-conversation-account';
 import type {
   ConversationManagerStore,
   ConversationStore,
@@ -136,11 +138,14 @@ const ConversationRow = observer(function ConversationRow({
   // Only set when there is more than one Claude (or ChatGPT) account to tell apart.
   const claudeAccountLabel = getConversationClaudeAccountLabel(conversation.data);
   const codexAccountLabel = getConversationCodexAccountLabel(conversation.data);
+  const ompAccountLabel = getConversationOmpAccountLabel(conversation.data);
   const accountTitle = claudeAccountLabel
     ? `Claude account: ${claudeAccountLabel}`
     : codexAccountLabel
       ? `ChatGPT account: ${codexAccountLabel}`
-      : undefined;
+      : ompAccountLabel
+        ? `Preferred ChatGPT account: ${ompAccountLabel}`
+        : undefined;
   const commitRename = (value: string) => {
     if (committedRef.current) return;
     committedRef.current = true;
@@ -302,6 +307,11 @@ const ConversationRow = observer(function ConversationRow({
           working={conversation.status === 'working'}
         />
         <CodexAccountMoveSubmenu
+          conversation={conversation.data}
+          remote={Boolean(getProjectSshConnectionId(projectId))}
+          working={conversation.status === 'working'}
+        />
+        <OmpAccountMoveSubmenu
           conversation={conversation.data}
           remote={Boolean(getProjectSshConnectionId(projectId))}
           working={conversation.status === 'working'}

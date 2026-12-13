@@ -4,6 +4,7 @@ import { isFollowUpTool } from './completion-follow-up';
 import { readsAgentText, taintClass } from './tainted-turn';
 import {
   CONFIRM_REQUIRED_TOOLS,
+  conductorToolDefinitions,
   conductorToolNames,
   conductorToolSchemas,
   DIRECT_TOOLS,
@@ -177,6 +178,16 @@ describe('conductor tools', () => {
     expect(spawn.safeParse({ ...base, account: 'Work' }).success).toBe(true);
     expect(spawn.safeParse({ ...base, claude_account: 'Work' }).success).toBe(true);
     expect(spawn.safeParse({ ...base, account: '' }).success).toBe(false);
+  });
+
+  it('tells the model that account, moves and diagnostics apply to oh-my-pi agents too', () => {
+    const tool = (name: string) =>
+      conductorToolDefinitions().find((definition) => definition.name === name);
+    const spawn = JSON.stringify(tool('spawn_agent')?.input_schema);
+    expect(spawn).toContain('\\"oh-my-pi\\"');
+    expect(spawn).toContain('Oh My Pi accounts for oh-my-pi');
+    expect(tool('move_agent_account')?.description).toContain('Claude Code, Codex or Oh My Pi');
+    expect(tool('agent_diagnostics')?.description).toContain('for an Oh My Pi agent');
   });
 
   it('diagnoses an agent read-only, in every turn that may read', () => {

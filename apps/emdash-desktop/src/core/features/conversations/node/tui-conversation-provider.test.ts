@@ -1,5 +1,6 @@
+import path from 'node:path';
 import { ok } from '@emdash/shared';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Conversation } from '@core/primitives/conversations/api';
 import {
   TuiConversationProvider,
@@ -407,6 +408,111 @@ describe('TuiConversationProvider', () => {
     });
   });
 
+  describe('Oh My Pi accounts', () => {
+    const preferred = { accountId: 'a'.repeat(64), overlayPath: '/data/omp-accounts/plus.yml' };
+    const accounts = (launch: typeof preferred | null) => ({
+      resolve: vi.fn(async (_accountId: string | undefined) => launch),
+      prepare: vi.fn(async () => {}),
+    });
+    const startedWith = async (
+      overrides: Parameters<typeof createProvider>[0],
+      conversationOverrides: Partial<Conversation> = {}
+    ) => {
+      await createProvider(overrides).ensureSession({
+        conversation: conversation({ providerId: 'oh-my-pi', ...conversationOverrides }),
+        mode: 'start',
+      });
+      return start.mock.calls[0]?.[0];
+    };
+
+    afterEach(() => {
+      vi.unstubAllEnvs();
+    });
+
+    it('adds the preferred account overlay last to PI_CONFIG_FILES', async () => {
+      vi.stubEnv('PI_CONFIG_FILES', '');
+      const ompAccounts = accounts(preferred);
+
+      const input = await startedWith(
+        { ompAccounts, launchEnv: { PROJECT_ONLY: 'project' } },
+        { ompAccountId: preferred.accountId }
+      );
+
+      expect(ompAccounts.resolve).toHaveBeenCalledWith(preferred.accountId);
+      expect(ompAccounts.prepare).toHaveBeenCalledWith(preferred);
+      expect(input.providerVars).toEqual({
+        PROJECT_ONLY: 'project',
+        PI_CONFIG_FILES: '/data/omp-accounts/plus.yml',
+      });
+      expect(input.unsetEnv).toEqual([]);
+    });
+
+    it('keeps an inherited PI_CONFIG_FILES ahead of the overlay', async () => {
+      vi.stubEnv('PI_CONFIG_FILES', '/user/own.yml');
+
+      const input = await startedWith(
+        { ompAccounts: accounts(preferred) },
+        { ompAccountId: preferred.accountId }
+      );
+
+      expect(input.providerVars.PI_CONFIG_FILES).toBe(
+        ['/user/own.yml', '/data/omp-accounts/plus.yml'].join(path.delimiter)
+      );
+    });
+
+    it('keeps the session’s own PI_CONFIG_FILES over the inherited one', async () => {
+      vi.stubEnv('PI_CONFIG_FILES', '/user/inherited.yml');
+
+      const input = await startedWith(
+        { ompAccounts: accounts(preferred), launchEnv: { PI_CONFIG_FILES: '/project/omp.yml' } },
+        { ompAccountId: preferred.accountId }
+      );
+
+      expect(input.providerVars.PI_CONFIG_FILES).toBe(
+        ['/project/omp.yml', '/data/omp-accounts/plus.yml'].join(path.delimiter)
+      );
+    });
+
+    it('changes nothing for Automatic', async () => {
+      const ompAccounts = accounts(null);
+      const withAccounts = await startedWith({ ompAccounts, launchEnv: { PROJECT_ONLY: 'p' } });
+      start.mockClear();
+      const without = await startedWith({ launchEnv: { PROJECT_ONLY: 'p' } });
+
+      expect(withAccounts).toEqual(without);
+      expect(withAccounts.providerVars).not.toHaveProperty('PI_CONFIG_FILES');
+      expect(withAccounts).not.toHaveProperty('unsetEnv');
+      expect(ompAccounts.prepare).not.toHaveBeenCalled();
+    });
+
+    it('leaves remote hosts alone', async () => {
+      const ompAccounts = accounts(preferred);
+
+      const input = await startedWith(
+        { ompAccounts, host: { type: 'remote', id: 'ssh-1' } },
+        { ompAccountId: preferred.accountId }
+      );
+
+      expect(input.providerVars).not.toHaveProperty('PI_CONFIG_FILES');
+      expect(ompAccounts.resolve).not.toHaveBeenCalled();
+    });
+
+    it('does not apply an Oh My Pi account to Claude or Codex', async () => {
+      const ompAccounts = accounts(preferred);
+
+      for (const providerId of ['claude', 'codex']) {
+        start.mockClear();
+        const input = await startedWith(
+          { ompAccounts },
+          { providerId: providerId as never, ompAccountId: preferred.accountId }
+        );
+        expect(input.providerVars).not.toHaveProperty('PI_CONFIG_FILES');
+        expect(input).not.toHaveProperty('unsetEnv');
+      }
+      expect(ompAccounts.resolve).not.toHaveBeenCalled();
+    });
+  });
+
   describe('sessions inside WSL2', () => {
     const wslMachine = { type: 'remote' as const, id: 'wsl-1' };
     const startedWith = async (overrides: Parameters<typeof createProvider>[0]) => {
@@ -678,6 +784,7 @@ function createProvider(
     localAutoApprove?: TuiConversationProviderDependencies['localAutoApprove'];
     claudeAccounts?: TuiConversationProviderDependencies['claudeAccounts'];
     codexAccounts?: TuiConversationProviderDependencies['codexAccounts'];
+    ompAccounts?: TuiConversationProviderDependencies['ompAccounts'];
     launchEnv?: Record<string, string>;
   } = {}
 ): TuiConversationProvider {
@@ -716,6 +823,7 @@ function createProvider(
       ...(overrides.localAutoApprove ? { localAutoApprove: overrides.localAutoApprove } : {}),
       ...(overrides.claudeAccounts ? { claudeAccounts: overrides.claudeAccounts } : {}),
       ...(overrides.codexAccounts ? { codexAccounts: overrides.codexAccounts } : {}),
+      ...(overrides.ompAccounts ? { ompAccounts: overrides.ompAccounts } : {}),
     }
   );
 }

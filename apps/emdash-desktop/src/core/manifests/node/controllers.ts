@@ -24,6 +24,8 @@ import { createCatalogWireController } from '@core/features/catalog/node/wire-co
 import type { ClaudeAccountsService } from '@core/features/claude-accounts/node/claude-accounts-service';
 import type { CodexAccountsService } from '@core/features/claude-accounts/node/codex/codex-accounts-service';
 import { createCodexAccountsWireController } from '@core/features/claude-accounts/node/codex/codex-wire-controller';
+import type { OmpAccountsService } from '@core/features/claude-accounts/node/omp/omp-accounts-service';
+import { createOmpAccountsWireController } from '@core/features/claude-accounts/node/omp/omp-wire-controller';
 import type { ClaudeUsageService } from '@core/features/claude-accounts/node/usage-service';
 import { createClaudeAccountsWireController } from '@core/features/claude-accounts/node/wire-controller';
 import { createElectronClientProfilesOperations } from '@core/features/client-profiles/node/electron-operations';
@@ -32,6 +34,7 @@ import { createConductorWireController } from '@core/features/conductor/node/wir
 import type {
   ClaudeAccountMover,
   CodexAccountMover,
+  OmpAccountMover,
 } from '@core/features/conversations/node/claude-account-move';
 import type { CompensationRunner } from '@core/features/conversations/node/createConversation';
 import {
@@ -160,6 +163,14 @@ export type DesktopControllerContext = {
   readonly codexAccountMoves: Pick<CodexAccountMover, 'move'>;
   /** `codexAccounts.diagnose`: what Maestro can tell about one Codex conversation. */
   readonly codexDiagnostics: Parameters<typeof createCodexAccountsWireController>[2];
+  /** Oh My Pi's ChatGPT sign-ins and which one each omp conversation prefers. */
+  readonly ompAccounts: OmpAccountsService;
+  /** The usage service over omp's ChatGPT sign-ins: `ClaudeUsageService` with the omp fetcher. */
+  readonly ompUsage: ClaudeUsageService;
+  /** Moves Oh My Pi conversations between preferred accounts (stop and resume). */
+  readonly ompAccountMoves: Pick<OmpAccountMover, 'move'>;
+  /** `ompAccounts.diagnose`: what Maestro can tell about one Oh My Pi conversation. */
+  readonly ompDiagnostics: Parameters<typeof createOmpAccountsWireController>[2];
   readonly browserOperations: BrowserOperations;
   /** Chorus browser-control MCP servers for local ACP sessions (resolved in main). */
   readonly sessionMcpServers?: SessionMcpServersResolver;
@@ -347,6 +358,17 @@ export const desktopNodeControllers = {
       return controller;
     },
   },
+  ompAccounts: {
+    create: ({ ompAccounts, ompUsage, ompDiagnostics, scope }) => {
+      const { controller, dispose } = createOmpAccountsWireController(
+        ompAccounts,
+        ompUsage,
+        ompDiagnostics
+      );
+      scope.add(dispose);
+      return controller;
+    },
+  },
   clientProfiles: {
     create: () => createClientProfilesWireController(createElectronClientProfilesOperations()),
   },
@@ -473,6 +495,8 @@ export const desktopNodeControllers = {
       claudeAccountMoves,
       codexAccounts,
       codexAccountMoves,
+      ompAccounts,
+      ompAccountMoves,
       compensation,
       db,
       terminalFileSources,
@@ -506,6 +530,12 @@ export const desktopNodeControllers = {
           resolveAccountId: (explicit) => codexAccounts.resolveAccountId(explicit),
         },
         codexAccountMoves,
+        ompAccounts: {
+          resolve: (accountId) => ompAccounts.resolve(accountId),
+          prepare: (launch) => ompAccounts.prepare(launch),
+          resolveAccountId: (explicit) => ompAccounts.resolveAccountId(explicit),
+        },
+        ompAccountMoves,
         sessionLaunchContexts,
         runtimes,
         taskSessions,

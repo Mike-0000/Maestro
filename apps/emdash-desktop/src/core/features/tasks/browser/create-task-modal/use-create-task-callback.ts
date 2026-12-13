@@ -15,6 +15,8 @@ interface UseCreateTaskCallbackParams {
   claudeAccountId?: string;
   /** The ChatGPT account picked for a first Codex conversation, when the form offered one. */
   codexAccountId?: string;
+  /** The preferred ChatGPT account picked for a first Oh My Pi conversation, when offered. */
+  ompAccountId?: string;
   navigate: NavigateFnTyped;
   onCreated: () => void;
 }
@@ -25,6 +27,7 @@ export function useCreateTaskCallback({
   initialConversation,
   claudeAccountId,
   codexAccountId,
+  ompAccountId,
   navigate,
   onCreated,
 }: UseCreateTaskCallbackParams): { handleCreateTask: () => void; canCreate: boolean } {
@@ -48,7 +51,8 @@ export function useCreateTaskCallback({
           initialConversation: buildInitialConversation(
             initialConversation,
             claudeAccountId,
-            codexAccountId
+            codexAccountId,
+            ompAccountId
           ),
         },
         workspaceConfig: state.workspaceConfig.resolvedConfig,
@@ -63,6 +67,7 @@ export function useCreateTaskCallback({
     initialConversation,
     claudeAccountId,
     codexAccountId,
+    ompAccountId,
     navigate,
     onCreated,
   ]);

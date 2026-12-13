@@ -1,18 +1,25 @@
 import { describe, expect, it } from 'vitest';
 import type { ClaudeAccount, ClaudeAccountsState } from '../api/types';
 import {
+  accountChoiceName,
   accountIdentityLine,
   accountLabelProblem,
   accountOptionLabel,
+  choosableAccounts,
   claudeAccountsErrorMessage,
   conversationAccountLabel,
   conversationSignInAccount,
   formatClaudePlan,
+  hasExtraSignIn,
   isAccountSignedIn,
   nextDefaultAccountId,
   resolveAccountPicker,
 } from './account-model';
-import { CODEX_ACCOUNTS_UI_COPY } from './accounts-ui-copy';
+import {
+  CLAUDE_ACCOUNTS_UI_COPY,
+  CODEX_ACCOUNTS_UI_COPY,
+  OMP_ACCOUNTS_UI_COPY,
+} from './accounts-ui-copy';
 
 const primary: ClaudeAccount = { id: 'primary', label: 'Primary', kind: 'primary', loggedIn: true };
 const work: ClaudeAccount = { id: 'work', label: 'Work', kind: 'extra', loggedIn: true };
@@ -319,5 +326,90 @@ describe('ChatGPT (Codex) account copy', () => {
         codex
       )
     ).toBeUndefined();
+  });
+});
+
+describe('Oh My Pi account copy', () => {
+  const omp = OMP_ACCOUNTS_UI_COPY;
+  const automatic: ClaudeAccount = {
+    id: 'primary',
+    label: 'Automatic',
+    kind: 'primary',
+    loggedIn: true,
+  };
+  const team: ClaudeAccount = { id: 'a'.repeat(64), label: 'Team', kind: 'extra', loggedIn: true };
+  const pending: ClaudeAccount = {
+    id: 'pending-x1',
+    label: 'New',
+    kind: 'extra',
+    loggedIn: false,
+  };
+
+  it('names the primary account Automatic, and leaves Claude and Codex names as they are', () => {
+    expect(accountChoiceName(automatic, omp)).toBe('Automatic (Oh My Pi chooses)');
+    expect(accountOptionLabel(automatic, 'primary', omp)).toBe(
+      'Automatic (Oh My Pi chooses) (default)'
+    );
+    expect(accountChoiceName(team, omp)).toBe('Team');
+    expect(accountChoiceName(primary, CLAUDE_ACCOUNTS_UI_COPY)).toBe('Primary');
+    expect(accountChoiceName(primary, CODEX_ACCOUNTS_UI_COPY)).toBe('Primary');
+    expect(accountOptionLabel(primary, 'primary')).toBe('Primary (default)');
+  });
+
+  it('keeps a pending sign-in out of the picker', () => {
+    expect(choosableAccounts([automatic, team, pending]).map((account) => account.id)).toEqual([
+      'primary',
+      team.id,
+    ]);
+    const input = { providerId: 'oh-my-pi', remote: false, copy: omp };
+    // Automatic plus a pending sign-in is still only one choice.
+    expect(
+      resolveAccountPicker({ ...input, state: state([automatic, pending]), chosenId: null }).visible
+    ).toBe(false);
+    // A pending id is never what the form sends.
+    expect(
+      resolveAccountPicker({
+        ...input,
+        state: state([automatic, team, pending]),
+        chosenId: pending.id,
+      })
+    ).toEqual({ visible: true, value: 'primary', claudeAccountId: 'primary' });
+  });
+
+  it('offers the Oh My Pi picker for Oh My Pi only and reads ompAccountId', () => {
+    const two = state([automatic, team], team.id);
+    const input = { remote: false, state: two, chosenId: null };
+    expect(resolveAccountPicker({ ...input, providerId: 'oh-my-pi', copy: omp })).toEqual({
+      visible: true,
+      value: team.id,
+      claudeAccountId: team.id,
+    });
+    expect(resolveAccountPicker({ ...input, providerId: 'codex', copy: omp }).visible).toBe(false);
+    expect(
+      conversationAccountLabel(
+        two,
+        { providerId: 'oh-my-pi', ompAccountId: team.id, codexAccountId: 'primary' },
+        omp
+      )
+    ).toBe('Team');
+  });
+
+  it('counts only signed-in accounts beyond Automatic and pending sign-ins', () => {
+    const signedIn = (account: ClaudeAccount) => account.loggedIn;
+    expect(hasExtraSignIn([automatic, pending], () => true)).toBe(false);
+    expect(hasExtraSignIn([automatic, { ...team, loggedIn: false }], signedIn)).toBe(false);
+    expect(hasExtraSignIn([automatic, team, pending], signedIn)).toBe(true);
+  });
+
+  it('states the preference and the native switch in its copy', () => {
+    expect(omp.limitSwitch).toBe('native');
+    expect(omp.accountChoiceHint).toMatch(/^Preferred/);
+    expect(omp.removeConfirm).toContain('/logout openai-codex');
+    expect(CLAUDE_ACCOUNTS_UI_COPY.limitSwitch).toBeUndefined();
+    expect(CODEX_ACCOUNTS_UI_COPY.removeConfirm).toBeUndefined();
+    // The sidebar tells Oh My Pi's usage apart from Codex's, which also says ChatGPT.
+    expect(omp.indicatorName).toBe('Oh My Pi');
+    expect(CODEX_ACCOUNTS_UI_COPY.indicatorName).toBeUndefined();
+    expect(CLAUDE_ACCOUNTS_UI_COPY.indicatorName).toBeUndefined();
   });
 });

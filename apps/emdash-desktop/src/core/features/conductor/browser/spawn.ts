@@ -44,6 +44,8 @@ export type SpawnRequest = {
   claudeAccountId?: string;
   /** The ChatGPT account a codex agent runs on; the default account when absent. */
   codexAccountId?: string;
+  /** The ChatGPT account an oh-my-pi agent prefers; the default account when absent. */
+  ompAccountId?: string;
   /** The agents already running, to keep the task name apart from theirs and to flag clashes. */
   peers?: readonly SpawnPeer[];
 };
@@ -207,6 +209,7 @@ export async function spawnAgentTask(request: SpawnRequest): Promise<SpawnResult
         ...(prompt && canDeliverPrompt ? { initialPrompt: prompt } : {}),
         ...(request.claudeAccountId ? { claudeAccountId: request.claudeAccountId } : {}),
         ...(request.codexAccountId ? { codexAccountId: request.codexAccountId } : {}),
+        ...(request.ompAccountId ? { ompAccountId: request.ompAccountId } : {}),
       },
     },
     workspaceConfig,
@@ -244,6 +247,8 @@ export type AddChatRequest = {
   claudeAccountId?: string;
   /** The ChatGPT account a codex agent runs on; the default account when absent. */
   codexAccountId?: string;
+  /** The ChatGPT account an oh-my-pi agent prefers; the default account when absent. */
+  ompAccountId?: string;
   /** Pre-generated id, so a spoken name can be claimed for the agent before it exists. */
   conversationId?: string;
 };
@@ -289,6 +294,7 @@ export async function addAgentChat(request: AddChatRequest): Promise<AddChatResu
     ...(prompt && canDeliverPrompt ? { initialPrompt: prompt } : {}),
     ...(request.claudeAccountId ? { claudeAccountId: request.claudeAccountId } : {}),
     ...(request.codexAccountId ? { codexAccountId: request.codexAccountId } : {}),
+    ...(request.ompAccountId ? { ompAccountId: request.ompAccountId } : {}),
   });
   return {
     conversationId: id,

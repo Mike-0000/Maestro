@@ -24,6 +24,10 @@ import {
   CodexAccountSelect,
   type CodexAccountPicker,
 } from '@core/features/claude-accounts/contributions/browser/codex-account-picker';
+import {
+  OmpAccountSelect,
+  type OmpAccountPicker,
+} from '@core/features/claude-accounts/contributions/browser/omp-account-picker';
 import { useEffectiveProvider } from '@core/features/conversations/api/browser/use-effective-provider';
 import { IntegrationIcon } from '@core/features/integrations/contributions/browser/integration-icon';
 import { usePromptLibrary } from '@core/features/library/api/browser/prompts/use-prompt-library';
@@ -207,6 +211,8 @@ interface InitialConversationFieldProps {
   claudeAccount?: ClaudeAccountPicker;
   /** Offers a ChatGPT account choice for Codex, the same way. */
   codexAccount?: CodexAccountPicker;
+  /** Offers a preferred ChatGPT account choice for Oh My Pi, the same way. */
+  ompAccount?: OmpAccountPicker;
   /** Puts the caret in the prompt once the form opens (the prompt is the form's first field). */
   autoFocus?: boolean;
   /** Resting height of the prompt in lines; it still grows with what is typed. */
@@ -232,6 +238,7 @@ export function InitialConversationField({
   requirePromptDelivery = false,
   claudeAccount,
   codexAccount,
+  ompAccount,
   autoFocus = false,
   minRows = 3,
   effortOptions,
@@ -240,6 +247,7 @@ export function InitialConversationField({
 }: InitialConversationFieldProps) {
   const claudeAccountSelectId = useId();
   const codexAccountSelectId = useId();
+  const ompAccountSelectId = useId();
   const autoApproveSwitchId = useId();
   const chatUiSwitchId = useId();
   const editorApiRef = useRef<PromptEditorRef | null>(null);
@@ -457,6 +465,18 @@ export function InitialConversationField({
                 picker={codexAccount}
                 variant="inline"
               />
+            </div>
+          ) : null}
+
+          {ompAccount?.visible ? (
+            <div className="flex min-w-0 items-center gap-2">
+              <Field.Label
+                htmlFor={ompAccountSelectId}
+                className="shrink-0 font-normal text-foreground-muted"
+              >
+                Preferred ChatGPT account
+              </Field.Label>
+              <OmpAccountSelect id={ompAccountSelectId} picker={ompAccount} variant="inline" />
             </div>
           ) : null}
 

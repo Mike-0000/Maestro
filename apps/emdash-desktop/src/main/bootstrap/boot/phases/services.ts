@@ -37,6 +37,14 @@ import {
 } from '@core/features/claude-accounts/node/codex/codex-cli';
 import { primaryCodexHome } from '@core/features/claude-accounts/node/codex/codex-home';
 import {
+  createOmpAccountsService,
+  type OmpAccountsService,
+} from '@core/features/claude-accounts/node/omp/omp-accounts-service';
+import {
+  createOmpCliRunner,
+  type OmpCliRunner,
+} from '@core/features/claude-accounts/node/omp/omp-cli';
+import {
   ClaudeUsageService,
   createClaudeUsageService,
 } from '@core/features/claude-accounts/node/usage-service';
@@ -199,6 +207,12 @@ export type ServicesBundle = {
   readonly codexCli: Pick<CodexCliRunner, 'run'>;
   /** The primary account's `CODEX_HOME`, whose `sessions` every account shares. */
   readonly codexPrimaryHome: string;
+  /** Oh My Pi's ChatGPT sign-ins (one shared omp store) and each conversation's preference. */
+  readonly ompAccounts: OmpAccountsService;
+  /** The one Oh My Pi usage service: one batched `omp usage` serves every account. */
+  readonly ompUsage: ClaudeUsageService;
+  /** The env the omp CLI runs with; it tells where Oh My Pi keeps its sessions. */
+  readonly ompCli: Pick<OmpCliRunner, 'env'>;
   readonly automations: AutomationsService;
   readonly github: {
     cliImport: GitHubCliAccountImportService;
@@ -344,6 +358,31 @@ export async function bootServices(
     fetchUsage: (configDir) => codexAccounts.fetchUsage(configDir),
     now: () => Date.now(),
   });
+  // Oh My Pi accounts are omp's own openai-codex sign-ins (one shared store); Maestro keeps only
+  // labels in the `ompAccounts` setting and per-launch overlays under the app's data directory.
+  const ompCli = createOmpCliRunner({
+    resolveCli: async () => {
+      const resolved = await clients.hostDependencies.resolver.resolve({ id: 'oh-my-pi' });
+      return resolved.success ? resolved.data.path : null;
+    },
+    processEnv: process.env,
+    providerEnv: async () => (await providerOverrideSettings.getItem('oh-my-pi'))?.env ?? {},
+    homeDir: homedir(),
+  });
+  const ompAccounts = createOmpAccountsService({
+    settings: {
+      get: () => appSettingsService.get('ompAccounts'),
+      update: (value) => appSettingsService.update('ompAccounts', value),
+    },
+    accountsRoot: join(app.getPath('userData'), 'omp-accounts'),
+    cli: ompCli,
+    logger: log,
+  });
+  const ompUsage = new ClaudeUsageService({
+    listAccounts: () => ompAccounts.usageAccounts(),
+    fetchUsage: (key) => ompAccounts.fetchUsage(key),
+    now: () => Date.now(),
+  });
   const workspacePlacement = new WorkspacePlacementResolver({
     broker: runtimes,
     getSettings: () => appSettingsService,
@@ -379,6 +418,7 @@ export async function bootServices(
     resolveSessionMcp: resolveAgentSessionMcp,
     claudeAccounts,
     codexAccounts,
+    ompAccounts,
     ...createWslAutoApprove(db),
   };
   const projectAttachmentAdapter = createProjectAttachmentAdapter({
@@ -500,6 +540,7 @@ export async function bootServices(
     creations: workspaceCreations,
     resolveClaudeAccountId: (explicit) => claudeAccounts.resolveAccountId(explicit),
     resolveCodexAccountId: (explicit) => codexAccounts.resolveAccountId(explicit),
+    resolveOmpAccountId: (explicit) => ompAccounts.resolveAccountId(explicit),
     // Plain task deletion (spec §3): no kernel submit; the host-artifact half rides
     // the workspace removal verbs and the reconcile-sweep tombstones.
     deletion: {
@@ -975,6 +1016,9 @@ export async function bootServices(
     codexUsage,
     codexCli,
     codexPrimaryHome,
+    ompAccounts,
+    ompUsage,
+    ompCli,
     github: githubServices,
     gitCredentials,
     hostIsReachable,

@@ -304,5 +304,45 @@ describe('createConversation', () => {
       expect(resolveCodexAccountId).not.toHaveBeenCalled();
       expect(hostConfig()).not.toHaveProperty('codexAccountId');
     });
+
+    it('records the preferred account on an Oh My Pi conversation, and only there', async () => {
+      const resolveOmpAccountId = vi.fn(async (explicit?: string) => explicit ?? 'primary');
+      const resolveCodexAccountId = vi.fn(async () => 'codex-1');
+
+      await createConversation(
+        { ...baseParams, provider: 'oh-my-pi', type: 'pty' as const, ompAccountId: 'plus-hash' },
+        dependencies({ resolveOmpAccountId, resolveCodexAccountId })
+      );
+
+      expect(resolveOmpAccountId).toHaveBeenCalledWith('plus-hash');
+      expect(resolveCodexAccountId).not.toHaveBeenCalled();
+      expect(hostConfig()).toMatchObject({ type: 'pty', ompAccountId: 'plus-hash' });
+      expect(hostConfig()).not.toHaveProperty('codexAccountId');
+    });
+
+    it('records the default (Automatic) on a new Oh My Pi chat conversation', async () => {
+      const resolveOmpAccountId = vi.fn(async () => 'primary');
+
+      const conversation = await createConversation(
+        { ...baseParams, provider: 'oh-my-pi' },
+        dependencies({ resolveOmpAccountId })
+      );
+
+      expect(resolveOmpAccountId).toHaveBeenCalledWith(undefined);
+      expect(hostConfig()).toMatchObject({ type: 'acp', ompAccountId: 'primary' });
+      expect(conversation.ompAccountId).toBe('primary');
+    });
+
+    it('records no Oh My Pi account on other providers', async () => {
+      const resolveOmpAccountId = vi.fn(async () => 'plus-hash');
+
+      await createConversation(
+        { ...baseParams, provider: 'codex', ompAccountId: 'plus-hash' },
+        dependencies({ resolveOmpAccountId })
+      );
+
+      expect(resolveOmpAccountId).not.toHaveBeenCalled();
+      expect(hostConfig()).not.toHaveProperty('ompAccountId');
+    });
   });
 });

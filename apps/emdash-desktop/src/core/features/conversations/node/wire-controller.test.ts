@@ -1,3 +1,4 @@
+import path from 'node:path';
 import {
   formatHostRef,
   hostRef,
@@ -7,10 +8,15 @@ import {
 import { err, ok, type Result } from '@emdash/shared';
 import type { LiveSource } from '@emdash/wire/rpc';
 import { encodeTopic, isDownloadFileOpenResult, WireError, type WireFile } from '@emdash/wire/rpc';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { conversationsContract } from '../api';
 import type { ConversationsRuntimeResolveError as RuntimeResolveError } from '../api/runtime-adapter';
-import { createCodexAccountMover, type CodexAccountMover } from './claude-account-move';
+import {
+  createCodexAccountMover,
+  createOmpAccountMover,
+  type CodexAccountMover,
+  type OmpAccountMover,
+} from './claude-account-move';
 import { createConversationsWireController } from './wire-controller';
 
 vi.mock('@core/features/conversations/node/controller', () => ({
@@ -419,6 +425,134 @@ describe('createConversationsWireController', () => {
       expect(remote.codexAccounts.resolve).not.toHaveBeenCalled();
       expect(remote.attachedWith().env?.CODEX_HOME).toBe('/user/codex');
       expect(remote.attachedWith()).not.toHaveProperty('unsetEnv');
+    });
+  });
+
+  describe('Oh My Pi accounts on ACP sessions', () => {
+    const preferred = { accountId: 'a'.repeat(64), overlayPath: '/data/omp-accounts/plus.yml' };
+    type AcpAttachInput = { env?: Record<string, string>; unsetEnv?: string[] };
+
+    afterEach(() => {
+      vi.unstubAllEnvs();
+    });
+
+    function attachWith(options: {
+      launch: typeof preferred | null;
+      config?: Record<string, unknown> | null;
+      providerId?: string;
+      host?: HostRef;
+    }) {
+      const attach = vi.fn(async (_input: AcpAttachInput) => ok(undefined));
+      const host = options.host ?? LOCAL_HOST_REF;
+      const ompAccounts = {
+        resolve: vi.fn(async (_accountId: string | undefined) => options.launch),
+        prepare: vi.fn(async () => {}),
+        resolveAccountId: vi.fn(async () => 'primary'),
+      };
+      const codexAccounts = {
+        resolve: vi.fn(async () => null),
+        prepare: vi.fn(async () => {}),
+        resolveAccountId: vi.fn(async () => 'primary'),
+      };
+      const row = {
+        projectId: target.projectId,
+        taskId: target.taskId,
+        providerId: options.providerId ?? 'oh-my-pi',
+        sessionId: null,
+        config: options.config ?? null,
+        type: 'acp',
+        workspaceId: 'workspace-1',
+      };
+      const db = {
+        select: vi.fn(() => ({
+          from: () => ({ leftJoin: () => ({ where: () => ({ limit: async () => [row] }) }) }),
+        })),
+      };
+      const controller = createConversationsWireController({
+        terminalFileSources: { prepare: vi.fn() },
+        db: db as never,
+        logger: { warn: vi.fn() } as never,
+        runtimes: { client: async () => ok({ acp: { attach } }) } as never,
+        workspaceIdentity: { resolve: vi.fn(async () => ({ host, path: target.workspacePath })) },
+        getProviderEnv: async () => ({ PI_CODING_AGENT_DIR: '/user/omp-agent' }),
+        codexAccounts,
+        ompAccounts,
+        sessionLaunchContexts: {
+          resolve: async () =>
+            ok({
+              workspace: {
+                workspaceId: 'workspace-1',
+                projectId: target.projectId,
+                host,
+                path: target.workspacePath,
+              },
+              tmux: false,
+              env: { PROJECT_ONLY: 'project' },
+            }),
+        },
+        telemetry: { capture: vi.fn() } as never,
+        projects: { requireAttached: vi.fn(() => ok({} as never)) },
+        taskSessions: { getTask: vi.fn() },
+        withCompensation: async ({ action }) => action(),
+        hostIsReachable: () => true,
+      });
+      const attached = controller.call('acp.attach', { conversationId: target.conversationId });
+      const attachedWith = () => {
+        const input = attach.mock.calls[0]?.[0];
+        if (!input) throw new Error('Expected the session to attach');
+        return input;
+      };
+      return { attached, attachedWith, ompAccounts, codexAccounts };
+    }
+
+    it('starts omp with the overlay last in PI_CONFIG_FILES, after an inherited value', async () => {
+      vi.stubEnv('PI_CONFIG_FILES', '/user/own.yml');
+      const { attached, attachedWith, ompAccounts, codexAccounts } = attachWith({
+        launch: preferred,
+        config: { version: '1', type: 'acp', ompAccountId: preferred.accountId },
+      });
+      await attached;
+
+      expect(ompAccounts.resolve).toHaveBeenCalledWith(preferred.accountId);
+      expect(ompAccounts.prepare).toHaveBeenCalledWith(preferred);
+      expect(codexAccounts.resolve).not.toHaveBeenCalled();
+      const input = attachedWith();
+      expect(input.env).toEqual({
+        PI_CODING_AGENT_DIR: '/user/omp-agent',
+        PROJECT_ONLY: 'project',
+        PI_CONFIG_FILES: ['/user/own.yml', '/data/omp-accounts/plus.yml'].join(path.delimiter),
+      });
+      expect(input.unsetEnv).toEqual([]);
+    });
+
+    it('changes nothing for Automatic', async () => {
+      const { attached, attachedWith, ompAccounts } = attachWith({ launch: null });
+      await attached;
+
+      expect(ompAccounts.resolve).toHaveBeenCalledWith(undefined);
+      expect(ompAccounts.prepare).not.toHaveBeenCalled();
+      const input = attachedWith();
+      expect(input.env).toEqual({
+        PI_CODING_AGENT_DIR: '/user/omp-agent',
+        PROJECT_ONLY: 'project',
+      });
+      expect(input).not.toHaveProperty('unsetEnv');
+    });
+
+    it('leaves other hosts and other providers alone', async () => {
+      const remote = attachWith({ launch: preferred, host: hostRef('remote', 'ssh-1') });
+      await remote.attached;
+      expect(remote.ompAccounts.resolve).not.toHaveBeenCalled();
+      expect(remote.attachedWith().env).not.toHaveProperty('PI_CONFIG_FILES');
+
+      const codex = attachWith({
+        launch: preferred,
+        providerId: 'codex',
+        config: { version: '1', type: 'acp', ompAccountId: preferred.accountId },
+      });
+      await codex.attached;
+      expect(codex.ompAccounts.resolve).not.toHaveBeenCalled();
+      expect(codex.attachedWith().env).not.toHaveProperty('PI_CONFIG_FILES');
     });
   });
 
@@ -1171,6 +1305,111 @@ describe('moveCodexAccount', () => {
       })
     ).resolves.toEqual(
       err({ type: 'unsupported', message: 'ChatGPT accounts are not available here' })
+    );
+  });
+});
+
+describe('moveOmpAccount', () => {
+  const plus = 'a'.repeat(64);
+
+  function controllerWith(ompAccountMoves?: Pick<OmpAccountMover, 'move'>) {
+    return createConversationsWireController({
+      terminalFileSources: { prepare: vi.fn() },
+      db: {} as never,
+      logger: { warn: vi.fn() } as never,
+      runtimes: { client: vi.fn() } as never,
+      workspaceIdentity: {} as never,
+      sessionLaunchContexts: {} as never,
+      telemetry: { capture: vi.fn() } as never,
+      projects: { requireAttached: vi.fn(() => ok({} as never)) },
+      taskSessions: { getTask: vi.fn() },
+      withCompensation: async ({ action }) => action(),
+      hostIsReachable: () => true,
+      ...(ompAccountMoves ? { ompAccountMoves } : {}),
+    });
+  }
+
+  function ompMover(providerId: string) {
+    const restart = vi.fn(async () => ok() as Result<void, string>);
+    const mover = createOmpAccountMover({
+      load: async () => ({
+        conversationId: 'conversation-1',
+        projectId: 'project-1',
+        taskId: 'task-1',
+        providerId,
+        type: 'pty',
+        host: LOCAL_HOST_REF,
+        recordedAccountId: undefined,
+        sessionId: '/home/user/.omp/agent/sessions/x/1_session.jsonl',
+        automationRun: false,
+        inWsl: false,
+      }),
+      accounts: {
+        list: async () => ({
+          accounts: [
+            { id: 'primary', label: 'Automatic', kind: 'primary', loggedIn: true },
+            { id: plus, label: 'plus', kind: 'extra', loggedIn: true },
+          ],
+          defaultAccountId: 'primary',
+        }),
+        resolveAccountId: async (explicit) => explicit ?? 'primary',
+      },
+      writeAccount: async () => ok(),
+      session: {
+        available: async () => ok(),
+        isRunning: async () => true,
+        restart,
+        sendPrompt: async () => ok(),
+      },
+      logger: { info: vi.fn(), warn: vi.fn() },
+    });
+    return { mover, restart };
+  }
+
+  it('moves a running Oh My Pi conversation and resumes its session file', async () => {
+    const { mover, restart } = ompMover('oh-my-pi');
+
+    await expect(
+      controllerWith(mover).call('moveOmpAccount', {
+        conversationId: 'conversation-1',
+        accountId: plus,
+      })
+    ).resolves.toEqual(
+      ok({
+        conversationId: 'conversation-1',
+        fromAccountId: 'primary',
+        toAccountId: plus,
+        restarted: true,
+        followUpSent: false,
+      })
+    );
+    expect(restart).toHaveBeenCalledWith(
+      expect.objectContaining({ sessionId: '/home/user/.omp/agent/sessions/x/1_session.jsonl' }),
+      plus,
+      'restart'
+    );
+  });
+
+  it('refuses a conversation of another provider', async () => {
+    const { mover, restart } = ompMover('codex');
+
+    await expect(
+      controllerWith(mover).call('moveOmpAccount', {
+        conversationId: 'conversation-1',
+        accountId: plus,
+      })
+    ).resolves.toEqual(err({ type: 'not-omp-conversation' }));
+    expect(restart).not.toHaveBeenCalled();
+  });
+
+  it('refuses where accounts are not wired', async () => {
+    await expect(
+      controllerWith().call('moveOmpAccount', {
+        conversationId: 'conversation-1',
+        accountId: plus,
+      })
+    ).resolves.toEqual(
+      err({ type: 'unsupported', message: 'Oh My Pi accounts are not available here' })
     );
   });
 });

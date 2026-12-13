@@ -181,6 +181,29 @@ describe('spawn_agent on an account', () => {
     expect(mocks.resolveAccountChoice).toHaveBeenLastCalledWith('claude', 'the work one');
   });
 
+  it("starts an oh-my-pi agent preferring a ChatGPT account of Oh My Pi's own", async () => {
+    mocks.resolveAccountChoice.mockImplementation((provider: string) =>
+      provider === 'oh-my-pi'
+        ? { ok: true, account: { id: 'f'.repeat(64), label: 'Plus' } }
+        : { ok: false, message: 'wrong provider' }
+    );
+    const { store } = setup();
+    const outcome = await store['executeTool']('spawn_agent', {
+      ...spawnInput,
+      provider: 'oh-my-pi',
+      account: 'plus',
+    });
+    expect(outcome.isError).toBeFalsy();
+    expect(mocks.resolveAccountChoice).toHaveBeenCalledWith('oh-my-pi', 'plus');
+    expect(mocks.spawnAgentTask).toHaveBeenCalledWith(
+      expect.objectContaining({ providerId: 'oh-my-pi', ompAccountId: 'f'.repeat(64) })
+    );
+    expect(mocks.spawnAgentTask).toHaveBeenCalledWith(
+      expect.not.objectContaining({ codexAccountId: expect.anything() })
+    );
+    expect(outcome.content).toContain('It runs on the Plus ChatGPT account.');
+  });
+
   it('refuses a signed-out account and an account for a provider that has none', async () => {
     const { store } = setup();
     const signedOut = await store['executeTool']('spawn_agent', {
@@ -199,6 +222,7 @@ describe('spawn_agent on an account', () => {
     });
     expect(gemini.isError).toBe(true);
     expect(gemini.content).toContain('only applies to provider "claude"');
+    expect(gemini.content).toContain('"oh-my-pi"');
     expect(mocks.spawnAgentTask).not.toHaveBeenCalled();
   });
 });
@@ -221,6 +245,14 @@ describe('move_agent_account', () => {
       expect.any(Function)
     );
     expect(outcome.content).toBe('Atlas: Started the conversation on Team (it was on Personal).');
+  });
+
+  it('moves an oh-my-pi agent to another ChatGPT account through its task port', async () => {
+    const { store, requestPending } = setup();
+    withAgent(store, { providerId: 'oh-my-pi' } as Partial<AgentTileEntry>);
+    await store['executeTool']('move_agent_account', { agent: 'Atlas', account: 'Plus' });
+    expect(requestPending.mock.calls[0]![0]).toBe('Move Atlas to the Plus ChatGPT account');
+    expect(mocks.restart).toHaveBeenCalledWith('conv-9', { account: 'Plus' }, expect.any(Function));
   });
 
   it('still takes claude_account for a Claude agent', async () => {
@@ -249,6 +281,18 @@ describe('agent_diagnostics', () => {
         sessionId: 'thread-9',
         model: 'gpt-5.5-codex',
       },
+      'Atlas',
+      expect.any(Number)
+    );
+  });
+
+  it("passes an oh-my-pi agent's preferred account to the diagnostics", async () => {
+    const { store } = setup();
+    withAgent(store, { providerId: 'oh-my-pi' } as Partial<AgentTileEntry>);
+    mocks.conversations.set('conv-9', { data: { ompAccountId: 'f'.repeat(64) } });
+    await store['executeTool']('agent_diagnostics', { agent: 'Atlas' });
+    expect(mocks.describeConversationDiagnostics).toHaveBeenCalledWith(
+      { conversationId: 'conv-9', providerId: 'oh-my-pi', ompAccountId: 'f'.repeat(64) },
       'Atlas',
       expect.any(Number)
     );

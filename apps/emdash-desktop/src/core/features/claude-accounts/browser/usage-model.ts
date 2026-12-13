@@ -276,12 +276,17 @@ export function usageRowView(
   };
 }
 
-/** The plan to show beside an account: what the usage answer says, else the last identity. */
+/**
+ * The plan to show beside an account: what the usage answer says, else the last identity.
+ * Oh My Pi's Automatic choice reports its pool instead (`2 accounts`), which shows as it is.
+ */
 export function usagePlanLabel(
   usage: ClaudeAccountUsage | undefined,
   account: Pick<ClaudeAccount, 'plan'>
 ): string | null {
-  return formatClaudePlan(usage?.snapshot?.subscriptionType ?? account.plan);
+  const plan = usage?.snapshot?.subscriptionType ?? account.plan;
+  if (plan && /^\d+ accounts?$/.test(plan.trim())) return plan.trim();
+  return formatClaudePlan(plan);
 }
 
 /** One window as the sidebar shows it: `5h 12%`, `wk 54%`. */

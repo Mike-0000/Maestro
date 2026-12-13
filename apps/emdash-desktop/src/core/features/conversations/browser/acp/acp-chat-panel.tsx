@@ -28,6 +28,7 @@ import {
   getConversationCodexSignInAccount,
   getConversationSignInAccount,
 } from '@core/features/claude-accounts/contributions/browser/conversation-account';
+import { getConversationOmpSignInAccount } from '@core/features/claude-accounts/contributions/browser/omp-conversation-account';
 import { ChatTranscript } from '@core/features/conversations/api/browser/chat/chat-transcript';
 import type {
   ChatCommands,
@@ -759,6 +760,10 @@ export const AcpChatPanel = observer(function AcpChatPanel() {
     const codexAccount = conversationStore
       ? getConversationCodexSignInAccount(conversationStore.data, { remote })
       : undefined;
+    // And for an Oh My Pi conversation that prefers an extra ChatGPT account.
+    const ompAccount = conversationStore
+      ? getConversationOmpSignInAccount(conversationStore.data, { remote })
+      : undefined;
     void openModal('agentSignInModal', {
       providerId,
       methodId: cliAuthMethod.id,
@@ -766,6 +771,7 @@ export const AcpChatPanel = observer(function AcpChatPanel() {
       host,
       ...(claudeAccount && { claudeAccount }),
       ...(codexAccount && { codexAccount }),
+      ...(ompAccount && { ompAccount }),
     }).then((outcome) => {
       if (outcome.success) {
         if (store.loadError?.kind === 'auth_required') store.retry();

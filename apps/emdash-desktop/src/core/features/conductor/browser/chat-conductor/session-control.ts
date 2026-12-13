@@ -2,11 +2,12 @@ import type {
   MoveClaudeAccountError,
   MoveClaudeAccountResult,
   MoveCodexAccountError,
+  MoveOmpAccountError,
 } from '@core/features/conversations/api/claude-account-move';
 
 /**
  * Restarting and stopping a chat's agent session, and moving it to another account of its
- * provider (a Claude account for Claude Code, a ChatGPT account for Codex), for
+ * provider (a Claude account for Claude Code, a ChatGPT account for Codex or Oh My Pi), for
  * the chat's conductor. The steps and what is reported live here; everything they touch comes in
  * through `SessionControlDeps`, so the logic is tested without the app.
  */
@@ -16,7 +17,7 @@ type Account = { id: string; label: string };
 export type AccountChoice = { ok: true; account: Account } | { ok: false; message: string };
 
 /** Why a move failed, for either provider. */
-export type MoveError = MoveClaudeAccountError | MoveCodexAccountError;
+export type MoveError = MoveClaudeAccountError | MoveCodexAccountError | MoveOmpAccountError;
 
 export type MoveOutcome =
   | { success: true; data: MoveClaudeAccountResult }
@@ -36,7 +37,7 @@ export type SessionControlDeps = {
   start(): Promise<boolean>;
   /** Types a prompt into the session once it takes input. False when it did not get there. */
   deliver(prompt: string): Promise<boolean>;
-  /** The account the agent runs on; null when it runs on none (not Claude Code or Codex). */
+  /** The account the agent runs on; null when it runs on none (not Claude Code, Codex or Oh My Pi). */
   currentAccount(): Account | null;
   resolveAccount(reference: string): AccountChoice;
   /** Maestro's own move: records the account and restarts the session on it. */
@@ -125,7 +126,7 @@ export async function restartChatAgent(
   const current = deps.currentAccount();
   if (!current) {
     throw new Error(
-      `Only Claude Code and Codex agents run on an account, and this chat's agent is ${deps.agentLabel}. Nothing was changed.`
+      `Only Claude Code, Codex and Oh My Pi agents run on an account, and this chat's agent is ${deps.agentLabel}. Nothing was changed.`
     );
   }
   const choice = deps.resolveAccount(input.account);

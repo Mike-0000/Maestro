@@ -23,16 +23,25 @@ import {
   type ClaudeAccountLaunch,
   type ClaudeAccountLaunchResolver,
 } from '@core/features/claude-accounts/api/node/launch';
+import {
+  applyOmpAccountEnv,
+  OMP_ACCOUNTS_PROVIDER_ID,
+  OMP_CONFIG_FILES_ENV,
+  type OmpAccountLaunch,
+  type OmpAccountLaunchResolver,
+} from '@core/features/claude-accounts/api/node/omp-launch';
 import { conversationRegistryTable as conversations } from '@core/features/conversations/api/node/registry';
 import type {
   ClaudeAccountMover,
   CodexAccountMover,
+  OmpAccountMover,
 } from '@core/features/conversations/node/claude-account-move';
 import { createConversationOperations } from '@core/features/conversations/node/controller';
 import type {
   ClaudeAccountIdResolver,
   CodexAccountIdResolver,
   CompensationRunner,
+  OmpAccountIdResolver,
 } from '@core/features/conversations/node/createConversation';
 import {
   setConversationAcpConfigOption,
@@ -85,6 +94,8 @@ export type ConversationRuntimeTarget = Readonly<{
   claudeAccount?: ClaudeAccountLaunch;
   /** The extra ChatGPT account the ACP Codex session runs under; prepared on attach. */
   codexAccount?: CodexAccountLaunch;
+  /** The ChatGPT account the ACP Oh My Pi session prefers; its overlay is prepared on attach. */
+  ompAccount?: OmpAccountLaunch;
 }>;
 
 type WorkspaceIdentityResolver = Readonly<{
@@ -131,6 +142,11 @@ export type CreateConversationsWireControllerOptions = Readonly<{
    * recorded with. Without it every session uses the primary sign-in.
    */
   codexAccounts?: CodexAccountLaunchResolver & { resolveAccountId: CodexAccountIdResolver };
+  /**
+   * Oh My Pi accounts: which ChatGPT account an Oh My Pi session prefers, and the id a new
+   * conversation is recorded with. Without it Oh My Pi chooses the account itself.
+   */
+  ompAccounts?: OmpAccountLaunchResolver & { resolveAccountId: OmpAccountIdResolver };
   sessionLaunchContexts: Pick<TaskSessionLaunchContextResolver, 'resolve'>;
   logger: Logger;
   projects: Pick<ProjectAttachmentManager, 'requireAttached'>;
@@ -146,6 +162,8 @@ export type CreateConversationsWireControllerOptions = Readonly<{
   claudeAccountMoves?: Pick<ClaudeAccountMover, 'move'>;
   /** Moves a Codex conversation to another ChatGPT account; absent where accounts do not apply. */
   codexAccountMoves?: Pick<CodexAccountMover, 'move'>;
+  /** Moves an Oh My Pi conversation to another preferred account; absent where not available. */
+  ompAccountMoves?: Pick<OmpAccountMover, 'move'>;
 }>;
 
 /**
@@ -162,6 +180,7 @@ export function createConversationRuntimeTargetResolver(
     | 'getSessionMcpServers'
     | 'claudeAccounts'
     | 'codexAccounts'
+    | 'ompAccounts'
   >
 ): (conversationId: string) => Promise<ConversationRuntimeTarget> {
   return (conversationId) =>
@@ -173,7 +192,8 @@ export function createConversationRuntimeTargetResolver(
       options.sessionLaunchContexts,
       options.getSessionMcpServers,
       options.claudeAccounts,
-      options.codexAccounts
+      options.codexAccounts,
+      options.ompAccounts
     );
 }
 
@@ -184,6 +204,7 @@ export function createConversationsWireController(
   const hooks = options.hooks ?? createDefaultRuntimeHooks(options);
   const claudeAccounts = options.claudeAccounts;
   const codexAccounts = options.codexAccounts;
+  const ompAccounts = options.ompAccounts;
   const conversationOperations = createConversationOperations({
     db: options.db,
     taskSessions: options.taskSessions,
@@ -198,6 +219,9 @@ export function createConversationsWireController(
       : undefined,
     resolveCodexAccountId: codexAccounts
       ? (explicit) => codexAccounts.resolveAccountId(explicit)
+      : undefined,
+    resolveOmpAccountId: ompAccounts
+      ? (explicit) => ompAccounts.resolveAccountId(explicit)
       : undefined,
   });
   const target = (conversationId: string) => resolveTarget(conversationId);
@@ -317,6 +341,16 @@ export function createConversationsWireController(
       }
       return moves.move({ ...input, reason: 'manual' });
     },
+    moveOmpAccount: async (input) => {
+      const moves = options.ompAccountMoves;
+      if (!moves) {
+        return err({
+          type: 'unsupported' as const,
+          message: 'Oh My Pi accounts are not available here',
+        });
+      }
+      return moves.move({ ...input, reason: 'manual' });
+    },
     getConversationsForTask: ({ projectId, taskId }) =>
       conversationOperations.getConversationsForTask(projectId, taskId),
     getConversationsForProject: ({ projectId }) =>
@@ -339,6 +373,9 @@ export function createConversationsWireController(
         }
         if (runtimeTarget.codexAccount) {
           await options.codexAccounts?.prepare(runtimeTarget.codexAccount);
+        }
+        if (runtimeTarget.ompAccount) {
+          await options.ompAccounts?.prepare(runtimeTarget.ompAccount);
         }
         // The first attach of a new session sends its initial prompt queue to the agent.
         const releaseDispatch = input.initialQueue?.length
@@ -586,7 +623,8 @@ async function resolveConversationRuntimeTarget(
   sessionLaunchContexts: Pick<TaskSessionLaunchContextResolver, 'resolve'>,
   getSessionMcpServers?: SessionMcpServersResolver,
   claudeAccounts?: Pick<ClaudeAccountLaunchResolver, 'resolve'>,
-  codexAccounts?: Pick<CodexAccountLaunchResolver, 'resolve'>
+  codexAccounts?: Pick<CodexAccountLaunchResolver, 'resolve'>,
+  ompAccounts?: Pick<OmpAccountLaunchResolver, 'resolve'>
 ): Promise<ConversationRuntimeTarget> {
   const [row] = await db
     .select({
@@ -648,6 +686,10 @@ async function resolveConversationRuntimeTarget(
     localAcp && row.providerId === CODEX_ACCOUNTS_PROVIDER_ID && codexAccounts
       ? ((await codexAccounts.resolve(acpConfig?.codexAccountId)) ?? undefined)
       : undefined;
+  const ompAccount =
+    localAcp && row.providerId === OMP_ACCOUNTS_PROVIDER_ID && ompAccounts
+      ? ((await ompAccounts.resolve(acpConfig?.ompAccountId)) ?? undefined)
+      : undefined;
   const sessionEnv = {
     ...(providerEnv ?? {}),
     ...(launchContext?.success ? launchContext.data.env : {}),
@@ -659,7 +701,9 @@ async function resolveConversationRuntimeTarget(
     ? applyClaudeAccountEnv(sessionEnv, claudeAccount)
     : codexAccount
       ? applyCodexAccountEnv(sessionEnv, codexAccount)
-      : undefined;
+      : ompAccount
+        ? applyOmpAccountEnv(sessionEnv, ompAccount, process.env[OMP_CONFIG_FILES_ENV])
+        : undefined;
   const processEnv = accountEnv?.env ?? sessionEnv;
   // Loopback servers only reach agents on this machine.
   const extraMcpServers =
@@ -711,6 +755,7 @@ async function resolveConversationRuntimeTarget(
     acpInput,
     ...(claudeAccount ? { claudeAccount } : {}),
     ...(codexAccount ? { codexAccount } : {}),
+    ...(ompAccount ? { ompAccount } : {}),
   };
 }
 

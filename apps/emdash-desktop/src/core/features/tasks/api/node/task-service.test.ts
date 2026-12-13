@@ -499,4 +499,27 @@ describe('TaskService Claude accounts', () => {
     expect(createdWith()).not.toHaveProperty('codexAccountId');
     expect(resolveCodexAccountId).toHaveBeenCalledTimes(2);
   });
+
+  it("records the preferred account on a new task's Oh My Pi conversation only", async () => {
+    const resolveOmpAccountId = vi.fn(async (explicit?: string) => explicit ?? 'primary');
+    const resolveCodexAccountId = vi.fn(async () => 'codex-default');
+    const service = new TaskService({ resolveOmpAccountId, resolveCodexAccountId } as never);
+
+    await service.createTask(params({ id: 'conversation-1', provider: 'oh-my-pi' }));
+    expect(resolveOmpAccountId).toHaveBeenCalledWith(undefined);
+    expect(resolveCodexAccountId).not.toHaveBeenCalled();
+    expect(createdWith()).toMatchObject({ provider: 'oh-my-pi', ompAccountId: 'primary' });
+    expect(createdWith()).not.toHaveProperty('codexAccountId');
+
+    operationMocks.createTask.mockClear();
+    await service.createTask(
+      params({ id: 'conversation-1', provider: 'oh-my-pi', ompAccountId: 'plus-hash' })
+    );
+    expect(createdWith()).toMatchObject({ ompAccountId: 'plus-hash' });
+
+    operationMocks.createTask.mockClear();
+    await service.createTask(params({ id: 'conversation-1', provider: 'codex' }));
+    expect(createdWith()).not.toHaveProperty('ompAccountId');
+    expect(resolveOmpAccountId).toHaveBeenCalledTimes(2);
+  });
 });

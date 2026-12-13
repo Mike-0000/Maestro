@@ -4,6 +4,7 @@ import { ok } from '@emdash/shared';
 import { describe, expect, it, vi } from 'vitest';
 import {
   createCodexAccountMoveRuntime,
+  createOmpAccountMoveRuntime,
   RESUME_QUIET_MS,
   RESUME_SETTLE_MS,
   RESUME_TIMEOUT_MS,
@@ -188,6 +189,101 @@ describe('createCodexAccountMoveRuntime', () => {
         claudeAccountId: 'stale-claude',
         codexAccountId: 'codex-1',
       },
+    });
+    expect(h.prepare).toHaveBeenCalledWith(launch);
+    expect(h.terminate).toHaveBeenCalledWith({ conversationId: 'c1' });
+    expect(h.attach).toHaveBeenCalledWith(h.acpInput);
+    expect(h.loadHistory).toHaveBeenCalledWith({ conversationId: 'c1', limit: 1 });
+  });
+});
+
+describe('createOmpAccountMoveRuntime', () => {
+  const plus = 'a'.repeat(64);
+  const launch = { accountId: plus, overlayPath: '/data/omp-accounts/overlays/aaaa.yml' };
+
+  function harness() {
+    const row = {
+      projectId: 'p1',
+      taskId: 't1',
+      provider: 'oh-my-pi',
+      type: 'acp',
+      config: { version: '1', type: 'acp', codexAccountId: 'stale-codex' },
+      sessionId: 'omp-session-1',
+      location: 'local',
+      sshConnectionId: null,
+      taskType: 'task',
+    };
+    const db = {
+      select: vi.fn(() => ({
+        from: () => ({ leftJoin: () => ({ where: () => ({ limit: async () => [row] }) }) }),
+      })),
+    };
+    const updateConfig = vi.fn(async ({ config }: { config: Record<string, unknown> }) =>
+      ok({ config, updatedAt: 1 })
+    );
+    hostClient.mockResolvedValue({ row, host: LOCAL_HOST_REF, client: { updateConfig } });
+    const acpInput = {
+      conversationId: 'c1',
+      providerId: 'oh-my-pi',
+      cwd: '/work',
+      sessionId: 'omp-session-1',
+    };
+    const terminate = vi.fn(async () => ok());
+    const attach = vi.fn(async () => ok());
+    const loadHistory = vi.fn(async () => ok({ turns: [], unavailable: false }));
+    const acp = {
+      sessions: {
+        state: () => ({
+          snapshot: async () => ({ data: { c1: { suspended: false, lifecycle: 'ready' } } }),
+        }),
+      },
+      terminate,
+      attach,
+      loadHistory,
+    };
+    const prepare = vi.fn(async () => {});
+    const resolveTarget = vi.fn(async () => ({ acpInput, ompAccount: launch }));
+    const mover = createOmpAccountMoveRuntime({
+      db: db as never,
+      runtimes: { client: async () => ok({ acp }) } as never,
+      hostIsReachable: () => true,
+      projects: { requireAttached: () => ok({}) } as never,
+      taskSessions: { getTask: () => undefined } as never,
+      resolveTarget: resolveTarget as never,
+      ompAccounts: {
+        prepare,
+        list: async () => ({
+          accounts: [
+            { id: 'primary', label: 'Automatic', kind: 'primary', loggedIn: true },
+            { id: plus, label: 'plus', kind: 'extra', loggedIn: true },
+          ],
+          defaultAccountId: 'primary',
+        }),
+        resolveAccountId: async (explicit) => explicit ?? 'primary',
+      },
+      getProviderConfig: async () => undefined,
+      logger: { info: vi.fn(), warn: vi.fn() },
+    });
+    return { mover, updateConfig, prepare, terminate, attach, loadHistory, acpInput };
+  }
+
+  it('records the preferred account and reloads the same chat session with its overlay', async () => {
+    const h = harness();
+
+    const result = await h.mover.move({ conversationId: 'c1', accountId: plus, reason: 'manual' });
+
+    expect(result).toEqual(
+      ok({
+        conversationId: 'c1',
+        fromAccountId: 'primary',
+        toAccountId: plus,
+        restarted: true,
+        followUpSent: false,
+      })
+    );
+    expect(h.updateConfig).toHaveBeenCalledWith({
+      conversationId: 'c1',
+      config: { version: '1', type: 'acp', codexAccountId: 'stale-codex', ompAccountId: plus },
     });
     expect(h.prepare).toHaveBeenCalledWith(launch);
     expect(h.terminate).toHaveBeenCalledWith({ conversationId: 'c1' });

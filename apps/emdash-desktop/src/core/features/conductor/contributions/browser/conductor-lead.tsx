@@ -3,10 +3,7 @@ import { observer } from 'mobx-react-lite';
 import { useEffect, useId, useMemo } from 'react';
 import { spokenProviderLabel } from '@core/features/canvas/api/provider-names';
 import { getCanvasStore } from '@core/features/canvas/contributions/browser/app-stores';
-import {
-  getConversationClaudeAccountLabel,
-  getConversationCodexAccountLabel,
-} from '@core/features/claude-accounts/contributions/browser/conversation-account';
+import { getConversationAccountLabel } from '@core/features/claude-accounts/contributions/browser/accounts-providers';
 import { conversationRegistry } from '@core/features/conversations/api/browser/stores/conversation-registry';
 import { canIntegrateTask } from '@core/features/source-control/api/browser/stores/task-source-control-selectors';
 import { useIsActiveTask } from '@core/features/tasks/api/browser/hooks/use-is-active-task';
@@ -177,21 +174,19 @@ export const ConductorLeadContent = observer(function ConductorLeadContent() {
 
   // What the footer can say about that chat, all read from stores already in memory.
   const chat = chatId ? entryForConversation(getCanvasStore(), chatId) : undefined;
-  // The account of the chat's own provider: a Claude account, or a ChatGPT account for Codex.
+  // The account of the chat's own provider: a Claude account, or a ChatGPT account for Codex and
+  // Oh My Pi.
   const chatData = chatId
     ? conversationRegistry.get(taskId)?.conversations.get(chatId)?.data
     : undefined;
   const accountLabel =
     chat && chatId
-      ? chat.providerId === 'codex'
-        ? getConversationCodexAccountLabel({
-            providerId: chat.providerId,
-            codexAccountId: chatData?.codexAccountId,
-          })
-        : getConversationClaudeAccountLabel({
-            providerId: chat.providerId,
-            claudeAccountId: chatData?.claudeAccountId,
-          })
+      ? (getConversationAccountLabel({
+          providerId: chat.providerId,
+          claudeAccountId: chatData?.claudeAccountId,
+          codexAccountId: chatData?.codexAccountId,
+          ompAccountId: chatData?.ompAccountId,
+        })?.label ?? null)
       : null;
   const task = getTaskStore(projectId, taskId);
 

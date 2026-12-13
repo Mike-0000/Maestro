@@ -73,6 +73,17 @@ describe('limitNoticeText', () => {
       tone: 'warning',
       title: 'Fix login hit its usage limit on Work. No other account has usage left.',
     });
+    expect(
+      limitNoticeText(
+        unhandled('no-eligible-account', 'c1', 'Oh My Pi tried every signed-in ChatGPT account'),
+        1,
+        context
+      )
+    ).toEqual({
+      tone: 'warning',
+      title:
+        'Fix login hit its usage limit on Work. Oh My Pi tried every signed-in ChatGPT account.',
+    });
     expect(limitNoticeText(unhandled('burst-cap'), 1, context)?.title).toBe(
       'Fix login hit its usage limit on Work. Too many conversations moved at once; it stays on Work.'
     );

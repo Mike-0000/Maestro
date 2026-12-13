@@ -250,6 +250,33 @@ export const SETTINGS_SEARCH_INDEX: SettingsSearchEntry[] = [
     keywords: ['codex', 'limits', 'quota', 'weekly', 'reset'],
   },
   {
+    id: 'omp-accounts',
+    label: 'Oh My Pi accounts',
+    tab: 'omp-accounts',
+    description:
+      'Choose the preferred ChatGPT account for Oh My Pi agents; Oh My Pi uses another only while it is at its limit.',
+    keywords: [
+      'oh my pi',
+      'omp',
+      'chatgpt',
+      'openai',
+      'preferred account',
+      'subscription',
+      'login',
+      'sign in',
+      'default account',
+      'switch account',
+      'automatic',
+    ],
+  },
+  {
+    id: 'omp-usage',
+    label: 'Oh My Pi usage',
+    tab: 'omp-accounts',
+    description: "Weekly and 5-hour usage for each of Oh My Pi's ChatGPT accounts.",
+    keywords: ['oh my pi', 'omp', 'chatgpt', 'limits', 'quota', 'weekly', 'reset'],
+  },
+  {
     id: 'mcp',
     label: 'MCP',
     tab: 'mcp',

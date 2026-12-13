@@ -1,4 +1,5 @@
 import nodeFs from 'node:fs/promises';
+import { homedir } from 'node:os';
 import { hostRefFromParts, isLocalHostRef } from '@emdash/core/primitives/host/api';
 import { eq } from 'drizzle-orm';
 import { providerTokenRegistry } from '@core/features/account/api/node/provider-token-registry';
@@ -13,15 +14,32 @@ import { readCodexLogLines } from '@core/features/claude-accounts/node/codex/cod
 import { createCodexLimitLine } from '@core/features/claude-accounts/node/codex/codex-usage-limit';
 import { claudeAccountsEvents } from '@core/features/claude-accounts/node/event-host';
 import { createClaudeLimitSwitchService } from '@core/features/claude-accounts/node/limit-switch-service';
+import {
+  diagnoseOmpConversation,
+  type DiagnosedOmpConversation,
+} from '@core/features/claude-accounts/node/omp/omp-diagnostics';
+import { ompAccountsEvents } from '@core/features/claude-accounts/node/omp/omp-event-host';
+import {
+  createOmpLimitWatch,
+  createOmpSessionLimitCheck,
+} from '@core/features/claude-accounts/node/omp/omp-limit-watch';
+import {
+  findOmpSessionFile,
+  ompHookInstalled,
+  readOmpSessionTail,
+  resolveOmpAgentDir,
+} from '@core/features/claude-accounts/node/omp/omp-session-reader';
 import { conversationRegistryTable } from '@core/features/conversations/api/node/registry';
 import type {
   ClaudeAccountMover,
   CodexAccountMover,
+  OmpAccountMover,
 } from '@core/features/conversations/node/claude-account-move';
 import {
   createClaudeAccountMoveRuntime,
   createClaudeConversationSignals,
   createCodexAccountMoveRuntime,
+  createOmpAccountMoveRuntime,
 } from '@core/features/conversations/node/claude-account-move-runtime';
 import { createConversationRuntimeTargetResolver } from '@core/features/conversations/node/wire-controller';
 import { GitHubAuthServerAdapter } from '@core/features/github/node/accounts/github-auth-server-adapter';
@@ -99,6 +117,7 @@ export function createDesktopWireOptions(
     localUpdates
   );
   const codexAccountMoves = createCodexAccountSwitching(database, services, runtimes, localUpdates);
+  const ompAccountMoves = createOmpAccountSwitching(database, services, runtimes, localUpdates);
   return {
     terminalFileSources,
     accountService: services.account,
@@ -116,6 +135,10 @@ export function createDesktopWireOptions(
     codexUsage: services.codexUsage,
     codexAccountMoves,
     codexDiagnostics: createCodexDiagnostics(database, services),
+    ompAccounts: services.ompAccounts,
+    ompUsage: services.ompUsage,
+    ompAccountMoves,
+    ompDiagnostics: createOmpDiagnostics(database, services),
     localUpdates,
     browserOperations,
     sessionMcpServers: resolveAgentSessionMcpServers,
@@ -358,6 +381,121 @@ function createCodexAccountSwitching(
   return mover;
 }
 
+/**
+ * Oh My Pi's counterpart of {@link createCodexAccountSwitching}: the mover behind
+ * `conversations.moveOmpAccount`, and a limit watch instead of a limit switch. omp moves to another
+ * signed-in account by itself when one reaches its limit, so Maestro only reports when every
+ * account was at its limit (the same `limit-unhandled` notice as Claude and Codex).
+ */
+function createOmpAccountSwitching(
+  database: DatabaseBundle,
+  services: ServicesBundle,
+  runtimes: DesktopRuntimes,
+  localUpdates: ReturnType<typeof createLocalUpdateService>
+): OmpAccountMover {
+  const { ompAccounts, providerSettings } = services;
+  const accounts = {
+    list: () => ompAccounts.list(),
+    resolveAccountId: (explicit?: string) => ompAccounts.resolveAccountId(explicit),
+    hasFreshUsage: async (accountId: string) =>
+      (await services.ompUsage.usage({ accountId }))[0]?.status === 'fresh',
+    resolve: (accountId: string | undefined) => ompAccounts.resolve(accountId),
+    prepare: (launch: Parameters<typeof ompAccounts.prepare>[0]) => ompAccounts.prepare(launch),
+  };
+  const mover = createOmpAccountMoveRuntime({
+    db: database.db,
+    runtimes: runtimes.broker,
+    hostIsReachable: services.hostIsReachable,
+    projects: services.projects,
+    taskSessions: services.taskSessions,
+    // The same launch the conversations controller builds, so a moved session starts as any other.
+    resolveTarget: createConversationRuntimeTargetResolver({
+      db: database.db,
+      workspaceIdentity: database.workspaceIdentity,
+      getProviderEnv: async (providerId) => (await providerSettings.getItem(providerId))?.env,
+      sessionLaunchContexts: services.sessionLaunchContexts,
+      getSessionMcpServers: resolveAgentSessionMcpServers,
+      ompAccounts: accounts,
+    }),
+    ompAccounts: accounts,
+    getProviderConfig: (providerId) => providerSettings.getItem(providerId),
+    recordWorkStarted: localUpdates.recordWorkStarted,
+    recordInputSubmitted: localUpdates.recordInputSubmitted,
+    onMoved: (moved) => ompAccountsEvents.emit(undefined, { type: 'conversation-moved', ...moved }),
+    logger: log,
+  });
+  const limitWatch = createOmpLimitWatch({
+    // The mover answers only for local, task-linked omp conversations; the index adds the session.
+    describe: async (conversationId) => {
+      const movable = await mover.describe(conversationId);
+      if (!movable) return null;
+      const row = await describeOmpConversation(database, conversationId);
+      return {
+        conversationId,
+        projectId: movable.projectId,
+        taskId: movable.taskId,
+        accountId: movable.accountId,
+        sessionId: row?.sessionId ?? null,
+        local: row?.local ?? false,
+      };
+    },
+    limitReached: createOmpSessionLimitCheck({ agentDir: () => ompAgentDir(services) }),
+    emit: (event) => ompAccountsEvents.emit(undefined, event),
+    logger: log,
+    now: () => Date.now(),
+  });
+  const unsubscribe = agentStatusService.on('agent:event', (event) =>
+    limitWatch.handleAgentEvent(event)
+  );
+  appScope.add(() => {
+    unsubscribe();
+    limitWatch.dispose();
+  });
+  return mover;
+}
+
+/** Oh My Pi's agent directory, from the environment its CLI runs with. */
+async function ompAgentDir(services: ServicesBundle): Promise<string> {
+  return resolveOmpAgentDir(await services.ompCli.env(), homedir());
+}
+
+/** `ompAccounts.diagnose`: the diagnostics ports against the real accounts, CLI and files. */
+function createOmpDiagnostics(
+  database: DatabaseBundle,
+  services: ServicesBundle
+): DesktopControllerOptions['ompDiagnostics'] {
+  const { ompAccounts, ompUsage } = services;
+  return (input) =>
+    diagnoseOmpConversation(input, {
+      describeConversation: (conversationId) => describeOmpConversation(database, conversationId),
+      accounts: {
+        list: () => ompAccounts.list(),
+        resolveAccountId: (explicit) => ompAccounts.resolveAccountId(explicit),
+        discoveredAccounts: () => ompAccounts.discoveredAccounts(),
+        overlayStatus: (accountId) => ompAccounts.overlayStatus(accountId),
+      },
+      usage: async (accountId) => (await ompUsage.usage({ accountId }))[0] ?? null,
+      cliVersion: () => ompAccounts.cliVersion(),
+      sessions: {
+        agentDir: () => ompAgentDir(services),
+        find: (agentDir, providerSessionId) => findOmpSessionFile(agentDir, providerSessionId),
+        readTail: (file) => readOmpSessionTail(file),
+        hookInstalled: (agentDir) => ompHookInstalled(agentDir),
+      },
+    });
+}
+
+/** A conversation's provider, preferred omp account, session and host, from the index. */
+async function describeOmpConversation(
+  database: DatabaseBundle,
+  conversationId: string
+): Promise<DiagnosedOmpConversation | null> {
+  const described = await describeConversationRow(database, conversationId);
+  if (!described) return null;
+  const { config, ...rest } = described;
+  return { ...rest, ...(config?.ompAccountId ? { accountId: config.ompAccountId } : {}) };
+}
+
 /** `codexAccounts.diagnose`: the diagnostics ports against the real accounts, CLI and files. */
 function createCodexDiagnostics(
   database: DatabaseBundle,
@@ -392,6 +530,14 @@ async function describeCodexConversation(
   database: DatabaseBundle,
   conversationId: string
 ): Promise<DiagnosedConversation | null> {
+  const described = await describeConversationRow(database, conversationId);
+  if (!described) return null;
+  const { config, ...rest } = described;
+  return { ...rest, ...(config?.codexAccountId ? { accountId: config.codexAccountId } : {}) };
+}
+
+/** A conversation's provider, config, provider session id and whether it is local. */
+async function describeConversationRow(database: DatabaseBundle, conversationId: string) {
   const conversations = conversationRegistryTable;
   const [row] = await database.db
     .select({
@@ -411,10 +557,5 @@ async function describeCodexConversation(
   } catch {
     // A row without a usable location is not a local conversation.
   }
-  return {
-    providerId: row.provider ?? '',
-    ...(row.config?.codexAccountId ? { accountId: row.config.codexAccountId } : {}),
-    sessionId: row.sessionId,
-    local,
-  };
+  return { providerId: row.provider ?? '', config: row.config, sessionId: row.sessionId, local };
 }

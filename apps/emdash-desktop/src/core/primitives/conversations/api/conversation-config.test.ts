@@ -187,4 +187,24 @@ describe('conversation-config v1 schema', () => {
       data: { version: '1', type: 'acp', model: 'o4-mini' },
     });
   });
+
+  it('keeps the Oh My Pi account on both variants without a new version', () => {
+    for (const type of ['pty', 'acp'] as const) {
+      const value = conversationConfig.schema.parse({
+        version: '1',
+        type,
+        ompAccountId: 'a'.repeat(64),
+      });
+      expect(conversationConfig.parseJson(conversationConfig.serialize(value))).toEqual({
+        version: '1',
+        type,
+        ompAccountId: 'a'.repeat(64),
+      });
+    }
+    // Conversations written before Oh My Pi accounts existed are unchanged, with no account.
+    expect(conversationConfig.safeParse({ version: '1', type: 'pty', model: 'gpt-6' })).toEqual({
+      status: 'ok',
+      data: { version: '1', type: 'pty', model: 'gpt-6' },
+    });
+  });
 });

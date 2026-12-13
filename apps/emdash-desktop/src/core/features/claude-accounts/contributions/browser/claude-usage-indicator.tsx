@@ -26,7 +26,7 @@ const ClaudeUsageIndicatorButton = observer(function ClaudeUsageIndicatorButton(
   // the warning colour near a limit (the row sits in the sidebar all day).
   const account = store.defaultAccount;
   const figures = compactUsage(account ? store.usage.get(account.id) : undefined);
-  const service = copy.serviceName;
+  const service = copy.indicatorName ?? copy.serviceName;
   const name =
     store.hasMultipleAccounts && account ? `${service} · ${account.label}` : copy.usageTitle;
   const spokenName =

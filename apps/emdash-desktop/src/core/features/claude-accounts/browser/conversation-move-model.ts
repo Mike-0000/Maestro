@@ -1,13 +1,14 @@
 import type {
   MoveClaudeAccountError,
   MoveCodexAccountError,
+  MoveOmpAccountError,
 } from '@core/features/conversations/api/claude-account-move';
 import {
   PRIMARY_CLAUDE_ACCOUNT_ID,
   type ClaudeAccountsState,
   type ClaudeAccountUsage,
 } from '../api/types';
-import type { ConversationAccountFields } from './account-model';
+import { choosableAccounts, type ConversationAccountFields } from './account-model';
 import { CLAUDE_ACCOUNTS_UI_COPY, type AccountsUiCopy } from './accounts-ui-copy';
 import { formatUsagePercent } from './usage-model';
 
@@ -39,7 +40,7 @@ export function canMoveConversationAccount(
   options: { remote: boolean },
   copy: MoveCopy = CLAUDE_ACCOUNTS_UI_COPY
 ): boolean {
-  if (!state || state.accounts.length < 2) return false;
+  if (!state || choosableAccounts(state.accounts).length < 2) return false;
   return conversation.providerId === copy.providerId && !options.remote;
 }
 
@@ -56,7 +57,7 @@ export function accountUsageSummary(usage: ClaudeAccountUsage | undefined): stri
 
 /** What a failed move reports: a headline, and a sentence on why when there is one. */
 export function moveClaudeAccountErrorCopy(
-  error: MoveClaudeAccountError | MoveCodexAccountError,
+  error: MoveClaudeAccountError | MoveCodexAccountError | MoveOmpAccountError,
   accounts: { target: string; previous: string },
   copy: MoveCopy = CLAUDE_ACCOUNTS_UI_COPY
 ): { title: string; description?: string } {
@@ -66,6 +67,7 @@ export function moveClaudeAccountErrorCopy(
       return { title, description: 'This conversation no longer exists.' };
     case 'not-claude-conversation':
     case 'not-codex-conversation':
+    case 'not-omp-conversation':
       return { title, description: `Only ${copy.providerName} conversations run on an account.` };
     case 'not-local':
       return { title, description: 'Accounts only apply to conversations on this computer.' };

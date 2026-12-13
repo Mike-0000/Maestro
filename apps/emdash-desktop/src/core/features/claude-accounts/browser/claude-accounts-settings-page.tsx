@@ -6,7 +6,11 @@ import { observer } from 'mobx-react-lite';
 import { useEffect, useState } from 'react';
 import { useOpenModal } from '@core/manifests/browser/modal-api';
 import type { ClaudeAccount, ClaudeAccountsError } from '../api/types';
-import { accountIdentityLine, claudeAccountsErrorMessage } from './account-model';
+import {
+  accountChoiceName,
+  accountIdentityLine,
+  claudeAccountsErrorMessage,
+} from './account-model';
 import { useAccountsUi } from './accounts-ui';
 import type { AccountsUiCopy } from './accounts-ui-copy';
 import { ClaudeUsageRefresh, ClaudeUsageRow, useClaudeUsageWatch } from './claude-usage-rows';
@@ -43,6 +47,8 @@ const ClaudeAccountRow = observer(function ClaudeAccountRow({
   const [busy, setBusy] = useState(false);
   const isDefault = account.id === store.defaultAccountId;
   const signedIn = store.isSignedIn(account);
+  // Where the agent picks the account itself, the default is only a preference.
+  const preference = copy.limitSwitch === 'native';
 
   const makeDefault = async () => {
     setBusy(true);
@@ -57,7 +63,9 @@ const ClaudeAccountRow = observer(function ClaudeAccountRow({
     const outcome = await openConfirm({
       title: `Remove ${account.label}?`,
       description:
-        'This removes its sign-in from this computer. Conversations on it move to the default account.' +
+        (copy.removeConfirm
+          ? `${copy.removeConfirm} Conversations on it move to the default account.`
+          : 'This removes its sign-in from this computer. Conversations on it move to the default account.') +
         (isDefault ? ' The primary account becomes the default.' : ''),
       confirmLabel: 'Remove',
     });
@@ -74,11 +82,11 @@ const ClaudeAccountRow = observer(function ClaudeAccountRow({
     <SettingsRow
       label={
         <span className="flex min-w-0 items-baseline gap-2">
-          <span className="truncate">{account.label}</span>
+          <span className="truncate">{accountChoiceName(account, copy)}</span>
           {/* Words, not a chip: which account new agents start on. */}
           {isDefault && store.hasMultipleAccounts ? (
             <span className="shrink-0 text-xs font-normal text-foreground-muted">
-              Used by new agents
+              {preference ? 'Preferred by new agents' : 'Used by new agents'}
             </span>
           ) : null}
         </span>
@@ -116,7 +124,7 @@ const ClaudeAccountRow = observer(function ClaudeAccountRow({
               {!isDefault && (
                 <DropdownMenu.Item disabled={!signedIn} onClick={() => void makeDefault()}>
                   <UserRoundCheck aria-hidden />
-                  Use for new agents
+                  {preference ? 'Prefer for new agents' : 'Use for new agents'}
                 </DropdownMenu.Item>
               )}
               <DropdownMenu.Item onClick={() => void signIn(account)}>
@@ -189,29 +197,37 @@ export const ClaudeAccountsSettingsPage = observer(function ClaudeAccountsSettin
             {store.accounts.map((account) => (
               <ClaudeAccountRow key={account.id} account={account} />
             ))}
-            <SettingsRow
-              label="Switch accounts at a usage limit"
-              description={
-                store.hasMultipleAccounts
-                  ? 'When a conversation hits its limit, continue it on the account with the most usage left.'
-                  : 'When a conversation hits its limit, continue it on the account with the most usage left. Add another account to use this.'
-              }
-              control={
-                <Switch
-                  checked={store.autoSwitchOnLimit}
-                  disabled={!store.hasMultipleAccounts}
-                  onCheckedChange={(enabled) => {
-                    void store.setAutoSwitchOnLimit(enabled).then((done) => {
-                      if (!done) {
-                        toast.error("Couldn't change the setting", {
-                          description: 'Something went wrong. Try again.',
-                        });
-                      }
-                    });
-                  }}
-                />
-              }
-            />
+            {copy.limitSwitch === 'native' ? (
+              <SettingsRow
+                label="Switching at a usage limit"
+                description={`${copy.providerName} moves to another signed-in account by itself when one reaches its limit.`}
+                control={null}
+              />
+            ) : (
+              <SettingsRow
+                label="Switch accounts at a usage limit"
+                description={
+                  store.hasMultipleAccounts
+                    ? 'When a conversation hits its limit, continue it on the account with the most usage left.'
+                    : 'When a conversation hits its limit, continue it on the account with the most usage left. Add another account to use this.'
+                }
+                control={
+                  <Switch
+                    checked={store.autoSwitchOnLimit}
+                    disabled={!store.hasMultipleAccounts}
+                    onCheckedChange={(enabled) => {
+                      void store.setAutoSwitchOnLimit(enabled).then((done) => {
+                        if (!done) {
+                          toast.error("Couldn't change the setting", {
+                            description: 'Something went wrong. Try again.',
+                          });
+                        }
+                      });
+                    }}
+                  />
+                }
+              />
+            )}
             <SettingsRow
               label="Add an account"
               description={copy.addAccountDescription}

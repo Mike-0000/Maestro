@@ -8,6 +8,7 @@ import type {
   CodexAccountIdResolver,
   CompensationRunner,
   ConversationWorkspaceIdentityResolver,
+  OmpAccountIdResolver,
 } from './createConversation';
 import { createConversation } from './createConversation';
 import { dehydrateConversation } from './dehydrateConversation';
@@ -34,6 +35,7 @@ export function createConversationOperations(dependencies: {
   recordWorkStarted?: RecordWorkStarted;
   resolveClaudeAccountId?: ClaudeAccountIdResolver;
   resolveCodexAccountId?: CodexAccountIdResolver;
+  resolveOmpAccountId?: OmpAccountIdResolver;
 }) {
   const { db, telemetry, withCompensation } = dependencies;
   return {
@@ -50,6 +52,7 @@ export function createConversationOperations(dependencies: {
         recordWorkStarted: dependencies.recordWorkStarted,
         resolveClaudeAccountId: dependencies.resolveClaudeAccountId,
         resolveCodexAccountId: dependencies.resolveCodexAccountId,
+        resolveOmpAccountId: dependencies.resolveOmpAccountId,
       }),
     deleteConversation: (projectId: string, taskId: string, conversationId: string) =>
       deleteConversation(db, dependencies.runtimes, projectId, taskId, conversationId, telemetry),

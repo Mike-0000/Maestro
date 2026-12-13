@@ -1,11 +1,12 @@
 import type { CodexDiagnostics } from '../api/codex-types';
+import type { OmpDiagnostics } from '../api/omp-types';
 import type {
   ClaudeAccount,
   ClaudeAccountsState,
   ClaudeAccountUsage,
   ClaudeUsageWindow,
 } from '../api/types';
-import { formatClaudePlan, isAccountSignedIn } from './account-model';
+import { choosableAccounts, formatClaudePlan, isAccountSignedIn } from './account-model';
 import { CLAUDE_ACCOUNTS_UI_COPY, type AccountsUiCopy } from './accounts-ui-copy';
 import {
   formatResetsIn,
@@ -16,7 +17,7 @@ import {
 
 /**
  * What the conductor is told about the connected accounts (Claude accounts for Claude Code,
- * ChatGPT accounts for Codex), how a name it gives back is matched to one, and how an agent's
+ * ChatGPT accounts for Codex and for Oh My Pi), how a name it gives back is matched to one, and how an agent's
  * diagnostics read. Pure: the store supplies the state and the usage. Every function takes the
  * provider's copy and defaults to Claude, so the Claude wording is unchanged.
  */
@@ -27,7 +28,21 @@ type UsageLookup = { get(accountId: string): ClaudeAccountUsage | undefined };
 export type ConductorAccountsCopy = Pick<
   AccountsUiCopy,
   'providerId' | 'providerName' | 'serviceName'
->;
+> &
+  Partial<Pick<AccountsUiCopy, 'pageTitle'>>;
+
+/**
+ * Oh My Pi's accounts are preferences: omp uses another signed-in account by itself while the
+ * preferred one is at its limit, and its built-in "Automatic" account lets omp choose.
+ */
+function isPreferenceCopy(copy: Pick<AccountsUiCopy, 'providerId'>): boolean {
+  return copy.providerId === 'oh-my-pi';
+}
+
+/** The accounts a conductor can name: pending sign-ins (Oh My Pi only) are not accounts yet. */
+function conductorAccounts(state: ClaudeAccountsState): ClaudeAccount[] {
+  return choosableAccounts(state.accounts);
+}
 
 function windowPhrase(name: string, window: ClaudeUsageWindow | null, now: number): string {
   // The service reports no window until the first request of a new one.
@@ -74,11 +89,15 @@ export function claudeAccountContextLines(
   now: number,
   copy: ConductorAccountsCopy = CLAUDE_ACCOUNTS_UI_COPY
 ): string[] {
-  if (!state || state.accounts.length < 2) return [];
+  if (!state) return [];
+  const accounts = conductorAccounts(state);
+  if (accounts.length < 2) return [];
   const lines = [
-    `${copy.serviceName} accounts (subscriptions a new ${copy.providerId} agent can run on; spawn_agent takes one as account, and uses the default when it is omitted):`,
+    isPreferenceCopy(copy)
+      ? `${copy.providerName} accounts (${copy.serviceName} subscriptions a new ${copy.providerId} agent prefers; ${copy.providerName} uses another signed-in one by itself only while the preferred one is at its limit, and "Automatic" lets it choose; spawn_agent takes one as account, and uses the default when it is omitted):`
+      : `${copy.serviceName} accounts (subscriptions a new ${copy.providerId} agent can run on; spawn_agent takes one as account, and uses the default when it is omitted):`,
   ];
-  for (const account of state.accounts) {
+  for (const account of accounts) {
     const accountUsage = usage.get(account.id);
     const plan = usagePlanLabel(accountUsage, account);
     const tags = [
@@ -105,14 +124,19 @@ export function claudeAccountListLines(
   currentAccountId: string | null,
   copy: ConductorAccountsCopy = CLAUDE_ACCOUNTS_UI_COPY
 ): string[] {
-  if (!state || state.accounts.length === 0) {
+  const accounts = state ? conductorAccounts(state) : [];
+  if (!state || accounts.length === 0) {
     return [`${copy.serviceName} accounts are not available.`];
   }
-  const lines = state.accounts.map((account) => {
+  const lines = accounts.map((account) => {
     const accountUsage = usage.get(account.id);
     const plan = usagePlanLabel(accountUsage, account);
     const tags = [
-      account.id === currentAccountId ? "this chat's agent runs on it" : null,
+      account.id === currentAccountId
+        ? isPreferenceCopy(copy)
+          ? "this chat's agent prefers it"
+          : "this chat's agent runs on it"
+        : null,
       account.id === state.defaultAccountId ? 'default for new agents' : null,
       plan ? `${plan} plan` : null,
     ].filter((tag): tag is string => tag !== null);
@@ -122,7 +146,9 @@ export function claudeAccountListLines(
     return `- ${account.label}${tags.length > 0 ? ` (${tags.join(', ')})` : ''}: ${detail}`;
   });
   return [
-    `${copy.serviceName} accounts (subscriptions a ${copy.providerName} agent can run on):`,
+    isPreferenceCopy(copy)
+      ? `${copy.providerName} accounts (${copy.serviceName} subscriptions an ${copy.providerName} agent prefers; it uses another signed-in one by itself only while the preferred one is at its limit):`
+      : `${copy.serviceName} accounts (subscriptions a ${copy.providerName} agent can run on):`,
     ...lines,
     ...(currentAccountId === null
       ? [`This chat's agent is not ${copy.providerName}, so it runs on none of them.`]
@@ -148,20 +174,27 @@ export function matchClaudeAccount(
   copy: Pick<AccountsUiCopy, 'providerId'> = CLAUDE_ACCOUNTS_UI_COPY
 ): ClaudeAccount | null {
   if (!state) return null;
+  const accounts = conductorAccounts(state);
   const filler =
     copy.providerId === 'codex'
       ? /\b(the|chatgpt|chat gpt|codex|openai|account|subscription|sub)\b/g
-      : /\b(the|claude|account|subscription|sub)\b/g;
+      : copy.providerId === 'oh-my-pi'
+        ? /\b(the|chatgpt|chat gpt|oh my pi|omp|openai|account|subscription|sub|preferred)\b/g
+        : /\b(the|claude|account|subscription|sub)\b/g;
   const wanted = normalize(reference).replace(filler, ' ');
   const key = wanted.replace(/\s+/g, ' ').trim();
   if (!key) return null;
   if (key === 'default') {
-    return state.accounts.find((account) => account.id === state.defaultAccountId) ?? null;
+    return accounts.find((account) => account.id === state.defaultAccountId) ?? null;
   }
-  const exact = state.accounts.filter((account) => normalize(account.label) === key);
+  // Oh My Pi's built-in account is "Automatic (Oh My Pi chooses)": no preference at all.
+  if (isPreferenceCopy(copy) && /^(automatic|auto)( .*)?$/.test(key)) {
+    return accounts.find((account) => account.kind === 'primary') ?? null;
+  }
+  const exact = accounts.filter((account) => normalize(account.label) === key);
   if (exact.length === 1) return exact[0] ?? null;
   if (exact.length > 1) return null;
-  const loose = state.accounts.filter((account) => {
+  const loose = accounts.filter((account) => {
     const label = normalize(account.label);
     return label.length > 0 && (label.includes(key) || key.includes(label));
   });
@@ -180,7 +213,7 @@ export function accountChoice(
   reference: string,
   copy: ConductorAccountsCopy = CLAUDE_ACCOUNTS_UI_COPY
 ): AccountChoice {
-  const known = (state?.accounts ?? []).map((account) => account.label).join(', ');
+  const known = (state ? conductorAccounts(state) : []).map((account) => account.label).join(', ');
   const account = matchClaudeAccount(state, reference, copy);
   if (!account) {
     return {
@@ -191,7 +224,7 @@ export function accountChoice(
   if (!isAccountSignedIn(account, usage.get(account.id))) {
     return {
       ok: false,
-      message: `The ${copy.serviceName} account "${account.label}" is not signed in. The developer signs in under Settings, ${copy.serviceName} accounts. Accounts: ${known}.`,
+      message: `The ${copy.serviceName} account "${account.label}" is not signed in. The developer signs in under Settings, ${copy.pageTitle ?? `${copy.serviceName} accounts`}. Accounts: ${known}.`,
     };
   }
   return { ok: true, account };
@@ -359,6 +392,83 @@ export function codexDiagnosticsLines(diagnostics: CodexDiagnostics, now: number
     lines.push(...diagnostics.logLines.map((line) => `- ${oneLine(line, 300)}`));
   } else {
     lines.push("Codex's log has no warnings or errors for this session.");
+  }
+  if (diagnostics.problems.length > 0) {
+    lines.push('Problems Maestro found:');
+    lines.push(...diagnostics.problems.map((problem) => `- ${oneLine(problem, 240)}`));
+  }
+  return lines;
+}
+
+function ompAccountLine(
+  role: 'Preferred account' | 'Running on',
+  account: { label: string; email?: string; plan?: string; signedIn?: boolean }
+): string {
+  const plan = formatClaudePlan(account.plan);
+  const about = [
+    account.email,
+    plan ? `${plan} plan` : null,
+    account.signedIn === undefined ? null : account.signedIn ? 'signed in' : 'NOT signed in',
+  ]
+    .filter((part): part is string => Boolean(part))
+    .join(', ');
+  return `${role}: ${oneLine(account.label, 120)}${about ? ` (${about})` : ''}.`;
+}
+
+/** The diagnostics lines for an Oh My Pi agent, from `ompAccounts.diagnose`. */
+export function ompDiagnosticsLines(diagnostics: OmpDiagnostics, now: number): string[] {
+  const copy: ConductorAccountsCopy = {
+    providerId: 'oh-my-pi',
+    providerName: 'Oh My Pi',
+    serviceName: 'ChatGPT',
+  };
+  const lines = [
+    `Oh My Pi CLI: ${diagnostics.cliVersion ? oneLine(diagnostics.cliVersion, 80) : 'version unknown'}.`,
+  ];
+  const { preferred, active } = diagnostics;
+  lines.push(
+    preferred
+      ? ompAccountLine('Preferred account', preferred)
+      : 'Preferred account: none (not an Oh My Pi conversation on this computer).'
+  );
+  if (preferred) {
+    lines.push(
+      active
+        ? ompAccountLine('Running on', active)
+        : 'Running on: unknown (the session has not recorded an account yet).'
+    );
+  }
+  const labels = new Map<string, string>();
+  if (preferred) labels.set(preferred.id, preferred.label);
+  if (active) labels.set(active.id, active.label);
+  for (const usage of diagnostics.usage) {
+    const label = labels.get(usage.accountId);
+    const usageText = usageLines(usage, now, copy);
+    lines.push(
+      ...(label && diagnostics.usage.length > 1
+        ? usageText.map((line, index) =>
+            index === 0 ? line.replace(/^Usage:/, `Usage of ${oneLine(label, 120)}:`) : line
+          )
+        : usageText)
+    );
+  }
+  if (preferred && diagnostics.usage.length === 0) lines.push('Usage: unknown.');
+  const { session } = diagnostics;
+  lines.push(
+    `Session: ${session.sessionId ? `id ${oneLine(session.sessionId, 300)}` : 'none recorded yet'}${session.model ? `, model ${oneLine(session.model, 80)}` : ''}.`
+  );
+  if (session.sessionFile) lines.push(`Session file: ${oneLine(session.sessionFile, 300)}`);
+  const turn = session.lastTurn;
+  if (turn) {
+    const code = turn.errorCode ? ` (${oneLine(turn.errorCode, 80)})` : '';
+    const message = turn.errorMessage ? `: ${oneLine(turn.errorMessage)}` : '';
+    lines.push(`Last turn: ${turn.status}${code}${message}${turn.at ? ` at ${turn.at}` : ''}.`);
+  } else {
+    lines.push('Last turn: none recorded.');
+  }
+  if (diagnostics.recentEvents.length > 0) {
+    lines.push('Recent session events (newest last):');
+    lines.push(...diagnostics.recentEvents.map((event) => `- ${oneLine(event, 240)}`));
   }
   if (diagnostics.problems.length > 0) {
     lines.push('Problems Maestro found:');

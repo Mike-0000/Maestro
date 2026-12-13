@@ -43,6 +43,8 @@ export type Conversation = {
   claudeAccountId?: string;
   /** Codex only: the ChatGPT account this conversation was created under. */
   codexAccountId?: string;
+  /** Oh My Pi only: the ChatGPT account this conversation prefers. */
+  ompAccountId?: string;
   isInitialConversation: boolean | null;
   agentStatus?: AgentStatus | null;
   agentStatusSeen?: boolean;
@@ -68,6 +70,7 @@ export type ConversationEvent =
           | 'collaborationMode'
           | 'claudeAccountId'
           | 'codexAccountId'
+          | 'ompAccountId'
         >
       >;
     }
@@ -179,6 +182,11 @@ export type CreateConversationParams = {
    * exist, means the current default account, which is then recorded on the conversation.
    */
   codexAccountId?: string;
+  /**
+   * Oh My Pi only: the ChatGPT account to prefer. Absent, or naming an account that does not
+   * exist, means the current default account, which is then recorded on the conversation.
+   */
+  ompAccountId?: string;
   /** Transport type: 'pty' (default) uses the terminal/PTY path; 'acp' uses the Agent Client Protocol. */
   type?: ConversationType;
 };

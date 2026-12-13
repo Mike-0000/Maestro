@@ -16,7 +16,14 @@ import { isRegionId, isWithin } from '@core/features/canvas/api/canvas-regions';
 import { spokenProviderLabel } from '@core/features/canvas/api/provider-names';
 import { getCanvasBrowserHost } from '@core/features/canvas/contributions/browser/app-stores';
 import {
+  accountIdFields,
+  accountsProvider,
   accountsProviderOf,
+  accountsProvidersPhrase,
+  recordedAccountFields,
+  type AccountIdFields,
+} from '@core/features/claude-accounts/contributions/browser/accounts-providers';
+import {
   describeConversationDiagnostics,
   resolveAccountChoice,
 } from '@core/features/claude-accounts/contributions/browser/conductor-accounts';
@@ -1992,18 +1999,18 @@ export class ConductorStore {
    * task's own conductor does (start_chat): its tab opens behind the one in front. Shaped like a
    * spawn's result so the rest of spawn_agent treats both alike.
    */
-  private async addChatToTask(request: {
-    projectId: string;
-    taskId: string;
-    taskName: string;
-    providerId: string;
-    prompt: string;
-    conversationId: string;
-    title: string;
-    claudeAccountId?: string;
-    codexAccountId?: string;
-    notes?: string[];
-  }): Promise<SpawnResult> {
+  private async addChatToTask(
+    request: {
+      projectId: string;
+      taskId: string;
+      taskName: string;
+      providerId: string;
+      prompt: string;
+      conversationId: string;
+      title: string;
+      notes?: string[];
+    } & AccountIdFields
+  ): Promise<SpawnResult> {
     const chat = await addAgentChat({
       projectId: request.projectId,
       taskId: request.taskId,
@@ -2011,8 +2018,7 @@ export class ConductorStore {
       prompt: request.prompt,
       conversationId: request.conversationId,
       title: request.title,
-      ...(request.claudeAccountId ? { claudeAccountId: request.claudeAccountId } : {}),
-      ...(request.codexAccountId ? { codexAccountId: request.codexAccountId } : {}),
+      ...recordedAccountFields(request),
     });
     addChatTab(request.projectId, request.taskId, chat.conversationId);
     return {
@@ -5231,28 +5237,24 @@ export class ConductorStore {
         }
         const regionName = destination?.name ?? null;
         // The account the conductor picked, of the provider's own accounts (Claude, or ChatGPT for
-        // Codex); without one the provider's default account is used. `account` wins over the
+        // Codex and Oh My Pi); without one the provider's default account is used. `account` wins over the
         // older `claude_account`.
         let account: { id: string; label: string } | null = null;
         const accountRef = spawn.account ?? spawn.claude_account;
-        const accountsProvider = accountsProviderOf(providerId);
+        const accountProviderId = accountsProviderOf(providerId);
         if (accountRef) {
-          if (!accountsProvider) {
+          if (!accountProviderId) {
             return {
-              content:
-                'account only applies to provider "claude" (a Claude account) or "codex" (a ChatGPT account). Leave it out.',
+              content: `account only applies to provider ${accountsProvidersPhrase()}. Leave it out.`,
               isError: true,
             };
           }
-          const choice = resolveAccountChoice(accountsProvider, accountRef);
+          const choice = resolveAccountChoice(accountProviderId, accountRef);
           if (!choice.ok) return { content: choice.message, isError: true };
           account = choice.account;
         }
-        const accountIds = account
-          ? accountsProvider === 'codex'
-            ? { codexAccountId: account.id }
-            : { claudeAccountId: account.id }
-          : {};
+        const accountIds =
+          account && accountProviderId ? accountIdFields(accountProviderId, account.id) : {};
         const where = `${projectName ? ` in ${projectName}` : ''}${joinTask ? ` in task “${truncate(joinTask.name, 60)}”` : ''}${worktree ? ' in a new worktree' : ''}${regionName ? ` on ${regionName}` : ''}${account ? ` using the ${account.label} account` : ''}`;
         const label = `Start ${spokenProviderLabel(providerId)}${where} on “${truncate(spawn.task_name, 60)}” · ${describePrompt(prompt)}`;
         const kind = this.codeCheckWaived('spawn_agent', projectId, prompt) ? null : confirmKind;
@@ -5376,7 +5378,7 @@ export class ConductorStore {
           });
         const notes = result.notes.length > 0 ? ` ${result.notes.join(' ')}` : '';
         return {
-          content: `${joinTask ? `Added a ${spokenProviderLabel(providerId)} chat to task "${result.taskName}"${projectName ? ` in project "${projectName}"` : ''}, next to the asking agent in the task's folder,` : `Created task "${result.taskName}"${projectName ? ` in project "${projectName}"` : ''} ${worktree ? 'in a new worktree' : 'in the project directory'}`} with ${prompt.trim() ? `a prompt of ${deliveryNote(spawn.prompt, prompt)}` : 'no prompt, so it waits for its first instruction'}; the agent is starting. It will appear on the canvas as ${name}${regionName ? ` on ${regionName}` : ''}.${account ? ` It runs on the ${account.label} ${accountsProvider === 'codex' ? 'ChatGPT' : 'Claude'} account.` : ''}${notes}`,
+          content: `${joinTask ? `Added a ${spokenProviderLabel(providerId)} chat to task "${result.taskName}"${projectName ? ` in project "${projectName}"` : ''}, next to the asking agent in the task's folder,` : `Created task "${result.taskName}"${projectName ? ` in project "${projectName}"` : ''} ${worktree ? 'in a new worktree' : 'in the project directory'}`} with ${prompt.trim() ? `a prompt of ${deliveryNote(spawn.prompt, prompt)}` : 'no prompt, so it waits for its first instruction'}; the agent is starting. It will appear on the canvas as ${name}${regionName ? ` on ${regionName}` : ''}.${account && accountProviderId ? ` It runs on the ${account.label} ${accountsProvider(accountProviderId).copy.serviceName} account.` : ''}${notes}`,
           subject: { conversationId: result.conversationId },
         };
       }
@@ -5489,7 +5491,8 @@ export class ConductorStore {
         const target = this.nameOf(entry.entry);
         // `account` wins over the older `claude_account`; the schema requires one of them.
         const accountRef = move.account ?? move.claude_account ?? '';
-        const service = entry.entry.providerId === 'codex' ? 'ChatGPT' : 'Claude';
+        const moving = accountsProviderOf(entry.entry.providerId);
+        const service = moving ? accountsProvider(moving).copy.serviceName : 'Claude';
         const label = `Move ${target} to the ${truncate(accountRef, 40)} ${service} account`;
         if (!(await this.requestPending(label, confirmKind))) {
           return { content: 'The user cancelled the account move.', cancelled: true };
@@ -5565,6 +5568,7 @@ export class ConductorStore {
               providerId,
               ...(data?.claudeAccountId ? { claudeAccountId: data.claudeAccountId } : {}),
               ...(data?.codexAccountId ? { codexAccountId: data.codexAccountId } : {}),
+              ...(data?.ompAccountId ? { ompAccountId: data.ompAccountId } : {}),
               ...(data?.sessionId ? { sessionId: data.sessionId } : {}),
               ...(data?.model ? { model: data.model } : {}),
             },

@@ -17,6 +17,11 @@ import {
   showClaudeUsage,
   switchClaudeAccount,
 } from '@core/features/claude-accounts/contributions/browser/command-actions';
+import {
+  canSwitchOmpAccount,
+  showOmpUsage,
+  switchOmpAccount,
+} from '@core/features/claude-accounts/contributions/browser/omp-command-actions';
 import { captureDevPerfTrace } from '@core/features/dev-perf/api/browser/capture-trace';
 import { projectViewDef } from '@core/features/projects/contributions/views';
 import { toggleAppTheme } from '@core/features/settings/api/browser/theme-toggle';
@@ -350,6 +355,13 @@ export function WindowScope({ children }: { readonly children: ReactNode }) {
     'codexAccounts.switchDefault': () => ({
       availability: () => (canSwitchCodexAccount() ? enabled : hidden),
       execute: (input) => void switchCodexAccount(input?.accountId),
+    }),
+    'ompAccounts.showUsage': () => ({
+      execute: () => showOmpUsage(),
+    }),
+    'ompAccounts.switchDefault': () => ({
+      availability: () => (canSwitchOmpAccount() ? enabled : hidden),
+      execute: (input) => void switchOmpAccount(input?.accountId),
     }),
     'viewers.claimConductor': () => ({
       availability: () => (canClaimConductor() ? enabled : hidden),

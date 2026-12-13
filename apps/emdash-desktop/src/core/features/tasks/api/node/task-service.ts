@@ -10,6 +10,7 @@ import { log } from '@emdash/shared/logger';
 import { and, eq, isNull, sql } from 'drizzle-orm';
 import { CODEX_ACCOUNTS_PROVIDER_ID } from '@core/features/claude-accounts/api/node/codex-launch';
 import { CLAUDE_ACCOUNTS_PROVIDER_ID } from '@core/features/claude-accounts/api/node/launch';
+import { OMP_ACCOUNTS_PROVIDER_ID } from '@core/features/claude-accounts/api/node/omp-launch';
 import type { ConversationProvider } from '@core/features/conversations/api/node/types';
 import {
   PROJECT_LIVE_ACCESS_REQUIRED_MESSAGE,
@@ -119,6 +120,11 @@ export class TaskService implements Hookable<TaskLifecycleHooks> {
        * that account exists, otherwise the current default.
        */
       resolveCodexAccountId?(explicit?: string): Promise<string>;
+      /**
+       * The ChatGPT account a new Oh My Pi conversation prefers: the explicit choice when that
+       * account exists, otherwise the current default (which may be Automatic).
+       */
+      resolveOmpAccountId?(explicit?: string): Promise<string>;
     }
   ) {}
 
@@ -129,7 +135,9 @@ export class TaskService implements Hookable<TaskLifecycleHooks> {
   async createTask(
     requested: CreateTaskParams
   ): Promise<Result<CreateTaskSuccess, CreateTaskError>> {
-    const params = await this.withCodexAccount(await this.withClaudeAccount(requested));
+    const params = await this.withOmpAccount(
+      await this.withCodexAccount(await this.withClaudeAccount(requested))
+    );
     const result = await createTask(
       this.dependencies.db,
       this.dependencies.projects,
@@ -173,6 +181,21 @@ export class TaskService implements Hookable<TaskLifecycleHooks> {
       taskConfig: {
         ...params.taskConfig,
         initialConversation: { ...conversation, codexAccountId },
+      },
+    };
+  }
+
+  /** The Oh My Pi counterpart of {@link withClaudeAccount}: the preferred ChatGPT account. */
+  private async withOmpAccount(params: CreateTaskParams): Promise<CreateTaskParams> {
+    const conversation = params.taskConfig.initialConversation;
+    const resolve = this.dependencies.resolveOmpAccountId;
+    if (!resolve || conversation?.provider !== OMP_ACCOUNTS_PROVIDER_ID) return params;
+    const ompAccountId = await resolve(conversation.ompAccountId);
+    return {
+      ...params,
+      taskConfig: {
+        ...params.taskConfig,
+        initialConversation: { ...conversation, ompAccountId },
       },
     };
   }

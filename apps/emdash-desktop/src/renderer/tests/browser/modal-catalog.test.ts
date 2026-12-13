@@ -30,6 +30,7 @@ const expectedModalIds = [
   'integrationSetupModal',
   'linkConversationModal',
   'maestroHostModal',
+  'ompUsageModal',
   'projectConfigImportModal',
   'promptModal',
   'quitUnsavedChangesModal',

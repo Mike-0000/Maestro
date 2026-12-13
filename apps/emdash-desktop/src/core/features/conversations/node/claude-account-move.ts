@@ -5,6 +5,8 @@ import type { Logger } from '@emdash/shared/logger';
 import { PRIMARY_CODEX_ACCOUNT_ID } from '@core/features/claude-accounts/api/codex-types';
 import { CODEX_ACCOUNTS_PROVIDER_ID } from '@core/features/claude-accounts/api/node/codex-launch';
 import { CLAUDE_ACCOUNTS_PROVIDER_ID } from '@core/features/claude-accounts/api/node/launch';
+import { OMP_ACCOUNTS_PROVIDER_ID } from '@core/features/claude-accounts/api/node/omp-launch';
+import { PRIMARY_OMP_ACCOUNT_ID } from '@core/features/claude-accounts/api/omp-types';
 import {
   PRIMARY_CLAUDE_ACCOUNT_ID,
   type ClaudeAccountMoveReason,
@@ -16,24 +18,35 @@ import type {
   MoveClaudeAccountInput,
   MoveClaudeAccountResult,
   MoveCodexAccountError,
+  MoveOmpAccountError,
 } from '@core/features/conversations/api/claude-account-move';
+
+/** Every provider's move error. */
+type AnyMoveAccountError = MoveClaudeAccountError | MoveCodexAccountError | MoveOmpAccountError;
 
 /** The move errors every provider shares: all but the "wrong provider" one. */
 type CommonMoveAccountError = Exclude<MoveClaudeAccountError, { type: 'not-claude-conversation' }>;
 
 /**
  * The provider whose accounts a mover moves conversations between. Claude is the default; Codex
- * (ChatGPT accounts) works the same way with its own config field and wording.
+ * (ChatGPT accounts) and Oh My Pi (its preferred ChatGPT account) work the same way with their
+ * own config field and wording.
  */
-export type AccountMoveProvider<E extends MoveClaudeAccountError | MoveCodexAccountError> = {
+export type AccountMoveProvider<E extends AnyMoveAccountError> = {
   /** The agent provider id a movable conversation must have. */
-  id: typeof CLAUDE_ACCOUNTS_PROVIDER_ID | typeof CODEX_ACCOUNTS_PROVIDER_ID;
+  id:
+    | typeof CLAUDE_ACCOUNTS_PROVIDER_ID
+    | typeof CODEX_ACCOUNTS_PROVIDER_ID
+    | typeof OMP_ACCOUNTS_PROVIDER_ID;
   /** The conversation config field that records the account. */
-  configField: 'claudeAccountId' | 'codexAccountId';
+  configField: 'claudeAccountId' | 'codexAccountId' | 'ompAccountId';
   /** The account a conversation with no recorded account runs on. */
   primaryAccountId: string;
   /** What a conversation of another provider is refused with. */
-  wrongProvider: Extract<E, { type: 'not-claude-conversation' | 'not-codex-conversation' }>;
+  wrongProvider: Extract<
+    E,
+    { type: 'not-claude-conversation' | 'not-codex-conversation' | 'not-omp-conversation' }
+  >;
   /** The accounts' name in messages, e.g. "Claude accounts". */
   accountsName: string;
   /** The agent's name in messages, e.g. "Claude Code". */
@@ -60,6 +73,16 @@ export const CODEX_ACCOUNT_MOVE_PROVIDER: AccountMoveProvider<MoveCodexAccountEr
   accountsName: 'ChatGPT accounts',
   agentName: 'Codex',
   logPrefix: 'CodexAccounts',
+};
+
+export const OMP_ACCOUNT_MOVE_PROVIDER: AccountMoveProvider<MoveOmpAccountError> = {
+  id: OMP_ACCOUNTS_PROVIDER_ID,
+  configField: 'ompAccountId',
+  primaryAccountId: PRIMARY_OMP_ACCOUNT_ID,
+  wrongProvider: { type: 'not-omp-conversation' },
+  accountsName: 'Oh My Pi accounts',
+  agentName: 'Oh My Pi',
+  logPrefix: 'OmpAccounts',
 };
 
 /** What a move needs to know about the conversation, read once before anything changes. */
@@ -157,9 +180,7 @@ export type MovableClaudeConversation = {
  * that cannot bring the session back on the new account puts the previous account back, so a
  * conversation never stays recorded on an account it is not running on.
  */
-export class ClaudeAccountMover<
-  E extends MoveClaudeAccountError | MoveCodexAccountError = MoveClaudeAccountError,
-> {
+export class ClaudeAccountMover<E extends AnyMoveAccountError = MoveClaudeAccountError> {
   private readonly locks = new KeyedMutex();
   private readonly provider: AccountMoveProvider<E>;
 
@@ -330,7 +351,7 @@ export class ClaudeAccountMover<
   }
 }
 
-function movability<E extends MoveClaudeAccountError | MoveCodexAccountError>(
+function movability<E extends AnyMoveAccountError>(
   conversation: ClaudeMoveConversation,
   provider: AccountMoveProvider<E>
 ): CommonMoveAccountError | E | null {
@@ -367,4 +388,14 @@ export type CodexAccountMover = ClaudeAccountMover<MoveCodexAccountError>;
 
 export function createCodexAccountMover(ports: ClaudeAccountMovePorts): CodexAccountMover {
   return new ClaudeAccountMover(ports, CODEX_ACCOUNT_MOVE_PROVIDER);
+}
+
+/**
+ * Moves Oh My Pi conversations between preferred ChatGPT accounts, exactly as Claude ones are
+ * moved: the session is resumed with the new account's overlay.
+ */
+export type OmpAccountMover = ClaudeAccountMover<MoveOmpAccountError>;
+
+export function createOmpAccountMover(ports: ClaudeAccountMovePorts): OmpAccountMover {
+  return new ClaudeAccountMover(ports, OMP_ACCOUNT_MOVE_PROVIDER);
 }

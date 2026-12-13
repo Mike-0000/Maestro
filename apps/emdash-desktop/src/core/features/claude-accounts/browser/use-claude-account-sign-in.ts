@@ -22,10 +22,17 @@ export function useClaudeAccountSignIn(): (
         methodId: copy.loginMethodId,
         providerName: copy.providerName,
         host: LOCAL_HOST_REF,
-        ...(copy.providerId === 'codex' ? { codexAccount: target } : { claudeAccount: target }),
+        ...(copy.providerId === 'codex'
+          ? { codexAccount: target }
+          : copy.providerId === 'oh-my-pi'
+            ? { ompAccount: target }
+            : { claudeAccount: target }),
       });
-      // Closed by hand: the sign-in may still have gone through, so ask the CLI.
-      if (!outcome.success) await store.refreshIdentity(account.id).catch(() => undefined);
+      // Closed by hand: the sign-in may still have gone through, so ask the CLI. Oh My Pi always
+      // asks: that sync is what binds a new sign-in to the account it was added as.
+      if (!outcome.success || copy.providerId === 'oh-my-pi') {
+        await store.refreshIdentity(account.id).catch(() => undefined);
+      }
       void store.refreshUsage({ force: true });
     },
     [openSignIn, copy, store]
