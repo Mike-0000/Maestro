@@ -7,7 +7,9 @@ import type { PluginFs } from '#primitives/plugin-fs/api';
  * A loopback HTTP MCP server handed to one TUI session only (for example Chorus's browser
  * server). The bearer token travels in `tokenEnvVar` of the session env; `configPath` is a
  * host-written MCP JSON file (`{ "mcpServers": { name: { type, url, headers } } }`) holding every
- * session server, for CLIs that load servers from a file.
+ * session server, for CLIs that load servers from a file. It is always named `mcp.json` and is the
+ * only file in a directory of its own, so CLIs that load MCP servers from a package directory can
+ * be given that directory.
  */
 export type SessionMcpServer = {
   name: string;
