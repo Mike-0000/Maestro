@@ -63,8 +63,17 @@ export function limitNoticeText(
   const account = context.accountLabel(event.accountId);
   const hit = `${subject} on ${account}.`;
   switch (event.reason) {
-    case 'no-eligible-account':
-      return { tone: 'warning', title: `${hit} No other account has usage left.` };
+    case 'no-eligible-account': {
+      // An agent that switches by itself (Oh My Pi) says what it tried; Claude and Codex send
+      // no message here, so they keep the shared wording.
+      const why = event.message?.trim();
+      return {
+        tone: 'warning',
+        title: why
+          ? `${hit} ${/[.!?]$/.test(why) ? why : `${why}.`}`
+          : `${hit} No other account has usage left.`,
+      };
+    }
     case 'burst-cap':
       return {
         tone: 'warning',

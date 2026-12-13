@@ -371,3 +371,30 @@ describe('ChatGPT (Codex) usage copy', () => {
     expect(usagePlanLabel(plus, {})).toBe('Plus');
   });
 });
+
+describe('Oh My Pi usage', () => {
+  it("shows Automatic's pool snapshot with its account count as the plan", () => {
+    const pool = usage({
+      snapshot: snapshot({
+        subscriptionType: '2 accounts',
+        fiveHour: { usedPercent: 50, resetsAt: iso(HOUR) },
+        sevenDay: { usedPercent: 0, resetsAt: iso(2 * DAY) },
+      }),
+    });
+    expect(usagePlanLabel(pool, {})).toBe('2 accounts');
+    expect(
+      usagePlanLabel(usage({ snapshot: snapshot({ subscriptionType: '1 account' }) }), {})
+    ).toBe('1 account');
+    const view = usageRowView(pool, NOW, undefined, CODEX_ACCOUNTS_UI_COPY);
+    expect(view.kind).toBe('meters');
+    if (view.kind !== 'meters') return;
+    expect(view.meters.map((meter) => [meter.key, meter.percentLabel])).toEqual([
+      ['weekly', '0%'],
+      ['five-hour', '50%'],
+    ]);
+    // A real plan is still formatted.
+    expect(usagePlanLabel(usage({ snapshot: snapshot({ subscriptionType: 'team' }) }), {})).toBe(
+      'Team'
+    );
+  });
+});

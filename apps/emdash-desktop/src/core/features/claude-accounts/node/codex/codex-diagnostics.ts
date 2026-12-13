@@ -6,6 +6,7 @@ import type {
   CodexDiagnostics,
 } from '../../api/codex-types';
 import { CODEX_ACCOUNTS_PROVIDER_ID } from '../../api/node/codex-launch';
+import { maskDiagnosticEmail } from '../diagnostics-email';
 import { codexConfigFile } from './codex-home';
 import type { CodexIdentity } from './codex-identity';
 import type { CodexLogLine } from './codex-log-reader';
@@ -106,7 +107,8 @@ export async function diagnoseCodexConversation(
     result.account = {
       id: account.id,
       label: account.label,
-      ...(email && { email }),
+      // The conductor hands this to a model: never a full email.
+      ...(email && { email: maskDiagnosticEmail(email) }),
       ...(plan && { plan }),
       signedIn: live ? live.loggedIn : account.loggedIn,
       authMode: live?.authMode ?? null,

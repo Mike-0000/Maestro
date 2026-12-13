@@ -36,7 +36,9 @@ export function buildInitialConversation(
   /** The Claude account picked in the form; absent leaves the choice to the default account. */
   claudeAccountId?: string,
   /** The ChatGPT account picked for a Codex conversation; ignored for other agents. */
-  codexAccountId?: string
+  codexAccountId?: string,
+  /** The preferred ChatGPT account picked for an Oh My Pi conversation; ignored for others. */
+  ompAccountId?: string
 ): NonNullable<TaskConfig['initialConversation']> | undefined {
   const { provider } = state;
   if (!provider) return undefined;
@@ -55,6 +57,7 @@ export function buildInitialConversation(
     model: state.model ?? undefined,
     ...(claudeAccountId && { claudeAccountId }),
     ...(codexAccountId && provider === 'codex' && { codexAccountId }),
+    ...(ompAccountId && provider === 'oh-my-pi' && { ompAccountId }),
     type,
   };
 }

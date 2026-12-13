@@ -6,14 +6,12 @@ import type {
 } from '@core/features/canvas/api/browser/stores/canvas-store';
 import { GATHER_LABELS } from '@core/features/canvas/api/canvas-desks';
 import { spokenProviderLabel } from '@core/features/canvas/api/provider-names';
+import { getConversationAccountLabel } from '@core/features/claude-accounts/contributions/browser/accounts-providers';
 import {
   getClaudeAccountContextLines,
   getCodexAccountContextLines,
+  getOmpAccountContextLines,
 } from '@core/features/claude-accounts/contributions/browser/conductor-accounts';
-import {
-  getConversationClaudeAccountLabel,
-  getConversationCodexAccountLabel,
-} from '@core/features/claude-accounts/contributions/browser/conversation-account';
 import { conversationRegistry } from '@core/features/conversations/api/browser/stores/conversation-registry';
 import { VOICE_NAME_HINTS } from '@core/features/voice/api/name-fixups';
 import { subAgentCount } from '@core/primitives/agents/api';
@@ -209,22 +207,18 @@ function formerNames(canvas: CanvasStore, entry: AgentTileEntry): string[] {
  * is nothing to choose between: another agent, a single account, or the accounts not loaded.
  */
 function accountOf(entry: AgentTileEntry): string | null {
-  if (entry.providerId !== 'claude' && entry.providerId !== 'codex') return null;
   try {
     const data = conversationRegistry
       .get(entry.taskId)
       ?.conversations.get(entry.conversationId)?.data;
-    const fields = {
+    const account = getConversationAccountLabel({
       providerId: entry.providerId,
       claudeAccountId: data?.claudeAccountId,
       codexAccountId: data?.codexAccountId,
-    };
-    const label =
-      entry.providerId === 'codex'
-        ? getConversationCodexAccountLabel(fields)
-        : getConversationClaudeAccountLabel(fields);
-    if (!label) return null;
-    return `${entry.providerId === 'codex' ? 'ChatGPT' : 'Claude'} account ${label}`;
+      ompAccountId: data?.ompAccountId,
+    });
+    if (!account) return null;
+    return `${account.serviceName} account ${account.label}`;
   } catch {
     // The accounts store is not up (early startup, or a test without app stores).
     return null;
@@ -675,6 +669,7 @@ export function buildContext(
   );
   lines.push(...getClaudeAccountContextLines(now));
   lines.push(...getCodexAccountContextLines(now));
+  lines.push(...getOmpAccountContextLines(now));
   lines.push(...canvasLines(canvas, onCanvas));
   lines.push(...extra);
   return lines.join('\n');

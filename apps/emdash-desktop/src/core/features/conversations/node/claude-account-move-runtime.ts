@@ -10,10 +10,12 @@ import type { Logger } from '@emdash/shared/logger';
 import { and, eq } from 'drizzle-orm';
 import type { CodexAccountLaunchResolver } from '@core/features/claude-accounts/api/node/codex-launch';
 import type { ClaudeAccountLaunchResolver } from '@core/features/claude-accounts/api/node/launch';
+import type { OmpAccountLaunchResolver } from '@core/features/claude-accounts/api/node/omp-launch';
 import type {
   ClaudeAccountMoved,
   MoveClaudeAccountError,
   MoveCodexAccountError,
+  MoveOmpAccountError,
 } from '@core/features/conversations/api/claude-account-move';
 import {
   conversationRegistryTable as conversations,
@@ -36,10 +38,13 @@ import {
   CODEX_ACCOUNT_MOVE_PROVIDER,
   createClaudeAccountMover,
   createCodexAccountMover,
+  createOmpAccountMover,
+  OMP_ACCOUNT_MOVE_PROVIDER,
   type AccountMoveProvider,
   type ClaudeAccountMovePorts,
   type CodexAccountMover,
   type ClaudeAccountMover,
+  type OmpAccountMover,
   type ClaudeMoveConversation,
   type ClaudeSessionRestartMode,
   type LinkedClaudeMoveConversation,
@@ -95,15 +100,24 @@ export type CodexAccountMoveRuntimeOptions = Omit<
   codexAccounts: Pick<CodexAccountLaunchResolver, 'prepare'> & ClaudeAccountMovePorts['accounts'];
 };
 
+/** The Oh My Pi counterpart of {@link ClaudeAccountMoveRuntimeOptions}. */
+export type OmpAccountMoveRuntimeOptions = Omit<
+  ClaudeAccountMoveRuntimeOptions,
+  'claudeAccounts'
+> & {
+  ompAccounts: Pick<OmpAccountLaunchResolver, 'prepare'> & ClaudeAccountMovePorts['accounts'];
+};
+
 type MoveRuntimeBase = Omit<ClaudeAccountMoveRuntimeOptions, 'claudeAccounts'>;
 
-/** What differs between the Claude and the Codex mover. */
+/** What differs between the Claude, Codex and Oh My Pi movers. */
 type AccountLaunch = { accountId: string };
 
 type MoveRuntimeProvider<L extends AccountLaunch> = {
   provider:
     | AccountMoveProvider<MoveClaudeAccountError>
-    | AccountMoveProvider<MoveCodexAccountError>;
+    | AccountMoveProvider<MoveCodexAccountError>
+    | AccountMoveProvider<MoveOmpAccountError>;
   accounts: { prepare(launch: L): Promise<void> } & ClaudeAccountMovePorts['accounts'];
   /** The extra account the resolved launch runs under; undefined for the primary account. */
   launchOf(target: ConversationRuntimeTarget): L | undefined;
@@ -134,6 +148,24 @@ export function createCodexAccountMoveRuntime(
       provider: CODEX_ACCOUNT_MOVE_PROVIDER,
       accounts: options.codexAccounts,
       launchOf: (target) => target.codexAccount,
+    })
+  );
+}
+
+/**
+ * The Oh My Pi mover against the same runtimes. Moving a running session stops it and resumes
+ * the same session with the new account's overlay in `PI_CONFIG_FILES`: a terminal session by
+ * its session file (`omp --session <file>`), a chat session by its session id (`session/load`).
+ * omp then prefers the new account from the next request.
+ */
+export function createOmpAccountMoveRuntime(
+  options: OmpAccountMoveRuntimeOptions
+): OmpAccountMover {
+  return createOmpAccountMover(
+    movePorts(options, {
+      provider: OMP_ACCOUNT_MOVE_PROVIDER,
+      accounts: options.ompAccounts,
+      launchOf: (target) => target.ompAccount,
     })
   );
 }

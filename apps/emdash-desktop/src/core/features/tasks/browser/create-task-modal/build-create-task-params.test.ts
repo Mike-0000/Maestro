@@ -62,6 +62,22 @@ describe('buildInitialConversation', () => {
     expect(buildInitialConversation(claude, 'work', 'other')).not.toHaveProperty('codexAccountId');
   });
 
+  it('records the preferred ChatGPT account only for an Oh My Pi conversation', () => {
+    const omp = makeInitialConversationState(agent('oh-my-pi'), false);
+    const codex = makeInitialConversationState(agent('codex'), false);
+
+    expect(buildInitialConversation(omp, undefined, undefined, 'team')).toEqual(
+      expect.objectContaining({ provider: 'oh-my-pi', ompAccountId: 'team' })
+    );
+    expect(buildInitialConversation(omp, undefined, 'work', 'team')).not.toHaveProperty(
+      'codexAccountId'
+    );
+    expect(buildInitialConversation(omp)).not.toHaveProperty('ompAccountId');
+    expect(buildInitialConversation(codex, undefined, 'work', 'team')).not.toHaveProperty(
+      'ompAccountId'
+    );
+  });
+
   it('preserves a capability-gated false auto-approve value', () => {
     expect(buildInitialConversation(makeInitialConversationState(agent('jules'), false))).toEqual(
       expect.objectContaining({ provider: 'jules', autoApprove: false })

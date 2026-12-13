@@ -13,6 +13,11 @@ import {
   CodexAccountSelect,
   useCodexAccountPicker,
 } from '@core/features/claude-accounts/contributions/browser/codex-account-picker';
+import {
+  OMP_ACCOUNT_CHOICE_HINT,
+  OmpAccountSelect,
+  useOmpAccountPicker,
+} from '@core/features/claude-accounts/contributions/browser/omp-account-picker';
 import { nextDefaultConversationTitle } from '@core/features/conversations/api/browser/conversation-title-utils';
 import { conversationRegistry } from '@core/features/conversations/api/browser/stores/conversation-registry';
 import { useEffectiveProvider } from '@core/features/conversations/api/browser/use-effective-provider';
@@ -60,6 +65,7 @@ export const CreateConversationModal = observer(function CreateConversationModal
   const liveActionDisabledReason = projectAvailabilityUi.getLiveActionDisabledReason(projectId);
   const claudeAccount = useClaudeAccountPicker(providerId, { remote: Boolean(connectionId) });
   const codexAccount = useCodexAccountPicker(providerId, { remote: Boolean(connectionId) });
+  const ompAccount = useOmpAccountPicker(providerId, { remote: Boolean(connectionId) });
   useCloseGuard(isSubmitting);
 
   const { data: agents } = useAgents(hostRefFromConnectionId(connectionId));
@@ -138,6 +144,7 @@ export const CreateConversationModal = observer(function CreateConversationModal
           conversationType === 'acp' ? savedPreference?.collaborationMode : undefined,
         claudeAccountId: claudeAccount.claudeAccountId,
         ...(codexAccount.codexAccountId && { codexAccountId: codexAccount.codexAccountId }),
+        ...(ompAccount.ompAccountId && { ompAccountId: ompAccount.ompAccountId }),
         type: conversationType,
       });
       try {
@@ -175,6 +182,7 @@ export const CreateConversationModal = observer(function CreateConversationModal
     setProviderPreferences,
     claudeAccount.claudeAccountId,
     codexAccount.codexAccountId,
+    ompAccount.ompAccountId,
   ]);
 
   return (
@@ -217,6 +225,13 @@ export const CreateConversationModal = observer(function CreateConversationModal
             <Field.Root>
               <Field.Label>ChatGPT account</Field.Label>
               <CodexAccountSelect picker={codexAccount} variant="field" />
+            </Field.Root>
+          ) : null}
+          {ompAccount.visible ? (
+            <Field.Root>
+              <Field.Label>Preferred ChatGPT account</Field.Label>
+              <OmpAccountSelect picker={ompAccount} variant="field" />
+              <Field.Description>{OMP_ACCOUNT_CHOICE_HINT}</Field.Description>
             </Field.Root>
           ) : null}
           {modelOptions ? (

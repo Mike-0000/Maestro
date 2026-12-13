@@ -6,6 +6,7 @@ import {
   ClaudeAccountMover,
   createClaudeAccountMover,
   createCodexAccountMover,
+  createOmpAccountMover,
   type ClaudeMoveConversation,
   type ClaudeSessionRestartMode,
 } from './claude-account-move';
@@ -382,7 +383,11 @@ describe('ClaudeAccountMover', () => {
 });
 
 describe('account movers per provider', () => {
-  function moverFor(provider: 'claude' | 'codex', stored: ClaudeMoveConversation, running = true) {
+  function moverFor(
+    provider: 'claude' | 'codex' | 'oh-my-pi',
+    stored: ClaudeMoveConversation,
+    running = true
+  ) {
     const restart = vi.fn(
       async (_conversation: unknown, _accountId: string, _mode: ClaudeSessionRestartMode) =>
         ok() as Result<void, string>
@@ -407,7 +412,11 @@ describe('account movers per provider', () => {
       logger: { info: vi.fn(), warn: vi.fn() },
     };
     const mover =
-      provider === 'codex' ? createCodexAccountMover(ports) : createClaudeAccountMover(ports);
+      provider === 'codex'
+        ? createCodexAccountMover(ports)
+        : provider === 'oh-my-pi'
+          ? createOmpAccountMover(ports)
+          : createClaudeAccountMover(ports);
     return { mover, restart, writeAccount };
   }
 
@@ -468,5 +477,59 @@ describe('account movers per provider', () => {
       accountId: 'work',
     });
     await expect(moverFor('claude', codex).mover.describe('c1')).resolves.toBeNull();
+  });
+
+  it('moves an Oh My Pi conversation from Automatic and resumes the same session', async () => {
+    const stored = conversation({ providerId: 'oh-my-pi', recordedAccountId: undefined });
+    const { mover, restart, writeAccount } = moverFor('oh-my-pi', stored);
+
+    const result = await mover.move({ conversationId: 'c1', accountId: 'work', reason: 'manual' });
+
+    expect(result).toMatchObject(
+      ok({ fromAccountId: 'primary', toAccountId: 'work', restarted: true })
+    );
+    expect(writeAccount).toHaveBeenCalledWith(
+      expect.objectContaining({ conversationId: 'c1' }),
+      'work'
+    );
+    expect(restart).toHaveBeenCalledWith(
+      expect.objectContaining({ sessionId: 'session-1' }),
+      'work',
+      'restart'
+    );
+  });
+
+  it('refuses other providers for Oh My Pi, and Oh My Pi for the others', async () => {
+    await expect(
+      moverFor('oh-my-pi', conversation({ providerId: 'codex' })).mover.move({
+        conversationId: 'c1',
+        accountId: 'work',
+        reason: 'manual',
+      })
+    ).resolves.toEqual(err({ type: 'not-omp-conversation' }));
+    await expect(
+      moverFor('codex', conversation({ providerId: 'oh-my-pi' })).mover.move({
+        conversationId: 'c1',
+        accountId: 'work',
+        reason: 'manual',
+      })
+    ).resolves.toEqual(err({ type: 'not-codex-conversation' }));
+  });
+
+  it('names Oh My Pi accounts when an Oh My Pi session is not on this computer', async () => {
+    const remote = conversation({ providerId: 'oh-my-pi', host: { type: 'remote', id: 'ssh-1' } });
+
+    await expect(
+      moverFor('oh-my-pi', remote).mover.move({
+        conversationId: 'c1',
+        accountId: 'work',
+        reason: 'manual',
+      })
+    ).resolves.toEqual(
+      err({
+        type: 'not-local',
+        message: 'Oh My Pi accounts apply only to sessions on this computer',
+      })
+    );
   });
 });

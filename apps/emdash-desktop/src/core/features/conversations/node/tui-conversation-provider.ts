@@ -12,6 +12,12 @@ import {
   CLAUDE_ACCOUNTS_PROVIDER_ID,
   type ClaudeAccountLaunchResolver,
 } from '@core/features/claude-accounts/api/node/launch';
+import {
+  applyOmpAccountEnv,
+  OMP_ACCOUNTS_PROVIDER_ID,
+  OMP_CONFIG_FILES_ENV,
+  type OmpAccountLaunchResolver,
+} from '@core/features/claude-accounts/api/node/omp-launch';
 import { conversationRegistryTable as conversations } from '@core/features/conversations/api/node/registry';
 import type {
   ConversationProvider,
@@ -90,6 +96,11 @@ export type TuiConversationProviderDependencies = {
    * the primary sign-in.
    */
   codexAccounts?: CodexAccountLaunchResolver;
+  /**
+   * Oh My Pi accounts: which ChatGPT account an Oh My Pi session prefers. Without it every
+   * session lets Oh My Pi choose.
+   */
+  ompAccounts?: OmpAccountLaunchResolver;
   /** Whether the host is a WSL2 distro on this computer. */
   isWslHost?(host: HostRef): Promise<boolean>;
   /**
@@ -257,9 +268,10 @@ export class TuiConversationProvider implements ConversationProvider {
   }
 
   /**
-   * The session variables for the extra account (Claude or ChatGPT) this session runs under,
-   * with the account's folder brought up to date, or null for the primary account. The folder
-   * is on this computer, so sessions on another host keep that host's own sign-in.
+   * The session variables for the extra account (Claude or ChatGPT) this session runs under
+   * (for Oh My Pi, prefers), with the account's folder or overlay brought up to date, or null for
+   * the primary account. These files are on this computer, so sessions on another host keep that
+   * host's own sign-in.
    */
   private async prepareAccountEnv(
     conversation: Conversation,
@@ -282,6 +294,14 @@ export class TuiConversationProvider implements ConversationProvider {
         if (!launch) return null;
         await accounts.prepare(launch);
         return applyCodexAccountEnv(sessionVars, launch);
+      }
+      case OMP_ACCOUNTS_PROVIDER_ID: {
+        const accounts = this.dependencies.ompAccounts;
+        if (!accounts) return null;
+        const launch = await accounts.resolve(conversation.ompAccountId);
+        if (!launch) return null;
+        await accounts.prepare(launch);
+        return applyOmpAccountEnv(sessionVars, launch, process.env[OMP_CONFIG_FILES_ENV]);
       }
       default:
         return null;

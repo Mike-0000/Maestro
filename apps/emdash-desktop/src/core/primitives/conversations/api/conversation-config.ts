@@ -32,6 +32,14 @@ const claudeAccountIdSchema = z.string().optional();
  */
 const codexAccountIdSchema = z.string().optional();
 
+/**
+ * Which ChatGPT account an Oh My Pi conversation prefers: `'primary'` (Oh My Pi chooses) or an
+ * account's id, stamped at creation. Absent on conversations of other providers and on ones
+ * created before Oh My Pi accounts existed; those run as `'primary'`. Added to version 1 without
+ * a new version for the same reason as `claudeAccountId`.
+ */
+const ompAccountIdSchema = z.string().optional();
+
 const ptyConfigV1 = z.object({
   version: z.literal('1'),
   type: z.literal('pty'),
@@ -42,6 +50,7 @@ const ptyConfigV1 = z.object({
   model: z.string().optional(),
   claudeAccountId: claudeAccountIdSchema,
   codexAccountId: codexAccountIdSchema,
+  ompAccountId: ompAccountIdSchema,
 });
 
 const acpConfigV1 = z.object({
@@ -62,6 +71,7 @@ const acpConfigV1 = z.object({
   collaborationMode: z.string().optional(),
   claudeAccountId: claudeAccountIdSchema,
   codexAccountId: codexAccountIdSchema,
+  ompAccountId: ompAccountIdSchema,
 });
 
 export const conversationConfig = defineVersionedSchema()

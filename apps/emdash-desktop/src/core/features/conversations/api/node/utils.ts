@@ -39,6 +39,7 @@ export function mapConversationRowToConversation(row: ConversationRow): Conversa
     initialQueue: initialQueueFromRow(row),
     ...(config?.claudeAccountId && { claudeAccountId: config.claudeAccountId }),
     ...(config?.codexAccountId && { codexAccountId: config.codexAccountId }),
+    ...(config?.ompAccountId && { ompAccountId: config.ompAccountId }),
     lastInteractedAt: row.lastSessionActivityAt ?? null,
     isInitialConversation: row.isInitialConversation,
     agentStatus: (row.agentStatus as AgentStatus | null) ?? null,

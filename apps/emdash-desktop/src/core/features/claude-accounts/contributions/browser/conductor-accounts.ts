@@ -1,22 +1,13 @@
-import type {
-  MoveClaudeAccountError,
-  MoveCodexAccountError,
-} from '@core/features/conversations/api/claude-account-move';
-import { getCodexAccountsClient } from '../../api/browser/codex-client';
+import type { MoveClaudeAccountError } from '@core/features/conversations/api/claude-account-move';
 import type { ClaudeAccount } from '../../api/types';
 import type { ConversationAccountFields } from '../../browser/account-model';
-import {
-  CLAUDE_ACCOUNTS_UI_COPY,
-  CODEX_ACCOUNTS_UI_COPY,
-  type AccountsUiCopy,
-} from '../../browser/accounts-ui-copy';
+import type { AccountsUiCopy } from '../../browser/accounts-ui-copy';
 import type { ClaudeAccountsStore } from '../../browser/claude-accounts-store';
 import {
   accountChoice,
   claudeAccountContextLines,
   claudeAccountListLines,
   accountDiagnosticsLines,
-  codexDiagnosticsLines,
   fenceDiagnostics,
   type AccountChoice,
 } from '../../browser/conductor-accounts';
@@ -24,29 +15,25 @@ import {
   conversationAccountId,
   moveClaudeAccountErrorCopy,
 } from '../../browser/conversation-move-model';
-import { getClaudeAccountsStore } from './app-stores';
-import { getCodexAccountsStore } from './codex-app-stores';
+import {
+  accountsProvider,
+  accountsProviderOf,
+  type AccountsProviderId,
+  type AnyMoveAccountError,
+} from './accounts-providers';
 
 /**
  * The conductor's view of the connected accounts of each provider that has them (Claude accounts
- * for Claude Code, ChatGPT accounts for Codex): the context lines with each account's usage, the
- * account a name it passes to spawn_agent means, and an agent's diagnostics.
+ * for Claude Code, ChatGPT accounts for Codex and Oh My Pi): the context lines with each account's
+ * usage, the account a name it passes to spawn_agent means, and an agent's diagnostics.
  */
 
-/** A provider whose agents run on accounts. */
-export type AccountsProviderId = 'claude' | 'codex';
-
 function copyFor(providerId: AccountsProviderId): AccountsUiCopy {
-  return providerId === 'codex' ? CODEX_ACCOUNTS_UI_COPY : CLAUDE_ACCOUNTS_UI_COPY;
+  return accountsProvider(providerId).copy;
 }
 
 function storeFor(providerId: AccountsProviderId): ClaudeAccountsStore {
-  return providerId === 'codex' ? getCodexAccountsStore() : getClaudeAccountsStore();
-}
-
-/** The accounts provider of an agent provider, or null when its agents run on no account. */
-export function accountsProviderOf(providerId: string): AccountsProviderId | null {
-  return providerId === 'claude' || providerId === 'codex' ? providerId : null;
+  return accountsProvider(providerId).getStore();
 }
 
 /**
@@ -60,6 +47,11 @@ export function getClaudeAccountContextLines(now: number): string[] {
 /** The same for the ChatGPT accounts a new Codex agent can run on. */
 export function getCodexAccountContextLines(now: number): string[] {
   return accountContextLines('codex', now);
+}
+
+/** The same for the ChatGPT accounts a new Oh My Pi agent can prefer. */
+export function getOmpAccountContextLines(now: number): string[] {
+  return accountContextLines('oh-my-pi', now);
 }
 
 function accountContextLines(providerId: AccountsProviderId, now: number): string[] {
@@ -97,7 +89,7 @@ export function resolveCodexAccountChoice(reference: string): AccountChoice {
 type ChatConversation = ConversationAccountFields;
 
 /**
- * The account a conversation's agent runs on, by its provider (Claude or Codex), or null when it
+ * The account a conversation's agent runs on (for Oh My Pi, prefers), by its provider, or null when it
  * runs on none (another agent) or the accounts are not loaded.
  */
 export function getConversationAccount(conversation: ChatConversation): ClaudeAccount | null {
@@ -143,7 +135,7 @@ export function describeClaudeAccountsForChat(conversation: ChatConversation, no
 
 /** Why a move to another account failed, in a sentence or two, as the move menu words it. */
 export function describeAccountMoveError(
-  error: MoveClaudeAccountError | MoveCodexAccountError,
+  error: AnyMoveAccountError,
   accounts: { target: string; previous: string },
   providerId: AccountsProviderId = 'claude'
 ): string {
@@ -166,14 +158,12 @@ export type DiagnosedConversation = ConversationAccountFields & {
   model?: string;
 };
 
-/** How long the Codex diagnostics may take: main asks the Codex CLI, which has 10 s per call. */
-const CODEX_DIAGNOSE_TIMEOUT_MS = 30_000;
-
 /**
- * An agent's diagnostics as a tool result, fenced as data. For Codex, main reads the account,
- * its limits, the session's rollout and Codex's log (`codexAccounts.diagnose`). For Claude Code,
- * what the renderer already holds: the account, its usage and the session id. Never throws: a
- * failure is reported inside the result, with what the renderer knows.
+ * An agent's diagnostics as a tool result, fenced as data. For Codex and Oh My Pi, main reads the
+ * account, its limits and the session's own records (`codexAccounts.diagnose`,
+ * `ompAccounts.diagnose`). For Claude Code, what the renderer already holds: the account, its
+ * usage and the session id. Never throws: a failure is reported inside the result, with what the
+ * renderer knows.
  */
 export async function describeConversationDiagnostics(
   conversation: DiagnosedConversation,
@@ -181,28 +171,29 @@ export async function describeConversationDiagnostics(
   now: number
 ): Promise<string> {
   const providerId = accountsProviderOf(conversation.providerId);
-  if (providerId === 'codex') {
-    try {
-      const client = await getCodexAccountsClient();
-      const diagnostics = await client.diagnose(
-        { conversationId: conversation.conversationId },
-        { timeoutMs: CODEX_DIAGNOSE_TIMEOUT_MS }
+  if (providerId) {
+    const provider = accountsProvider(providerId);
+    const label = provider.serviceLabel;
+    if (!provider.diagnose) {
+      return fenceDiagnostics(
+        agentName,
+        label,
+        rendererDiagnosticsLines(conversation, providerId, now)
       );
-      return fenceDiagnostics(agentName, 'Codex', codexDiagnosticsLines(diagnostics, now));
+    }
+    try {
+      return fenceDiagnostics(
+        agentName,
+        label,
+        await provider.diagnose(conversation.conversationId, now)
+      );
     } catch (error) {
       const why = error instanceof Error ? error.message : String(error);
-      return fenceDiagnostics(agentName, 'Codex', [
-        `Maestro could not read the Codex diagnostics: ${why.replace(/\s+/g, ' ').slice(0, 300)}`,
-        ...rendererDiagnosticsLines(conversation, 'codex', now),
+      return fenceDiagnostics(agentName, label, [
+        `Maestro could not read the ${label} diagnostics: ${why.replace(/\s+/g, ' ').slice(0, 300)}`,
+        ...rendererDiagnosticsLines(conversation, providerId, now),
       ]);
     }
-  }
-  if (providerId === 'claude') {
-    return fenceDiagnostics(
-      agentName,
-      'Claude Code',
-      rendererDiagnosticsLines(conversation, 'claude', now)
-    );
   }
   return fenceDiagnostics(agentName, conversation.providerId, [
     `This agent runs on no Maestro account (${conversation.providerId}).`,

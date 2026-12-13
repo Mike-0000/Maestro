@@ -9,6 +9,7 @@ import {
 } from '@emdash/core/services/agent-plugins/api/plugins/helpers';
 import { envConfigRoot } from '@emdash/core/services/agent-plugins/api/plugins/helpers';
 import { createNativeAcpBehavior } from '../../helpers/acp-stdio';
+import { ompAuthStatus } from './auth';
 import { icon } from './icon';
 import { OH_MY_PI_EXTENSION_CONTENT } from './plugin-file';
 
@@ -25,6 +26,18 @@ export const plugin = definePlugin(
   {
     acp: {
       kind: 'supported',
+    },
+    auth: {
+      kind: 'supported',
+      methods: [
+        {
+          kind: 'cli-login',
+          id: 'omp-login-openai-codex',
+          name: 'Sign in with ChatGPT',
+          args: ['login', 'openai-codex'],
+          description: 'Open the Oh My Pi ChatGPT sign-in in a terminal.',
+        },
+      ],
     },
     hooks: {
       kind: 'plugin',
@@ -111,6 +124,9 @@ export const provider = registerPluginBehavior(plugin, {
   acp: createNativeAcpBehavior(() => ({
     args: ['acp'],
   })),
+  auth: {
+    checkStatus: ompAuthStatus,
+  },
   prompt: {
     buildCommand: (ctx: CommandContext) =>
       buildStandardCommand(ctx, {

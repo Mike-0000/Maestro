@@ -86,12 +86,58 @@ export function accountIdentityLine(
   return parts.length > 0 ? parts.join(' · ') : 'Signed in';
 }
 
+/**
+ * The prefix of an Oh My Pi account added in Maestro whose sign-in has not been matched to an
+ * Oh My Pi credential yet. Such an account is never offered as a choice.
+ */
+export const PENDING_ACCOUNT_ID_PREFIX = 'pending-';
+
+/** Whether an account is a sign-in still waiting to be matched (Oh My Pi only). */
+export function isPendingAccount(account: Pick<ClaudeAccount, 'id'>): boolean {
+  return account.id.startsWith(PENDING_ACCOUNT_ID_PREFIX);
+}
+
+/** The accounts a form or menu offers as a choice: every account except pending sign-ins. */
+export function choosableAccounts<T extends Pick<ClaudeAccount, 'id'>>(
+  accounts: readonly T[]
+): T[] {
+  return accounts.filter((account) => !isPendingAccount(account));
+}
+
+/**
+ * Whether any real account beyond the built-in primary one is signed in: not the primary
+ * (for Oh My Pi, Automatic) and not a pending sign-in. Oh My Pi's usage indicator waits for one.
+ */
+export function hasExtraSignIn<T extends Pick<ClaudeAccount, 'id' | 'kind'>>(
+  accounts: readonly T[],
+  isSignedIn: (account: T) => boolean
+): boolean {
+  return accounts.some(
+    (account) => account.kind !== 'primary' && !isPendingAccount(account) && isSignedIn(account)
+  );
+}
+
+/**
+ * An account's name as a choice shows it. The built-in primary account reads as the copy's
+ * `primaryDescription` when it has one (Oh My Pi: "Automatic (Oh My Pi chooses)").
+ */
+export function accountChoiceName(
+  account: Pick<ClaudeAccount, 'kind' | 'label'>,
+  copy: Pick<AccountsUiCopy, 'primaryDescription'> = CLAUDE_ACCOUNTS_UI_COPY
+): string {
+  return account.kind === 'primary' && copy.primaryDescription
+    ? copy.primaryDescription
+    : account.label;
+}
+
 /** How an account reads in a compact picker: its name, marked when it is the default. */
 export function accountOptionLabel(
-  account: Pick<ClaudeAccount, 'id' | 'label'>,
-  defaultAccountId: string
+  account: Pick<ClaudeAccount, 'id' | 'kind' | 'label'>,
+  defaultAccountId: string,
+  copy: Pick<AccountsUiCopy, 'primaryDescription'> = CLAUDE_ACCOUNTS_UI_COPY
 ): string {
-  return account.id === defaultAccountId ? `${account.label} (default)` : account.label;
+  const name = accountChoiceName(account, copy);
+  return account.id === defaultAccountId ? `${name} (default)` : name;
 }
 
 /**
@@ -136,7 +182,7 @@ export type AccountPickerState = {
 
 /** Decides whether a new-agent form offers an account choice, and what it sends. */
 export function resolveAccountPicker(input: AccountPickerInput): AccountPickerState {
-  const accounts = input.state?.accounts ?? [];
+  const accounts = choosableAccounts(input.state?.accounts ?? []);
   const defaultId = input.state?.defaultAccountId ?? PRIMARY_CLAUDE_ACCOUNT_ID;
   const providerId = (input.copy ?? CLAUDE_ACCOUNTS_UI_COPY).providerId;
   const visible = input.providerId === providerId && !input.remote && accounts.length > 1;
@@ -153,6 +199,7 @@ export type ConversationAccountFields = {
   providerId: string;
   claudeAccountId?: string;
   codexAccountId?: string;
+  ompAccountId?: string;
 };
 
 /**

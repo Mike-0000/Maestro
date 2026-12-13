@@ -1,9 +1,11 @@
 import { createContext, useContext, type ReactNode } from 'react';
 import { getClaudeAccountsStore } from '../contributions/browser/app-stores';
 import { getCodexAccountsStore } from '../contributions/browser/codex-app-stores';
+import { getOmpAccountsStore } from '../contributions/browser/omp-app-stores';
 import {
   CLAUDE_ACCOUNTS_UI_COPY,
   CODEX_ACCOUNTS_UI_COPY,
+  OMP_ACCOUNTS_UI_COPY,
   type AccountsUiCopy,
 } from './accounts-ui-copy';
 import type { ClaudeAccountsStore } from './claude-accounts-store';
@@ -27,6 +29,11 @@ export const CODEX_ACCOUNTS_UI: AccountsUi = {
   getStore: getCodexAccountsStore,
 };
 
+export const OMP_ACCOUNTS_UI: AccountsUi = {
+  copy: OMP_ACCOUNTS_UI_COPY,
+  getStore: getOmpAccountsStore,
+};
+
 /** Claude by default, so every existing mount shows Claude accounts as before. */
 export const AccountsUiContext = createContext<AccountsUi>(CLAUDE_ACCOUNTS_UI);
 
@@ -38,12 +45,21 @@ export function useAccountsUi(): { copy: AccountsUiCopy; store: ClaudeAccountsSt
 
 /** The accounts of one provider, for code that is handed a provider rather than a context. */
 export function accountsUiFor(providerId: AccountsUiCopy['providerId'] | undefined): AccountsUi {
-  return providerId === 'codex' ? CODEX_ACCOUNTS_UI : CLAUDE_ACCOUNTS_UI;
+  if (providerId === 'codex') return CODEX_ACCOUNTS_UI;
+  if (providerId === 'oh-my-pi') return OMP_ACCOUNTS_UI;
+  return CLAUDE_ACCOUNTS_UI;
 }
 
 /** Renders the shared account components for ChatGPT (Codex) accounts. */
 export function CodexAccountsUiProvider({ children }: { children: ReactNode }) {
   return (
     <AccountsUiContext.Provider value={CODEX_ACCOUNTS_UI}>{children}</AccountsUiContext.Provider>
+  );
+}
+
+/** Renders the shared account components for Oh My Pi's ChatGPT accounts. */
+export function OmpAccountsUiProvider({ children }: { children: ReactNode }) {
+  return (
+    <AccountsUiContext.Provider value={OMP_ACCOUNTS_UI}>{children}</AccountsUiContext.Provider>
   );
 }

@@ -8,6 +8,7 @@ import { log } from '@emdash/shared/logger';
 import { eq } from 'drizzle-orm';
 import { CODEX_ACCOUNTS_PROVIDER_ID } from '@core/features/claude-accounts/api/node/codex-launch';
 import { CLAUDE_ACCOUNTS_PROVIDER_ID } from '@core/features/claude-accounts/api/node/launch';
+import { OMP_ACCOUNTS_PROVIDER_ID } from '@core/features/claude-accounts/api/node/omp-launch';
 import { conversationWireEvents } from '@core/features/conversations/api/node';
 import { conversationEvents } from '@core/features/conversations/api/node/conversation-events';
 import {
@@ -54,6 +55,12 @@ export type ClaudeAccountIdResolver = (explicit?: string) => Promise<string>;
  */
 export type CodexAccountIdResolver = (explicit?: string) => Promise<string>;
 
+/**
+ * The ChatGPT account a new Oh My Pi conversation prefers: the explicit choice when that account
+ * exists, otherwise the current default (which may be Automatic).
+ */
+export type OmpAccountIdResolver = (explicit?: string) => Promise<string>;
+
 export type ConversationWorkspaceIdentityResolver = Readonly<{
   resolve(workspaceId: string): Promise<{ host: HostRef; path: string } | null>;
 }>;
@@ -71,6 +78,7 @@ export async function createConversation(
     recordWorkStarted?: RecordWorkStarted;
     resolveClaudeAccountId?: ClaudeAccountIdResolver;
     resolveCodexAccountId?: CodexAccountIdResolver;
+    resolveOmpAccountId?: OmpAccountIdResolver;
   }
 ): Promise<Conversation> {
   const { db: database, telemetry, withCompensation, runtimes } = dependencies;
@@ -116,6 +124,10 @@ export async function createConversation(
     params.provider === CODEX_ACCOUNTS_PROVIDER_ID
       ? await dependencies.resolveCodexAccountId?.(params.codexAccountId)
       : undefined;
+  const ompAccountId =
+    params.provider === OMP_ACCOUNTS_PROVIDER_ID
+      ? await dependencies.resolveOmpAccountId?.(params.ompAccountId)
+      : undefined;
   const configObj: ConversationConfig =
     conversationType === 'acp'
       ? {
@@ -129,6 +141,7 @@ export async function createConversation(
           ...(initialQueue?.length && { initialQueue }),
           ...(claudeAccountId && { claudeAccountId }),
           ...(codexAccountId && { codexAccountId }),
+          ...(ompAccountId && { ompAccountId }),
         }
       : {
           version: '1',
@@ -138,6 +151,7 @@ export async function createConversation(
           ...(params.initialPrompt && { initialPrompt: params.initialPrompt }),
           ...(claudeAccountId && { claudeAccountId }),
           ...(codexAccountId && { codexAccountId }),
+          ...(ompAccountId && { ompAccountId }),
         };
   const config = configObj;
 

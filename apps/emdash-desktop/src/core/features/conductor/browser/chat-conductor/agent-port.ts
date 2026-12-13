@@ -5,7 +5,12 @@ import type {
 } from '@core/features/canvas/api/browser/stores/canvas-store';
 import { spokenProviderLabel } from '@core/features/canvas/api/provider-names';
 import {
+  accountIdFields,
+  accountsProvider,
   accountsProviderOf,
+  type AccountIdFields,
+} from '@core/features/claude-accounts/contributions/browser/accounts-providers';
+import {
   describeAccountMoveError,
   describeAccountsForChat,
   describeConversationDiagnostics,
@@ -182,6 +187,7 @@ export function createTaskAgentPort(canvas: CanvasStore, taskId: string): TaskAg
       providerId: entry.providerId,
       ...(data?.claudeAccountId ? { claudeAccountId: data.claudeAccountId } : {}),
       ...(data?.codexAccountId ? { codexAccountId: data.codexAccountId } : {}),
+      ...(data?.ompAccountId ? { ompAccountId: data.ompAccountId } : {}),
       ...(data?.sessionId ? { sessionId: data.sessionId } : {}),
       ...(data?.model ? { model: data.model } : {}),
     };
@@ -208,20 +214,18 @@ export function createTaskAgentPort(canvas: CanvasStore, taskId: string): TaskAg
         await sendToAgent(find(chatId) ?? entry, prompt, true);
         return true;
       },
-      // The accounts of the agent's own provider: Claude accounts, or ChatGPT accounts for Codex.
+      // The accounts of the agent's own provider: Claude accounts, or ChatGPT accounts for Codex
+      // and Oh My Pi.
       currentAccount: () => getConversationAccount(conversationOf(entry)),
       resolveAccount: (reference) =>
         resolveAccountChoice(accountsProviderOf(entry.providerId) ?? 'claude', reference),
       move: async (accountId, followUpPrompt) => {
-        const client = await getConversationsClient();
         const move = {
           conversationId: chatId,
           accountId,
           ...(followUpPrompt ? { followUpPrompt } : {}),
         };
-        return entry.providerId === 'codex'
-          ? client.moveCodexAccount(move, { timeoutMs: 0 })
-          : client.moveClaudeAccount(move, { timeoutMs: 0 });
+        return accountsProvider(accountsProviderOf(entry.providerId) ?? 'claude').move(move);
       },
       describeMoveError: (error, target, previous) =>
         describeAccountMoveError(
@@ -400,21 +404,18 @@ export function createTaskAgentPort(canvas: CanvasStore, taskId: string): TaskAg
         );
       }
       const providerId = match?.id ?? (await resolveProviderId(input.provider));
-      // An account of the new agent's own provider: Claude, or ChatGPT for Codex.
-      let accountIds: { claudeAccountId?: string; codexAccountId?: string } = {};
+      // An account of the new agent's own provider: Claude, or ChatGPT for Codex and Oh My Pi.
+      let accountIds: AccountIdFields = {};
       if (input.account) {
         const accounts = accountsProviderOf(providerId);
         if (!accounts) {
           throw new Error(
-            `Only Claude Code and Codex agents run on an account, and "${providerId}" is neither. Leave account out.`
+            `Only Claude Code, Codex and Oh My Pi agents run on an account, and "${providerId}" is none of them. Leave account out.`
           );
         }
         const choice = resolveAccountChoice(accounts, input.account);
         if (!choice.ok) throw new Error(choice.message);
-        accountIds =
-          accounts === 'codex'
-            ? { codexAccountId: choice.account.id }
-            : { claudeAccountId: choice.account.id };
+        accountIds = accountIdFields(accounts, choice.account.id);
       }
       const result = await addAgentChat({
         projectId: first.projectId,

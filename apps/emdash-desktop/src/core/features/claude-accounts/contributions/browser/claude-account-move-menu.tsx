@@ -4,7 +4,11 @@ import { observer } from 'mobx-react-lite';
 import { useEffect } from 'react';
 import { getConversationsClient } from '@core/features/conversations/api/browser/client';
 import { useOpenModal } from '@core/manifests/browser/modal-api';
-import { accountOptionLabel } from '../../browser/account-model';
+import {
+  accountChoiceName,
+  accountOptionLabel,
+  choosableAccounts,
+} from '../../browser/account-model';
 import { useAccountsUi } from '../../browser/accounts-ui';
 import type { AccountsUiCopy } from '../../browser/accounts-ui-copy';
 import {
@@ -19,6 +23,7 @@ type MoveMenuConversation = {
   providerId: string;
   claudeAccountId?: string;
   codexAccountId?: string;
+  ompAccountId?: string;
 };
 
 /** Moves a conversation to another account and reports how it went in a toast. */
@@ -34,7 +39,9 @@ async function moveConversation(
     const result =
       copy.providerId === 'codex'
         ? await client.moveCodexAccount(input)
-        : await client.moveClaudeAccount(input);
+        : copy.providerId === 'oh-my-pi'
+          ? await client.moveOmpAccount(input)
+          : await client.moveClaudeAccount(input);
     if (result.success) {
       toast(`Continued on ${target.label}`);
       return;
@@ -84,11 +91,13 @@ export const ClaudeAccountMoveSubmenu = observer(function ClaudeAccountMoveSubme
 
   if (!state || !visible) return null;
   const currentId = conversationAccountId(state, conversation, copy);
-  const previousLabel = store.account(currentId)?.label ?? 'its previous account';
+  const current = store.account(currentId);
+  const previousLabel = current ? accountChoiceName(current, copy) : 'its previous account';
 
   const choose = async (accountId: string) => {
-    const target = store.account(accountId);
-    if (!target || accountId === currentId) return;
+    const account = store.account(accountId);
+    if (!account || accountId === currentId) return;
+    const target = { id: account.id, label: accountChoiceName(account, copy) };
     if (working) {
       const outcome = await openConfirm({
         title: `Continue on ${target.label}?`,
@@ -113,10 +122,10 @@ export const ClaudeAccountMoveSubmenu = observer(function ClaudeAccountMoveSubme
             value={currentId}
             onValueChange={(value) => void choose(String(value))}
           >
-            {store.accounts.map((account) => {
+            {choosableAccounts(store.accounts).map((account) => {
               const signedIn = store.isSignedIn(account);
               const usage = accountUsageSummary(store.usage.get(account.id));
-              const label = accountOptionLabel(account, store.defaultAccountId);
+              const label = accountOptionLabel(account, store.defaultAccountId, copy);
               return (
                 <DropdownMenu.RadioItem
                   key={account.id}

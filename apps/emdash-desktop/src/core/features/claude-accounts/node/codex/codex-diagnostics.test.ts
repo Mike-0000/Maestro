@@ -120,7 +120,7 @@ describe('diagnoseCodexConversation', () => {
     expect(result.account).toEqual({
       id: 'work',
       label: 'Work',
-      email: 'work@example.com',
+      email: 'wo***@example.com',
       plan: 'pro',
       signedIn: true,
       authMode: 'chatgpt',

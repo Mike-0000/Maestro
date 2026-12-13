@@ -56,6 +56,19 @@ export type MoveCodexAccountError =
   /** Only Codex conversations have a ChatGPT account. */
   | { type: 'not-codex-conversation' };
 
+/**
+ * Moves a local Oh My Pi conversation to another preferred ChatGPT account. Same shape as the
+ * Claude move.
+ */
+export type MoveOmpAccountInput = MoveClaudeAccountInput;
+
+export type MoveOmpAccountResult = MoveClaudeAccountResult;
+
+export type MoveOmpAccountError =
+  | Exclude<MoveClaudeAccountError, { type: 'not-claude-conversation' }>
+  /** Only Oh My Pi conversations have an Oh My Pi account. */
+  | { type: 'not-omp-conversation' };
+
 /** What a completed move reports, to the accounts event stream among others. */
 export type ClaudeAccountMoved = {
   conversationId: string;

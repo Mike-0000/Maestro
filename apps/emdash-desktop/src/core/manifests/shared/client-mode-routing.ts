@@ -54,6 +54,7 @@ export const clientModeRouting = {
   agentAddons: FORWARD,
   claudeAccounts: FORWARD,
   codexAccounts: FORWARD,
+  ompAccounts: FORWARD,
   clientProfiles: {
     ...LOCAL,
     note: "Profiles of this computer; the page is hidden in client mode and the client's stub has none.",

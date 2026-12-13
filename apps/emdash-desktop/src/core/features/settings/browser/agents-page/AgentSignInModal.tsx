@@ -7,6 +7,7 @@ import { Terminal } from '@xterm/xterm';
 import { reaction } from 'mobx';
 import { useEffect, useRef, useState } from 'react';
 import { AcpAuthLoginBinding } from '@core/features/agents/api/browser/auth-login-binding';
+import { checkOmpAccountSignIn } from '@core/features/claude-accounts/contributions/browser/omp-sign-in-check';
 import {
   checkClaudeAccountSignIn,
   checkCodexAccountSignIn,
@@ -46,7 +47,15 @@ export type AgentSignInModalArgs = {
   claudeAccount?: { id: string; label: string };
   /** The same for a ChatGPT account of Codex. Not set together with `claudeAccount`. */
   codexAccount?: { id: string; label: string };
+  /**
+   * The same for a ChatGPT account of Oh My Pi. Oh My Pi keeps every sign-in in one store, so
+   * the sign-in itself names no account; the account only decides when the dialog finishes.
+   */
+  ompAccount?: { id: string; label: string };
 };
+
+/** Whose account an account sign-in is for. */
+type AccountSignInProvider = 'claude' | 'codex' | 'oh-my-pi';
 
 /** Where an account sign-in stands once its terminal is up. */
 type AccountSignInPhase =
@@ -75,14 +84,21 @@ export function AgentSignInModal({
   host,
   claudeAccount,
   codexAccount,
+  ompAccount,
 }: AgentSignInModalArgs) {
   const modal = useModalController('agentSignInModal');
   const machineName = useMachineName(host);
   const [error, setError] = useState<string | null>(null);
   const [ready, setReady] = useState(false);
-  // One account sign-in at most: a Claude account, else a ChatGPT one.
-  const accountIsCodex = claudeAccount === undefined && codexAccount !== undefined;
-  const signInAccount = claudeAccount ?? codexAccount;
+  // One account sign-in at most: a Claude account, else a Codex one, else an Oh My Pi one.
+  const accountProvider: AccountSignInProvider = claudeAccount
+    ? 'claude'
+    : codexAccount
+      ? 'codex'
+      : ompAccount
+        ? 'oh-my-pi'
+        : 'claude';
+  const signInAccount = claudeAccount ?? codexAccount ?? ompAccount;
   const claudeAccountId = signInAccount?.id;
   const claudeAccountLabel = signInAccount?.label;
   const [accountPhase, setAccountPhase] = useState<AccountSignInPhase>({ kind: 'terminal' });
@@ -184,7 +200,11 @@ export function AgentSignInModal({
       methodId,
       terminal,
       initialDims: measuredDims ?? undefined,
-      ...(accountIsCodex ? { codexAccountId: claudeAccountId } : { claudeAccountId }),
+      ...(accountProvider === 'codex'
+        ? { codexAccountId: claudeAccountId }
+        : accountProvider === 'oh-my-pi'
+          ? {}
+          : { claudeAccountId }),
     }).then(
       (binding) => {
         if (disposed) {
@@ -213,7 +233,7 @@ export function AgentSignInModal({
       bindingRef.current = null;
       terminal.dispose();
     };
-  }, [host, methodId, providerId, claudeAccountId, accountIsCodex, attempt]);
+  }, [host, methodId, providerId, claudeAccountId, accountProvider, attempt]);
 
   useEffect(() => {
     const binding = bindingRef.current;
@@ -237,12 +257,15 @@ export function AgentSignInModal({
         // Also clears the published exit, so the next login starts clean.
         void binding.dispose();
         if (bindingRef.current === binding) bindingRef.current = null;
-        const check = accountIsCodex
-          ? await checkCodexAccountSignIn(claudeAccountId)
-          : await checkClaudeAccountSignIn(claudeAccountId);
+        const check =
+          accountProvider === 'codex'
+            ? await checkCodexAccountSignIn(claudeAccountId)
+            : accountProvider === 'oh-my-pi'
+              ? await checkOmpAccountSignIn(claudeAccountId)
+              : await checkClaudeAccountSignIn(claudeAccountId);
         if (stopped) return;
         if (check.kind === 'signed-in') {
-          const fallbackLabel = accountIsCodex ? 'ChatGPT account' : 'Claude account';
+          const fallbackLabel = accountProvider === 'claude' ? 'Claude account' : 'ChatGPT account';
           toast.success(`${claudeAccountLabel ?? fallbackLabel} is signed in`, {
             description: check.email,
           });
@@ -280,7 +303,7 @@ export function AgentSignInModal({
       },
       { fireImmediately: true }
     );
-  }, [ready, claudeAccountId, claudeAccountLabel, accountIsCodex]);
+  }, [ready, claudeAccountId, claudeAccountLabel, accountProvider]);
 
   const retryAccountSignIn = () => {
     setReady(false);

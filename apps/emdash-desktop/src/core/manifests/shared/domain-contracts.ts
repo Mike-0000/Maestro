@@ -10,6 +10,10 @@ import {
   codexAccountsDomain,
 } from '@core/features/claude-accounts/api/codex-contract';
 import {
+  ompAccountsContract,
+  ompAccountsDomain,
+} from '@core/features/claude-accounts/api/omp-contract';
+import {
   clientProfilesContract,
   clientProfilesDomain,
 } from '@core/features/client-profiles/api/contract';
@@ -89,6 +93,7 @@ export const desktopDomainContracts = {
   [agentAddonsDomain]: agentAddonsContract,
   [claudeAccountsDomain]: claudeAccountsContract,
   [codexAccountsDomain]: codexAccountsContract,
+  [ompAccountsDomain]: ompAccountsContract,
   [clientProfilesDomain]: clientProfilesContract,
   [terminalsDomain]: terminalsContract,
   [mementosDomain]: mementosWireContract,

@@ -267,6 +267,7 @@ export async function prepareCreateTask(
             ...(ic.model && { model: ic.model }),
             ...(ic.claudeAccountId && { claudeAccountId: ic.claudeAccountId }),
             ...(ic.codexAccountId && { codexAccountId: ic.codexAccountId }),
+            ...(ic.ompAccountId && { ompAccountId: ic.ompAccountId }),
           }
         : {
             version: '1',
@@ -276,6 +277,7 @@ export async function prepareCreateTask(
             ...(ic.model && { model: ic.model }),
             ...(ic.claudeAccountId && { claudeAccountId: ic.claudeAccountId }),
             ...(ic.codexAccountId && { codexAccountId: ic.codexAccountId }),
+            ...(ic.ompAccountId && { ompAccountId: ic.ompAccountId }),
           };
     if (conversationWorkspacePath === null) {
       return err({

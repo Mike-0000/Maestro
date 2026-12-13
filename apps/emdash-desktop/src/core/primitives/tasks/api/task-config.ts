@@ -28,6 +28,8 @@ const v1Schema = z.object({
       claudeAccountId: z.string().optional(),
       /** Codex only: the ChatGPT account to run under, like `claudeAccountId`. */
       codexAccountId: z.string().optional(),
+      /** Oh My Pi only: the ChatGPT account to prefer, like `claudeAccountId`. */
+      ompAccountId: z.string().optional(),
       type: z.enum(['pty', 'acp']).optional(),
     })
     .optional(),

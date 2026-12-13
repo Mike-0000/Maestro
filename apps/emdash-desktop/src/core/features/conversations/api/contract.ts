@@ -40,6 +40,8 @@ import {
   type MoveClaudeAccountResult,
   type MoveCodexAccountError,
   type MoveCodexAccountResult,
+  type MoveOmpAccountError,
+  type MoveOmpAccountResult,
 } from './claude-account-move';
 
 const conversationKey = z.object({ conversationId: z.string() });
@@ -251,6 +253,19 @@ export const conversationsContract = defineContract({
     }),
     data: z.custom<MoveCodexAccountResult>(),
     error: z.custom<MoveCodexAccountError>(),
+  }),
+  /**
+   * Moves a local Oh My Pi conversation to another preferred ChatGPT account, the same way as
+   * `moveClaudeAccount`. Emits `ompAccounts.events` `conversation-moved` with reason `manual`.
+   */
+  moveOmpAccount: fallible({
+    input: z.object({
+      conversationId: z.string().min(1),
+      accountId: z.string().min(1),
+      followUpPrompt: z.string().trim().min(1).max(MAX_CLAUDE_MOVE_FOLLOW_UP_LENGTH).optional(),
+    }),
+    data: z.custom<MoveOmpAccountResult>(),
+    error: z.custom<MoveOmpAccountError>(),
   }),
   getConversationsForTask: procedure({
     input: z.object({ projectId: z.string(), taskId: z.string() }),

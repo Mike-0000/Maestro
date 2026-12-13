@@ -12,6 +12,7 @@ import { automationsViewDef } from '@core/features/automations/contributions/vie
 import { canvasViewDef } from '@core/features/canvas/contributions/views';
 import { ClaudeUsageIndicator } from '@core/features/claude-accounts/contributions/browser/claude-usage-indicator';
 import { CodexUsageIndicator } from '@core/features/claude-accounts/contributions/browser/codex-usage-indicator';
+import { OmpUsageIndicator } from '@core/features/claude-accounts/contributions/browser/omp-usage-indicator';
 import { clientsViewDef } from '@core/features/client-profiles/contributions/views';
 import { ConductorOwnershipLine } from '@core/features/conductor/contributions/browser/conductor-ownership-line';
 import { settingsViewDef } from '@core/features/settings/contributions/views';
@@ -127,6 +128,7 @@ export const LeftSidebar: React.FC = observer(function LeftSidebar() {
             <CodexUsageIndicator
               trigger={<SidebarMenuButton className="w-full justify-between" />}
             />
+            <OmpUsageIndicator trigger={<SidebarMenuButton className="w-full justify-between" />} />
             <SidebarMenuButton
               isActive={isCurrentView(currentView, 'settings')}
               onClick={() => navigate(settingsViewDef())}
