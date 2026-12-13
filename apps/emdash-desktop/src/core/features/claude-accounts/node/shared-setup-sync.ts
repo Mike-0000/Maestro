@@ -44,7 +44,7 @@ type ItemState = { primary: string | null; account: string | null };
 type SyncState = Record<string, ItemState>;
 
 /** One synced thing, seen as a text on each side (null when that side has none). */
-type SyncItem = {
+export type SyncItem = {
   name: string;
   readPrimary(): Promise<string | null>;
   readAccount(): Promise<string | null>;
@@ -71,12 +71,24 @@ export type SharedSetupPaths = {
 
 /** Syncs every item. A failure or conflict in one is reported and does not stop the others. */
 export async function syncSharedSetup(fs: SyncFs, paths: SharedSetupPaths): Promise<SyncSkip[]> {
+  return syncItemsWithState(fs, path.join(paths.accountDir, SYNC_STATE_FILE), syncItems(fs, paths));
+}
+
+/**
+ * The sync engine: syncs each item against what `stateFile` recorded when the two sides last
+ * matched, and records the new state. A failure or conflict in one item is reported and does
+ * not stop the others. Used by the Claude setup above and by the Codex accounts.
+ */
+export async function syncItemsWithState(
+  fs: SyncFs,
+  stateFile: string,
+  items: readonly SyncItem[]
+): Promise<SyncSkip[]> {
   const skipped: SyncSkip[] = [];
-  const stateFile = path.join(paths.accountDir, SYNC_STATE_FILE);
   const state = await readState(fs, stateFile);
   const next: SyncState = { ...state };
 
-  for (const item of syncItems(fs, paths)) {
+  for (const item of items) {
     try {
       const result = await syncItem(item, state[item.name]);
       if (result === 'conflict') skipped.push({ name: item.name, reason: CONFLICT_REASON });
@@ -166,51 +178,61 @@ function syncDirection(
   return settled() ? 'to-account' : 'conflict';
 }
 
-function syncItems(fs: SyncFs, paths: SharedSetupPaths): SyncItem[] {
-  const textFingerprint = (text: string | null) => (text === null ? null : sha256(text));
-  const fileItem = (
-    name: string
-  ): Pick<
-    SyncItem,
-    'name' | 'readPrimary' | 'readAccount' | 'fingerprint' | 'writePrimary' | 'writeAccount'
-  > => {
-    const primaryFile = path.join(paths.primaryDir, name);
-    const accountFile = path.join(paths.accountDir, name);
-    let primaryRead: string | null = null;
-    let accountRead: string | null = null;
-    return {
-      name,
-      readPrimary: async () => (primaryRead = await readText(fs, primaryFile)),
-      readAccount: async () => {
-        // A link here could lead back into the primary setup; it is detached, not followed.
-        if ((await lstatOrNull(fs, accountFile))?.isSymbolicLink()) await fs.unlink(accountFile);
-        return (accountRead = await readText(fs, accountFile));
-      },
-      fingerprint: textFingerprint,
-      writePrimary: async (text) => {
-        await fs.mkdir(paths.primaryDir, { recursive: true });
-        await replaceFile(fs, primaryFile, text, primaryRead);
-        primaryRead = text;
-      },
-      writeAccount: async (text) => {
-        if (text === null) await removeUnchanged(fs, accountFile, accountRead);
-        else await replaceFile(fs, accountFile, text, accountRead);
-        accountRead = text;
-      },
-    };
+/** The file-handling half of a sync item: reading, writing and fingerprinting the text. */
+export type SyncFileItem = Pick<
+  SyncItem,
+  'name' | 'readPrimary' | 'readAccount' | 'fingerprint' | 'writePrimary' | 'writeAccount'
+>;
+
+/**
+ * A file named `name` in both directories. Writes go through a temporary file and a rename and
+ * are refused when the file changed since it was read; a link in the account's place is
+ * detached, never followed.
+ */
+export function fileItem(
+  fs: SyncFs,
+  name: string,
+  dirs: { primaryDir: string; accountDir: string }
+): SyncFileItem {
+  const primaryFile = path.join(dirs.primaryDir, name);
+  const accountFile = path.join(dirs.accountDir, name);
+  let primaryRead: string | null = null;
+  let accountRead: string | null = null;
+  return {
+    name,
+    readPrimary: async () => (primaryRead = await readText(fs, primaryFile)),
+    readAccount: async () => {
+      // A link here could lead back into the primary setup; it is detached, not followed.
+      if ((await lstatOrNull(fs, accountFile))?.isSymbolicLink()) await fs.unlink(accountFile);
+      return (accountRead = await readText(fs, accountFile));
+    },
+    fingerprint: (text) => (text === null ? null : sha256(text)),
+    writePrimary: async (text) => {
+      await fs.mkdir(dirs.primaryDir, { recursive: true });
+      await replaceFile(fs, primaryFile, text, primaryRead);
+      primaryRead = text;
+    },
+    writeAccount: async (text) => {
+      if (text === null) await removeUnchanged(fs, accountFile, accountRead);
+      else await replaceFile(fs, accountFile, text, accountRead);
+      accountRead = text;
+    },
   };
+}
+
+function syncItems(fs: SyncFs, paths: SharedSetupPaths): SyncItem[] {
   const identity = (primary: string | null) => primary;
 
   return [
     {
-      ...fileItem('CLAUDE.md'),
+      ...fileItem(fs, 'CLAUDE.md', paths),
       toAccount: identity,
       legacyToAccount: identity,
       toPrimary: (account) => account,
       same: (left, right) => left === right,
     },
     {
-      ...fileItem('settings.json'),
+      ...fileItem(fs, 'settings.json', paths),
       toAccount: accountSettingsFrom,
       legacyToAccount: (primary, account) =>
         accountSettingsFrom(primary, account, { keepSignIn: true }),

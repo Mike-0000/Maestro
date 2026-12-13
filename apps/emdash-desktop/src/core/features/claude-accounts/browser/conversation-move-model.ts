@@ -1,13 +1,18 @@
-import type { MoveClaudeAccountError } from '@core/features/conversations/api/claude-account-move';
+import type {
+  MoveClaudeAccountError,
+  MoveCodexAccountError,
+} from '@core/features/conversations/api/claude-account-move';
 import {
   PRIMARY_CLAUDE_ACCOUNT_ID,
   type ClaudeAccountsState,
   type ClaudeAccountUsage,
 } from '../api/types';
-import { CLAUDE_PROVIDER_ID } from './account-model';
+import type { ConversationAccountFields } from './account-model';
+import { CLAUDE_ACCOUNTS_UI_COPY, type AccountsUiCopy } from './accounts-ui-copy';
 import { formatUsagePercent } from './usage-model';
 
-type ConversationAccountInput = { providerId: string; claudeAccountId?: string };
+type ConversationAccountInput = ConversationAccountFields;
+type MoveCopy = Pick<AccountsUiCopy, 'providerId' | 'providerName' | 'accountField'>;
 
 /**
  * The id of the account a conversation runs under: the one recorded, `primary` when none is
@@ -15,9 +20,10 @@ type ConversationAccountInput = { providerId: string; claudeAccountId?: string }
  */
 export function conversationAccountId(
   state: ClaudeAccountsState,
-  conversation: ConversationAccountInput
+  conversation: ConversationAccountInput,
+  copy: MoveCopy = CLAUDE_ACCOUNTS_UI_COPY
 ): string {
-  const recorded = conversation.claudeAccountId ?? PRIMARY_CLAUDE_ACCOUNT_ID;
+  const recorded = conversation[copy.accountField] ?? PRIMARY_CLAUDE_ACCOUNT_ID;
   return state.accounts.some((account) => account.id === recorded)
     ? recorded
     : state.defaultAccountId;
@@ -30,10 +36,11 @@ export function conversationAccountId(
 export function canMoveConversationAccount(
   state: ClaudeAccountsState | null,
   conversation: ConversationAccountInput,
-  options: { remote: boolean }
+  options: { remote: boolean },
+  copy: MoveCopy = CLAUDE_ACCOUNTS_UI_COPY
 ): boolean {
   if (!state || state.accounts.length < 2) return false;
-  return conversation.providerId === CLAUDE_PROVIDER_ID && !options.remote;
+  return conversation.providerId === copy.providerId && !options.remote;
 }
 
 /** `weekly 46% · 5-hour 12%`, or null when no usage is known for the account. */
@@ -49,15 +56,17 @@ export function accountUsageSummary(usage: ClaudeAccountUsage | undefined): stri
 
 /** What a failed move reports: a headline, and a sentence on why when there is one. */
 export function moveClaudeAccountErrorCopy(
-  error: MoveClaudeAccountError,
-  accounts: { target: string; previous: string }
+  error: MoveClaudeAccountError | MoveCodexAccountError,
+  accounts: { target: string; previous: string },
+  copy: MoveCopy = CLAUDE_ACCOUNTS_UI_COPY
 ): { title: string; description?: string } {
   const title = `Couldn't continue on ${accounts.target}`;
   switch (error.type) {
     case 'conversation-not-found':
       return { title, description: 'This conversation no longer exists.' };
     case 'not-claude-conversation':
-      return { title, description: 'Only Claude Code conversations run on an account.' };
+    case 'not-codex-conversation':
+      return { title, description: `Only ${copy.providerName} conversations run on an account.` };
     case 'not-local':
       return { title, description: 'Accounts only apply to conversations on this computer.' };
     case 'unsupported':

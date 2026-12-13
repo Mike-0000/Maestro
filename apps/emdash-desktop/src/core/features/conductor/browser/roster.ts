@@ -6,7 +6,15 @@ import type {
 } from '@core/features/canvas/api/browser/stores/canvas-store';
 import { GATHER_LABELS } from '@core/features/canvas/api/canvas-desks';
 import { spokenProviderLabel } from '@core/features/canvas/api/provider-names';
-import { getClaudeAccountContextLines } from '@core/features/claude-accounts/contributions/browser/conductor-accounts';
+import {
+  getClaudeAccountContextLines,
+  getCodexAccountContextLines,
+} from '@core/features/claude-accounts/contributions/browser/conductor-accounts';
+import {
+  getConversationClaudeAccountLabel,
+  getConversationCodexAccountLabel,
+} from '@core/features/claude-accounts/contributions/browser/conversation-account';
+import { conversationRegistry } from '@core/features/conversations/api/browser/stores/conversation-registry';
 import { VOICE_NAME_HINTS } from '@core/features/voice/api/name-fixups';
 import { subAgentCount } from '@core/primitives/agents/api';
 import type { CompletionReport } from '@core/primitives/agents/api/completion-report';
@@ -196,6 +204,33 @@ function formerNames(canvas: CanvasStore, entry: AgentTileEntry): string[] {
     .filter((name) => normalizeSpoken(name) !== title && isSoleName(canvas, entry, name));
 }
 
+/**
+ * The account an agent runs on, as its line names it ("ChatGPT account Work"), or null when there
+ * is nothing to choose between: another agent, a single account, or the accounts not loaded.
+ */
+function accountOf(entry: AgentTileEntry): string | null {
+  if (entry.providerId !== 'claude' && entry.providerId !== 'codex') return null;
+  try {
+    const data = conversationRegistry
+      .get(entry.taskId)
+      ?.conversations.get(entry.conversationId)?.data;
+    const fields = {
+      providerId: entry.providerId,
+      claudeAccountId: data?.claudeAccountId,
+      codexAccountId: data?.codexAccountId,
+    };
+    const label =
+      entry.providerId === 'codex'
+        ? getConversationCodexAccountLabel(fields)
+        : getConversationClaudeAccountLabel(fields);
+    if (!label) return null;
+    return `${entry.providerId === 'codex' ? 'ChatGPT' : 'Claude'} account ${label}`;
+  } catch {
+    // The accounts store is not up (early startup, or a test without app stores).
+    return null;
+  }
+}
+
 /** What the per-turn context says about one agent. */
 export function agentFact(
   canvas: CanvasStore,
@@ -215,6 +250,7 @@ export function agentFact(
     entry.linesAdded || entry.linesDeleted
       ? `+${entry.linesAdded}/-${entry.linesDeleted} lines`
       : undefined;
+  const account = accountOf(entry);
   return {
     name,
     providerLabel: spokenProviderLabel(entry.providerId),
@@ -230,6 +266,7 @@ export function agentFact(
     ...(desk ? { desk: canvas.windowName(desk) } : {}),
     ...(focusedId === entry.conversationId ? { focused: true } : {}),
     ...(diff ? { diff } : {}),
+    ...(account ? { account } : {}),
   };
 }
 
@@ -637,6 +674,7 @@ export function buildContext(
     }`
   );
   lines.push(...getClaudeAccountContextLines(now));
+  lines.push(...getCodexAccountContextLines(now));
   lines.push(...canvasLines(canvas, onCanvas));
   lines.push(...extra);
   return lines.join('\n');

@@ -1,11 +1,27 @@
+import nodeFs from 'node:fs/promises';
+import { hostRefFromParts, isLocalHostRef } from '@emdash/core/primitives/host/api';
+import { eq } from 'drizzle-orm';
 import { providerTokenRegistry } from '@core/features/account/api/node/provider-token-registry';
 import type { EmdashAccountService } from '@core/features/account/node/services/emdash-account-service';
+import { CODEX_ACCOUNTS_PROVIDER_ID } from '@core/features/claude-accounts/api/node/codex-launch';
+import {
+  diagnoseCodexConversation,
+  type DiagnosedConversation,
+} from '@core/features/claude-accounts/node/codex/codex-diagnostics';
+import { codexAccountsEvents } from '@core/features/claude-accounts/node/codex/codex-event-host';
+import { readCodexLogLines } from '@core/features/claude-accounts/node/codex/codex-log-reader';
+import { createCodexLimitLine } from '@core/features/claude-accounts/node/codex/codex-usage-limit';
 import { claudeAccountsEvents } from '@core/features/claude-accounts/node/event-host';
 import { createClaudeLimitSwitchService } from '@core/features/claude-accounts/node/limit-switch-service';
-import type { ClaudeAccountMover } from '@core/features/conversations/node/claude-account-move';
+import { conversationRegistryTable } from '@core/features/conversations/api/node/registry';
+import type {
+  ClaudeAccountMover,
+  CodexAccountMover,
+} from '@core/features/conversations/node/claude-account-move';
 import {
   createClaudeAccountMoveRuntime,
   createClaudeConversationSignals,
+  createCodexAccountMoveRuntime,
 } from '@core/features/conversations/node/claude-account-move-runtime';
 import { createConversationRuntimeTargetResolver } from '@core/features/conversations/node/wire-controller';
 import { GitHubAuthServerAdapter } from '@core/features/github/node/accounts/github-auth-server-adapter';
@@ -82,6 +98,7 @@ export function createDesktopWireOptions(
     runtimes,
     localUpdates
   );
+  const codexAccountMoves = createCodexAccountSwitching(database, services, runtimes, localUpdates);
   return {
     terminalFileSources,
     accountService: services.account,
@@ -95,6 +112,10 @@ export function createDesktopWireOptions(
     claudeAccounts: services.claudeAccounts,
     claudeUsage: services.claudeUsage,
     claudeAccountMoves,
+    codexAccounts: services.codexAccounts,
+    codexUsage: services.codexUsage,
+    codexAccountMoves,
+    codexDiagnostics: createCodexDiagnostics(database, services),
     localUpdates,
     browserOperations,
     sessionMcpServers: resolveAgentSessionMcpServers,
@@ -256,4 +277,144 @@ function createClaudeAccountSwitching(
     limitSwitch.dispose();
   });
   return mover;
+}
+
+/**
+ * The ChatGPT (Codex) counterpart of {@link createClaudeAccountSwitching}: the mover behind
+ * `conversations.moveCodexAccount` and a second limit-switch instance, fed the same agent events,
+ * that handles only Codex conversations and reads Codex's own limit signals.
+ */
+function createCodexAccountSwitching(
+  database: DatabaseBundle,
+  services: ServicesBundle,
+  runtimes: DesktopRuntimes,
+  localUpdates: ReturnType<typeof createLocalUpdateService>
+): CodexAccountMover {
+  const { codexAccounts, providerSettings } = services;
+  const accounts = {
+    list: () => codexAccounts.list(),
+    resolveAccountId: (explicit?: string) => codexAccounts.resolveAccountId(explicit),
+    // Cached answers (a minute) are enough here: the switch has just forced a refresh.
+    hasFreshUsage: async (accountId: string) =>
+      (await services.codexUsage.usage({ accountId }))[0]?.status === 'fresh',
+    resolve: (accountId: string | undefined) => codexAccounts.resolve(accountId),
+    prepare: (launch: Parameters<typeof codexAccounts.prepare>[0]) => codexAccounts.prepare(launch),
+  };
+  const mover = createCodexAccountMoveRuntime({
+    db: database.db,
+    runtimes: runtimes.broker,
+    hostIsReachable: services.hostIsReachable,
+    projects: services.projects,
+    taskSessions: services.taskSessions,
+    // The same launch the conversations controller builds, so a moved session starts as any other.
+    resolveTarget: createConversationRuntimeTargetResolver({
+      db: database.db,
+      workspaceIdentity: database.workspaceIdentity,
+      getProviderEnv: async (providerId) => (await providerSettings.getItem(providerId))?.env,
+      sessionLaunchContexts: services.sessionLaunchContexts,
+      getSessionMcpServers: resolveAgentSessionMcpServers,
+      codexAccounts: accounts,
+    }),
+    codexAccounts: accounts,
+    getProviderConfig: (providerId) => providerSettings.getItem(providerId),
+    recordWorkStarted: localUpdates.recordWorkStarted,
+    recordInputSubmitted: localUpdates.recordInputSubmitted,
+    onMoved: (moved) =>
+      codexAccountsEvents.emit(undefined, { type: 'conversation-moved', ...moved }),
+    logger: log,
+  });
+  const signals = createClaudeConversationSignals(runtimes.broker);
+  const terminalTail = (conversationId: string) =>
+    signals.terminalTail(conversationId).catch(() => null);
+  const lastChatReply = (conversationId: string) =>
+    signals.lastChatReply(conversationId).catch(() => null);
+  const limitSwitch = createClaudeLimitSwitchService({
+    enabled: () => codexAccounts.autoSwitchOnLimit(),
+    accounts: () => codexAccounts.list(),
+    usage: (input) => services.codexUsage.usage(input),
+    describe: (conversationId) => mover.describe(conversationId),
+    terminalTail,
+    lastChatReply,
+    move: (input) => mover.move(input),
+    emit: (event) => codexAccountsEvents.emit(undefined, event),
+    logger: log,
+    now: () => Date.now(),
+    providerId: CODEX_ACCOUNTS_PROVIDER_ID,
+    limitLine: createCodexLimitLine({
+      sessionsHome: services.codexPrimaryHome,
+      threadId: async (conversationId) =>
+        (await describeCodexConversation(database, conversationId))?.sessionId ?? null,
+      terminalTail,
+      lastChatReply,
+    }),
+  });
+  const unsubscribe = agentStatusService.on('agent:event', (event) =>
+    limitSwitch.handleAgentEvent(event)
+  );
+  appScope.add(() => {
+    unsubscribe();
+    limitSwitch.dispose();
+  });
+  return mover;
+}
+
+/** `codexAccounts.diagnose`: the diagnostics ports against the real accounts, CLI and files. */
+function createCodexDiagnostics(
+  database: DatabaseBundle,
+  services: ServicesBundle
+): DesktopControllerOptions['codexDiagnostics'] {
+  const { codexAccounts, codexUsage, codexCli } = services;
+  return (input) =>
+    diagnoseCodexConversation(input, {
+      describeConversation: (conversationId) => describeCodexConversation(database, conversationId),
+      accounts: {
+        list: () => codexAccounts.list(),
+        resolveAccountId: (explicit) => codexAccounts.resolveAccountId(explicit),
+        readIdentity: (accountId) => codexAccounts.readIdentity(accountId),
+        sqliteHome: () => codexAccounts.sqliteHome(),
+        signInFolders: () => codexAccounts.signInFolders(),
+      },
+      primaryHome: services.codexPrimaryHome,
+      usage: async (accountId) => (await codexUsage.usage({ accountId }))[0] ?? null,
+      cliVersion: async () => {
+        const result = await codexCli.run(['--version'], null);
+        const version = result.stdout.trim();
+        return result.exitCode === 0 && version ? version : null;
+      },
+      fs: nodeFs,
+      readLogs: async (sqliteHome, threadId, limit) =>
+        readCodexLogLines(sqliteHome, threadId, limit),
+    });
+}
+
+/** A conversation's provider, recorded ChatGPT account, Codex thread id and host, from the index. */
+async function describeCodexConversation(
+  database: DatabaseBundle,
+  conversationId: string
+): Promise<DiagnosedConversation | null> {
+  const conversations = conversationRegistryTable;
+  const [row] = await database.db
+    .select({
+      provider: conversations.provider,
+      config: conversations.config,
+      sessionId: conversations.providerSessionId,
+      location: conversations.location,
+      sshConnectionId: conversations.sshConnectionId,
+    })
+    .from(conversations)
+    .where(eq(conversations.id, conversationId))
+    .limit(1);
+  if (!row) return null;
+  let local = false;
+  try {
+    local = isLocalHostRef(hostRefFromParts(row.location, row.sshConnectionId));
+  } catch {
+    // A row without a usable location is not a local conversation.
+  }
+  return {
+    providerId: row.provider ?? '',
+    ...(row.config?.codexAccountId ? { accountId: row.config.codexAccountId } : {}),
+    sessionId: row.sessionId,
+    local,
+  };
 }

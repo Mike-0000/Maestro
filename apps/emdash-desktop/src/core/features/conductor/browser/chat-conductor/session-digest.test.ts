@@ -95,12 +95,13 @@ function harness(options: { thread?: ConductorTaskThread | null; autonomy?: bool
     restart: vi.fn(
       async (
         _chatId: string,
-        _input: { claudeAccount?: string; prompt?: string },
+        _input: { account?: string; prompt?: string },
         _late: (m: string) => void
       ) => 'Restarted.'
     ),
     stop: vi.fn(async (_chatId: string) => 'Stopped.'),
     listAccounts: vi.fn((_chatId: string) => 'Claude accounts.'),
+    diagnose: vi.fn(async (_chatId: string) => 'Diagnostics.'),
     chatDeleted: vi.fn((_chatId: string) => false),
     receivedPrompts: vi.fn(async (_chatId: string, cursor: number | null) => ({
       prompts: [],

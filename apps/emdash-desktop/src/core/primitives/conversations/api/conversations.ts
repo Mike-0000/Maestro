@@ -41,6 +41,8 @@ export type Conversation = {
   initialQueue?: InitialQueuePrompt[];
   /** Claude Code only: the Claude account this conversation was created under. */
   claudeAccountId?: string;
+  /** Codex only: the ChatGPT account this conversation was created under. */
+  codexAccountId?: string;
   isInitialConversation: boolean | null;
   agentStatus?: AgentStatus | null;
   agentStatusSeen?: boolean;
@@ -65,6 +67,7 @@ export type ConversationEvent =
           | 'effort'
           | 'collaborationMode'
           | 'claudeAccountId'
+          | 'codexAccountId'
         >
       >;
     }
@@ -171,6 +174,11 @@ export type CreateConversationParams = {
    * not exist, means the current default account, which is then recorded on the conversation.
    */
   claudeAccountId?: string;
+  /**
+   * Codex only: the ChatGPT account to run under. Absent, or naming an account that does not
+   * exist, means the current default account, which is then recorded on the conversation.
+   */
+  codexAccountId?: string;
   /** Transport type: 'pty' (default) uses the terminal/PTY path; 'acp' uses the Agent Client Protocol. */
   type?: ConversationType;
 };

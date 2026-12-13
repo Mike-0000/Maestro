@@ -15,6 +15,7 @@ export const settingsPageTabSchema = z.enum([
   'conversations',
   'clis-models',
   'claude-accounts',
+  'codex-accounts',
   'mcp',
   'skills',
   'addons',

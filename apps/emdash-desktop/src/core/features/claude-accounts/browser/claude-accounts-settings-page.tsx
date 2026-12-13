@@ -6,8 +6,9 @@ import { observer } from 'mobx-react-lite';
 import { useEffect, useState } from 'react';
 import { useOpenModal } from '@core/manifests/browser/modal-api';
 import type { ClaudeAccount, ClaudeAccountsError } from '../api/types';
-import { getClaudeAccountsStore } from '../contributions/browser/app-stores';
 import { accountIdentityLine, claudeAccountsErrorMessage } from './account-model';
+import { useAccountsUi } from './accounts-ui';
+import type { AccountsUiCopy } from './accounts-ui-copy';
 import { ClaudeUsageRefresh, ClaudeUsageRow, useClaudeUsageWatch } from './claude-usage-rows';
 import { useClaudeAccountSignIn } from './use-claude-account-sign-in';
 import { useNow } from './use-now';
@@ -17,12 +18,13 @@ type AccountActionResult = { success: true } | { success: false; error: ClaudeAc
 /** Runs one account change and reports a failure in words; true when it went through. */
 async function runAccountAction(
   failureTitle: string,
+  copy: AccountsUiCopy,
   action: () => Promise<AccountActionResult>
 ): Promise<boolean> {
   try {
     const result = await action();
     if (result.success) return true;
-    toast.error(failureTitle, { description: claudeAccountsErrorMessage(result.error) });
+    toast.error(failureTitle, { description: claudeAccountsErrorMessage(result.error, copy) });
   } catch {
     toast.error(failureTitle, { description: 'Something went wrong. Try again.' });
   }
@@ -34,7 +36,7 @@ const ClaudeAccountRow = observer(function ClaudeAccountRow({
 }: {
   account: ClaudeAccount;
 }) {
-  const store = getClaudeAccountsStore();
+  const { store, copy } = useAccountsUi();
   const signIn = useClaudeAccountSignIn();
   const openLabelModal = useOpenModal('claudeAccountLabelModal');
   const openConfirm = useOpenModal('confirmActionModal');
@@ -44,7 +46,7 @@ const ClaudeAccountRow = observer(function ClaudeAccountRow({
 
   const makeDefault = async () => {
     setBusy(true);
-    const done = await runAccountAction("Couldn't switch account", () =>
+    const done = await runAccountAction("Couldn't switch account", copy, () =>
       store.setDefault(account.id)
     );
     setBusy(false);
@@ -61,7 +63,9 @@ const ClaudeAccountRow = observer(function ClaudeAccountRow({
     });
     if (!outcome.success) return;
     setBusy(true);
-    const done = await runAccountAction("Couldn't remove account", () => store.remove(account.id));
+    const done = await runAccountAction("Couldn't remove account", copy, () =>
+      store.remove(account.id)
+    );
     setBusy(false);
     if (done) toast(`${account.label} removed`);
   };
@@ -121,7 +125,9 @@ const ClaudeAccountRow = observer(function ClaudeAccountRow({
               </DropdownMenu.Item>
               {account.kind === 'extra' && (
                 <>
-                  <DropdownMenu.Item onClick={() => void openLabelModal({ account })}>
+                  <DropdownMenu.Item
+                    onClick={() => void openLabelModal({ account, provider: copy.providerId })}
+                  >
                     <Pencil aria-hidden />
                     Rename
                   </DropdownMenu.Item>
@@ -145,13 +151,13 @@ const ClaudeAccountRow = observer(function ClaudeAccountRow({
  * new agents use), then each account's usage.
  */
 export const ClaudeAccountsSettingsPage = observer(function ClaudeAccountsSettingsPage() {
-  const store = getClaudeAccountsStore();
+  const { store, copy } = useAccountsUi();
   const signIn = useClaudeAccountSignIn();
   const openLabelModal = useOpenModal('claudeAccountLabelModal');
   const now = useNow();
   useClaudeUsageWatch();
 
-  // Sign-in state is as old as the last time Claude Code was asked, so ask when the page opens.
+  // Sign-in state is as old as the last time the CLI was asked, so ask when the page opens.
   const loaded = store.state !== null;
   useEffect(() => {
     if (!loaded) return;
@@ -168,17 +174,13 @@ export const ClaudeAccountsSettingsPage = observer(function ClaudeAccountsSettin
   }, [loaded, store]);
 
   const addAccount = async () => {
-    const outcome = await openLabelModal({});
+    const outcome = await openLabelModal({ provider: copy.providerId });
     if (outcome.success) await signIn(outcome.data);
   };
 
   return (
     <div className="flex flex-col pb-16">
-      <PageLayout.Header
-        sticky
-        title="Claude accounts"
-        description="Run agents on more than one Claude subscription. Each account keeps its own sign-in, and new agents use the default one."
-      />
+      <PageLayout.Header sticky title={copy.pageTitle} description={copy.pageDescription} />
       {!loaded ? (
         <EmptyState tone="loading" label="Loading accounts…" className="min-h-48" />
       ) : (
@@ -212,7 +214,7 @@ export const ClaudeAccountsSettingsPage = observer(function ClaudeAccountsSettin
             />
             <SettingsRow
               label="Add an account"
-              description="Sign in to another Claude subscription. Your other accounts stay signed in."
+              description={copy.addAccountDescription}
               control={
                 <Button
                   type="button"

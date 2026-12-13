@@ -1,4 +1,5 @@
 import { CANVAS_COMMAND_DEFS } from '@core/features/canvas/contributions/commands';
+import { CODEX_ACCOUNTS_COMMAND_DEFS } from '@core/features/claude-accounts/contributions/codex-commands';
 import { CLAUDE_ACCOUNTS_COMMAND_DEFS } from '@core/features/claude-accounts/contributions/commands';
 import { DEV_PERF_COMMAND_DEFS } from '@core/features/dev-perf/contributions/commands';
 import { fileTreeScope } from '@core/features/editor/contributions/scopes';
@@ -21,6 +22,7 @@ export const windowScope = defineWindowScope([
   ...CANVAS_COMMAND_DEFS,
   ...VOICE_COMMAND_DEFS,
   ...CLAUDE_ACCOUNTS_COMMAND_DEFS,
+  ...CODEX_ACCOUNTS_COMMAND_DEFS,
   ...VIEWERS_COMMAND_DEFS,
 ]);
 

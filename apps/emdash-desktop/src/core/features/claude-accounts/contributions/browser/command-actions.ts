@@ -1,6 +1,8 @@
 import { toast } from '@emdash/ui/react/primitives';
 import { openModal } from '@core/manifests/browser/modal-api';
 import { claudeAccountsErrorMessage, nextDefaultAccountId } from '../../browser/account-model';
+import { CLAUDE_ACCOUNTS_UI_COPY, type AccountsUiCopy } from '../../browser/accounts-ui-copy';
+import type { ClaudeAccountsStore } from '../../browser/claude-accounts-store';
 import { getClaudeAccountsStore } from './app-stores';
 
 /** Opens the usage pane as a dialog, from wherever the user is. */
@@ -18,14 +20,22 @@ export function canSwitchClaudeAccount(): boolean {
  * account. Says what happened in a toast, since nothing else on screen may show it.
  */
 export async function switchClaudeAccount(accountId?: string): Promise<void> {
-  const store = getClaudeAccountsStore();
+  await switchDefaultAccount(getClaudeAccountsStore(), CLAUDE_ACCOUNTS_UI_COPY, accountId);
+}
+
+/** The "Switch account" command for any provider's accounts store. */
+export async function switchDefaultAccount(
+  store: ClaudeAccountsStore,
+  copy: AccountsUiCopy,
+  accountId?: string
+): Promise<void> {
   const state = store.state;
   if (!state) return;
   const targetId = accountId ?? nextDefaultAccountId(state, (account) => store.isSignedIn(account));
   const target = targetId ? store.account(targetId) : undefined;
   if (!target) {
-    toast('No other signed-in Claude account', {
-      description: 'Add or sign in to one in Settings > Claude accounts.',
+    toast(`No other signed-in ${copy.accountNoun}`, {
+      description: `Add or sign in to one in Settings > ${copy.pageTitle}.`,
     });
     return;
   }
@@ -39,7 +49,7 @@ export async function switchClaudeAccount(accountId?: string): Promise<void> {
       toast(`New agents now use ${target.label}`, { description: target.email });
     } else {
       toast.error("Couldn't switch account", {
-        description: claudeAccountsErrorMessage(result.error),
+        description: claudeAccountsErrorMessage(result.error, copy),
       });
     }
   } catch {

@@ -4,12 +4,12 @@ import { observer } from 'mobx-react-lite';
 import { Fragment, useState, type ReactElement } from 'react';
 import { settingsViewDef } from '@core/features/settings/contributions/views';
 import { useNavigate } from '@core/primitives/navigation/browser/navigation-hooks';
+import { useAccountsUi } from '../../browser/accounts-ui';
 import { ClaudeUsagePanel } from '../../browser/claude-usage-panel';
 import { ClaudeUsageRefresh, useClaudeUsageWatch } from '../../browser/claude-usage-rows';
 import { compactUsage } from '../../browser/usage-model';
 import { USAGE_CAPTION_CLASS } from '../../browser/usage-tone';
 import { useNow } from '../../browser/use-now';
-import { getClaudeAccountsStore } from './app-stores';
 
 const ClaudeUsageIndicatorButton = observer(function ClaudeUsageIndicatorButton({
   trigger,
@@ -17,7 +17,7 @@ const ClaudeUsageIndicatorButton = observer(function ClaudeUsageIndicatorButton(
   trigger: ReactElement;
 }) {
   useClaudeUsageWatch();
-  const store = getClaudeAccountsStore();
+  const { store, copy } = useAccountsUi();
   const { navigate } = useNavigate();
   const now = useNow();
   const [open, setOpen] = useState(false);
@@ -26,13 +26,15 @@ const ClaudeUsageIndicatorButton = observer(function ClaudeUsageIndicatorButton(
   // the warning colour near a limit (the row sits in the sidebar all day).
   const account = store.defaultAccount;
   const figures = compactUsage(account ? store.usage.get(account.id) : undefined);
-  const name = store.hasMultipleAccounts && account ? `Claude · ${account.label}` : 'Claude usage';
+  const service = copy.serviceName;
+  const name =
+    store.hasMultipleAccounts && account ? `${service} · ${account.label}` : copy.usageTitle;
   const spokenName =
-    store.hasMultipleAccounts && account ? `Claude, ${account.label} account` : 'Claude usage';
+    store.hasMultipleAccounts && account ? `${service}, ${account.label} account` : copy.usageTitle;
   const spoken =
     figures.length > 0
-      ? `${spokenName}: ${figures.map((f) => `${f.label} ${f.percentLabel} used`).join(', ')}. Show Claude usage`
-      : `${spokenName}. Show Claude usage`;
+      ? `${spokenName}: ${figures.map((f) => `${f.label} ${f.percentLabel} used`).join(', ')}. Show ${service} usage`
+      : `${spokenName}. Show ${service} usage`;
 
   return (
     <Popover.Root open={open} onOpenChange={setOpen}>
@@ -65,7 +67,7 @@ const ClaudeUsageIndicatorButton = observer(function ClaudeUsageIndicatorButton(
         className="w-96 max-w-[calc(100vw-2rem)] gap-4"
       >
         <div className="flex items-center justify-between gap-3">
-          <Popover.Title>Claude usage</Popover.Title>
+          <Popover.Title>{copy.usageTitle}</Popover.Title>
           <ClaudeUsageRefresh now={now} className="-mr-1.5" />
         </div>
         {/* The side padding leaves room for focus rings inside the scroll area. */}
@@ -79,7 +81,7 @@ const ClaudeUsageIndicatorButton = observer(function ClaudeUsageIndicatorButton(
             size="sm"
             onClick={() => {
               setOpen(false);
-              navigate(settingsViewDef({ tab: 'claude-accounts' }));
+              navigate(settingsViewDef({ tab: copy.settingsTab }));
             }}
           >
             Manage accounts
@@ -101,7 +103,7 @@ export const ClaudeUsageIndicator = observer(function ClaudeUsageIndicator({
 }: {
   trigger: ReactElement;
 }) {
-  const store = getClaudeAccountsStore();
+  const { store } = useAccountsUi();
   if (!store.hasMultipleAccounts && !store.hasAnySignIn) return null;
   return <ClaudeUsageIndicatorButton trigger={trigger} />;
 });

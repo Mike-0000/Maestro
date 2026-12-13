@@ -38,6 +38,8 @@ import {
   MAX_CLAUDE_MOVE_FOLLOW_UP_LENGTH,
   type MoveClaudeAccountError,
   type MoveClaudeAccountResult,
+  type MoveCodexAccountError,
+  type MoveCodexAccountResult,
 } from './claude-account-move';
 
 const conversationKey = z.object({ conversationId: z.string() });
@@ -236,6 +238,19 @@ export const conversationsContract = defineContract({
     }),
     data: z.custom<MoveClaudeAccountResult>(),
     error: z.custom<MoveClaudeAccountError>(),
+  }),
+  /**
+   * Moves a local Codex conversation to another signed-in ChatGPT account, the same way as
+   * `moveClaudeAccount`. Emits `codexAccounts.events` `conversation-moved` with reason `manual`.
+   */
+  moveCodexAccount: fallible({
+    input: z.object({
+      conversationId: z.string().min(1),
+      accountId: z.string().min(1),
+      followUpPrompt: z.string().trim().min(1).max(MAX_CLAUDE_MOVE_FOLLOW_UP_LENGTH).optional(),
+    }),
+    data: z.custom<MoveCodexAccountResult>(),
+    error: z.custom<MoveCodexAccountError>(),
   }),
   getConversationsForTask: procedure({
     input: z.object({ projectId: z.string(), taskId: z.string() }),

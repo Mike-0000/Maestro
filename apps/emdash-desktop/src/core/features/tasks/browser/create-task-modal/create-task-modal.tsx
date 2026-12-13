@@ -2,6 +2,7 @@ import { Button, Dialog, ModalLayout } from '@emdash/ui/react/primitives';
 import { observer } from 'mobx-react-lite';
 import { useMemo } from 'react';
 import { useClaudeAccountPicker } from '@core/features/claude-accounts/contributions/browser/claude-account-picker';
+import { useCodexAccountPicker } from '@core/features/claude-accounts/contributions/browser/codex-account-picker';
 import { useConnectedIssueProviders } from '@core/features/integrations/api/browser/use-connected-issue-providers';
 import {
   firstAvailableProjectId,
@@ -104,6 +105,9 @@ export const CreateTaskModal = observer(function CreateTaskModal({
   const claudeAccount = useClaudeAccountPicker(initialConversation.provider, {
     remote: Boolean(initialConversation.connectionId),
   });
+  const codexAccount = useCodexAccountPicker(initialConversation.provider, {
+    remote: Boolean(initialConversation.connectionId),
+  });
   const { navigate } = useNavigate();
 
   const { handleCreateTask, canCreate } = useCreateTaskCallback({
@@ -111,6 +115,7 @@ export const CreateTaskModal = observer(function CreateTaskModal({
     state,
     initialConversation,
     claudeAccountId: claudeAccount.claudeAccountId,
+    codexAccountId: codexAccount.codexAccountId,
     navigate,
     onCreated: complete,
   });
@@ -165,7 +170,7 @@ export const CreateTaskModal = observer(function CreateTaskModal({
           linkedIssue={state.linkedType === 'issue' ? (state.linkedIssue ?? undefined) : undefined}
           includeIssueContextByDefault={includeIssueContextByDefault}
         >
-          <ConversationField claudeAccount={claudeAccount} autoFocus />
+          <ConversationField claudeAccount={claudeAccount} codexAccount={codexAccount} autoFocus />
           <div className="flex flex-col gap-3 pt-1 pb-3">
             <TaskNameField state={state.taskName} />
             <LinkedEntitySection

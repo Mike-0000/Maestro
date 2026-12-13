@@ -5,38 +5,49 @@ import { useEffect } from 'react';
 import { getConversationsClient } from '@core/features/conversations/api/browser/client';
 import { useOpenModal } from '@core/manifests/browser/modal-api';
 import { accountOptionLabel } from '../../browser/account-model';
+import { useAccountsUi } from '../../browser/accounts-ui';
+import type { AccountsUiCopy } from '../../browser/accounts-ui-copy';
 import {
   accountUsageSummary,
   canMoveConversationAccount,
   conversationAccountId,
   moveClaudeAccountErrorCopy,
 } from '../../browser/conversation-move-model';
-import { getClaudeAccountsStore } from './app-stores';
 
 type MoveMenuConversation = {
   id: string;
   providerId: string;
   claudeAccountId?: string;
+  codexAccountId?: string;
 };
 
 /** Moves a conversation to another account and reports how it went in a toast. */
 async function moveConversation(
   conversationId: string,
   target: { id: string; label: string },
-  previousLabel: string
+  previousLabel: string,
+  copy: AccountsUiCopy
 ): Promise<void> {
   try {
     const client = await getConversationsClient();
-    const result = await client.moveClaudeAccount({ conversationId, accountId: target.id });
+    const input = { conversationId, accountId: target.id };
+    const result =
+      copy.providerId === 'codex'
+        ? await client.moveCodexAccount(input)
+        : await client.moveClaudeAccount(input);
     if (result.success) {
       toast(`Continued on ${target.label}`);
       return;
     }
-    const copy = moveClaudeAccountErrorCopy(result.error, {
-      target: target.label,
-      previous: previousLabel,
-    });
-    toast.error(copy.title, copy.description ? { description: copy.description } : undefined);
+    const message = moveClaudeAccountErrorCopy(
+      result.error,
+      { target: target.label, previous: previousLabel },
+      copy
+    );
+    toast.error(
+      message.title,
+      message.description ? { description: message.description } : undefined
+    );
   } catch {
     toast.error(`Couldn't continue on ${target.label}`, {
       description: 'Something went wrong. Try again.',
@@ -61,10 +72,10 @@ export const ClaudeAccountMoveSubmenu = observer(function ClaudeAccountMoveSubme
   /** True while the agent is in a turn; moving stops it, so ask first. */
   working: boolean;
 }) {
-  const store = getClaudeAccountsStore();
+  const { store, copy } = useAccountsUi();
   const openConfirm = useOpenModal('confirmActionModal');
   const state = store.state;
-  const visible = canMoveConversationAccount(state, conversation, { remote });
+  const visible = canMoveConversationAccount(state, conversation, { remote }, copy);
 
   // The usage figures next to each account should not be hours old.
   useEffect(() => {
@@ -72,7 +83,7 @@ export const ClaudeAccountMoveSubmenu = observer(function ClaudeAccountMoveSubme
   }, [visible, store]);
 
   if (!state || !visible) return null;
-  const currentId = conversationAccountId(state, conversation);
+  const currentId = conversationAccountId(state, conversation, copy);
   const previousLabel = store.account(currentId)?.label ?? 'its previous account';
 
   const choose = async (accountId: string) => {
@@ -86,7 +97,7 @@ export const ClaudeAccountMoveSubmenu = observer(function ClaudeAccountMoveSubme
       });
       if (!outcome.success) return;
     }
-    await moveConversation(conversation.id, target, previousLabel);
+    await moveConversation(conversation.id, target, previousLabel, copy);
   };
 
   return (

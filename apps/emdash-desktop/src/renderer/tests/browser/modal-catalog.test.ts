@@ -13,6 +13,7 @@ const expectedModalIds = [
   'agentSignInModal',
   'claudeAccountLabelModal',
   'claudeUsageModal',
+  'codexUsageModal',
   'commandPaletteModal',
   'confirmActionModal',
   'confirmExternalLinkModal',

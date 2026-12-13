@@ -6,6 +6,10 @@ import type {
   ClaudeUsageWindow,
 } from '../api/types';
 import { formatClaudePlan } from './account-model';
+import { CLAUDE_ACCOUNTS_UI_COPY, type AccountsUiCopy } from './accounts-ui-copy';
+
+/** The copy the usage wording depends on: whose service it is. */
+type UsageCopy = Pick<AccountsUiCopy, 'serviceName'>;
 
 /** How loudly a usage figure is shown: quiet until it is high. */
 export type UsageSeverity = 'calm' | 'warning' | 'critical';
@@ -174,24 +178,30 @@ function modelWindow(label: string, window: ClaudeUsageWindow | null): UsageMode
 }
 
 /** Why the shown numbers are old, in a sentence that follows "As of <time>." */
-export function staleUsageNote(reason: ClaudeUsageErrorType | undefined): string {
+export function staleUsageNote(
+  reason: ClaudeUsageErrorType | undefined,
+  copy: UsageCopy = CLAUDE_ACCOUNTS_UI_COPY
+): string {
+  const service = copy.serviceName;
   switch (reason) {
     case 'token-expired':
       return 'Updates the next time an agent runs on this account.';
     case 'unauthorized':
-      return "Claude didn't accept this sign-in. Sign in again to update.";
+      return `${service} didn't accept this sign-in. Sign in again to update.`;
     case 'rate-limited':
-      return 'Claude is limiting usage checks. Try again in a few minutes.';
+      return `${service} is limiting usage checks. Try again in a few minutes.`;
     case 'network':
-      return "Couldn't reach Claude.";
+      return `Couldn't reach ${service}.`;
     default:
       return "Couldn't update.";
   }
 }
 
 function unavailableUsage(
-  reason: ClaudeUsageErrorType | undefined
+  reason: ClaudeUsageErrorType | undefined,
+  copy: UsageCopy
 ): Extract<UsageRowView, { kind: 'unavailable' }> {
+  const service = copy.serviceName;
   switch (reason) {
     case 'not-logged-in':
       return { kind: 'unavailable', message: 'Not signed in.', action: 'sign-in' };
@@ -204,19 +214,19 @@ function unavailableUsage(
     case 'unauthorized':
       return {
         kind: 'unavailable',
-        message: "Claude didn't accept this sign-in.",
+        message: `${service} didn't accept this sign-in.`,
         action: 'sign-in',
       };
     case 'rate-limited':
       return {
         kind: 'unavailable',
-        message: 'Claude is limiting usage checks. Try again in a few minutes.',
+        message: `${service} is limiting usage checks. Try again in a few minutes.`,
         action: null,
       };
     case 'network':
       return {
         kind: 'unavailable',
-        message: "Couldn't reach Claude. Check your connection.",
+        message: `Couldn't reach ${service}. Check your connection.`,
         action: null,
       };
     default:
@@ -228,11 +238,12 @@ function unavailableUsage(
 export function usageRowView(
   usage: ClaudeAccountUsage | undefined,
   now: number,
-  locale?: string
+  locale?: string,
+  copy: UsageCopy = CLAUDE_ACCOUNTS_UI_COPY
 ): UsageRowView {
   if (!usage) return { kind: 'loading' };
   const { snapshot } = usage;
-  if (usage.status === 'unavailable' || !snapshot) return unavailableUsage(usage.reason);
+  if (usage.status === 'unavailable' || !snapshot) return unavailableUsage(usage.reason, copy);
 
   const meters: UsageMeter[] = [];
   if (snapshot.sevenDay) {
@@ -258,7 +269,7 @@ export function usageRowView(
       usage.status === 'stale'
         ? {
             asOf: formatAsOf(snapshot.fetchedAt, now, locale),
-            note: staleUsageNote(usage.reason),
+            note: staleUsageNote(usage.reason, copy),
             action: usage.reason === 'unauthorized' ? 'sign-in' : null,
           }
         : null,

@@ -38,6 +38,7 @@ export function mapConversationRowToConversation(row: ConversationRow): Conversa
     collaborationMode: config?.type === 'acp' ? config.collaborationMode : undefined,
     initialQueue: initialQueueFromRow(row),
     ...(config?.claudeAccountId && { claudeAccountId: config.claudeAccountId }),
+    ...(config?.codexAccountId && { codexAccountId: config.codexAccountId }),
     lastInteractedAt: row.lastSessionActivityAt ?? null,
     isInitialConversation: row.isInitialConversation,
     agentStatus: (row.agentStatus as AgentStatus | null) ?? null,

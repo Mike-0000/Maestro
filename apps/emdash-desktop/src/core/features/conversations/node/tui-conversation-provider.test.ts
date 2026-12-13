@@ -264,6 +264,149 @@ describe('TuiConversationProvider', () => {
     });
   });
 
+  describe('ChatGPT (Codex) accounts', () => {
+    const extra = {
+      accountId: 'codex-1',
+      configDir: '/data/codex-accounts/codex-1',
+      sqliteHome: '/home/user/.codex',
+    };
+    const accounts = (launch: typeof extra | null) => ({
+      resolve: vi.fn(async (_accountId: string | undefined) => launch),
+      prepare: vi.fn(async () => {}),
+    });
+    const sessionEnv = {
+      getProviderConfig: async () => ({
+        env: {
+          OPENAI_API_KEY: 'sk-settings',
+          CODEX_HOME: '/user/codex',
+          OPENAI_BASE_URL: 'https://proxy',
+        },
+      }),
+      launchEnv: { CODEX_API_KEY: 'project-key', PROJECT_ONLY: 'project' },
+    };
+    const startedWith = async (
+      overrides: Parameters<typeof createProvider>[0],
+      conversationOverrides: Partial<Conversation> = {}
+    ) => {
+      await createProvider(overrides).ensureSession({
+        conversation: conversation({ providerId: 'codex', ...conversationOverrides }),
+        mode: 'start',
+      });
+      return start.mock.calls[0]?.[0];
+    };
+
+    it('runs an extra account from its own CODEX_HOME and the shared SQLite home', async () => {
+      const codexAccounts = accounts(extra);
+
+      const input = await startedWith(
+        { ...sessionEnv, codexAccounts },
+        { codexAccountId: 'codex-1' }
+      );
+
+      expect(codexAccounts.resolve).toHaveBeenCalledWith('codex-1');
+      expect(codexAccounts.prepare).toHaveBeenCalledWith(extra);
+      expect(input.providerVars).toEqual({
+        OPENAI_BASE_URL: 'https://proxy',
+        PROJECT_ONLY: 'project',
+        CODEX_HOME: '/data/codex-accounts/codex-1',
+        CODEX_SQLITE_HOME: '/home/user/.codex',
+      });
+      expect(input.unsetEnv).toEqual(['OPENAI_API_KEY', 'CODEX_API_KEY', 'CODEX_ACCESS_TOKEN']);
+    });
+
+    it('changes nothing for the primary account', async () => {
+      const codexAccounts = accounts(null);
+      const withAccounts = await startedWith({ ...sessionEnv, codexAccounts });
+      start.mockClear();
+      const without = await startedWith(sessionEnv);
+
+      expect(withAccounts).toEqual(without);
+      expect(withAccounts.providerVars).toMatchObject({ OPENAI_API_KEY: 'sk-settings' });
+      expect(withAccounts).not.toHaveProperty('unsetEnv');
+      expect(codexAccounts.prepare).not.toHaveBeenCalled();
+    });
+
+    it('hands a WSL session the account for a native fallback only', async () => {
+      const codexAccounts = accounts(extra);
+
+      const input = await startedWith(
+        {
+          codexAccounts,
+          launchEnv: sessionEnv.launchEnv,
+          getProviderConfig: async () => ({ ...(await sessionEnv.getProviderConfig()), wsl: true }),
+        },
+        { codexAccountId: 'codex-1' }
+      );
+
+      expect(input.providerVars).toMatchObject({
+        OPENAI_API_KEY: 'sk-settings',
+        CODEX_HOME: '/user/codex',
+      });
+      expect(input).not.toHaveProperty('unsetEnv');
+      expect(input.wsl.native).toEqual({
+        providerVars: {
+          OPENAI_BASE_URL: 'https://proxy',
+          PROJECT_ONLY: 'project',
+          CODEX_HOME: '/data/codex-accounts/codex-1',
+          CODEX_SQLITE_HOME: '/home/user/.codex',
+        },
+        unsetEnv: ['OPENAI_API_KEY', 'CODEX_API_KEY', 'CODEX_ACCESS_TOKEN'],
+      });
+    });
+
+    it('leaves remote hosts alone', async () => {
+      const codexAccounts = accounts(extra);
+
+      const input = await startedWith(
+        { codexAccounts, host: { type: 'remote', id: 'ssh-1' } },
+        { codexAccountId: 'codex-1' }
+      );
+
+      expect(input.providerVars).not.toHaveProperty('CODEX_HOME');
+      expect(input).not.toHaveProperty('unsetEnv');
+      expect(codexAccounts.resolve).not.toHaveBeenCalled();
+    });
+
+    it('does not apply a ChatGPT account to Claude, nor a Claude account to Codex', async () => {
+      const codexAccounts = accounts(extra);
+      const claudeAccounts = {
+        resolve: vi.fn(async () => null),
+        prepare: vi.fn(async () => {}),
+      };
+
+      const claude = await startedWith(
+        { codexAccounts, claudeAccounts },
+        { providerId: 'claude', codexAccountId: 'codex-1' }
+      );
+
+      expect(codexAccounts.resolve).not.toHaveBeenCalled();
+      expect(claudeAccounts.resolve).toHaveBeenCalledWith(undefined);
+      expect(claude.providerVars).not.toHaveProperty('CODEX_HOME');
+      expect(claude).not.toHaveProperty('unsetEnv');
+
+      start.mockClear();
+      await startedWith({ claudeAccounts }, { claudeAccountId: 'account-1' });
+      expect(claudeAccounts.resolve).toHaveBeenCalledTimes(1);
+    });
+
+    it('resumes the recorded Codex session under the account', async () => {
+      const codexAccounts = accounts(extra);
+
+      await createProvider({ codexAccounts }).ensureSession({
+        conversation: conversation({
+          providerId: 'codex',
+          codexAccountId: 'codex-1',
+          sessionId: 'thread-1',
+        }),
+        mode: 'resume',
+      });
+
+      const input = resume.mock.calls[0]?.[0];
+      expect(input.sessionId).toBe('thread-1');
+      expect(input.providerVars).toMatchObject({ CODEX_HOME: '/data/codex-accounts/codex-1' });
+    });
+  });
+
   describe('sessions inside WSL2', () => {
     const wslMachine = { type: 'remote' as const, id: 'wsl-1' };
     const startedWith = async (overrides: Parameters<typeof createProvider>[0]) => {
@@ -534,6 +677,7 @@ function createProvider(
     isWslHost?: TuiConversationProviderDependencies['isWslHost'];
     localAutoApprove?: TuiConversationProviderDependencies['localAutoApprove'];
     claudeAccounts?: TuiConversationProviderDependencies['claudeAccounts'];
+    codexAccounts?: TuiConversationProviderDependencies['codexAccounts'];
     launchEnv?: Record<string, string>;
   } = {}
 ): TuiConversationProvider {
@@ -571,6 +715,7 @@ function createProvider(
       ...(overrides.isWslHost ? { isWslHost: overrides.isWslHost } : {}),
       ...(overrides.localAutoApprove ? { localAutoApprove: overrides.localAutoApprove } : {}),
       ...(overrides.claudeAccounts ? { claudeAccounts: overrides.claudeAccounts } : {}),
+      ...(overrides.codexAccounts ? { codexAccounts: overrides.codexAccounts } : {}),
     }
   );
 }

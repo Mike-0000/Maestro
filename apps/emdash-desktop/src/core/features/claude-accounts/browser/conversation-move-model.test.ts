@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { MoveClaudeAccountError } from '@core/features/conversations/api/claude-account-move';
 import type { ClaudeAccount, ClaudeAccountsState, ClaudeAccountUsage } from '../api/types';
+import { CODEX_ACCOUNTS_UI_COPY } from './accounts-ui-copy';
 import {
   accountUsageSummary,
   canMoveConversationAccount,
@@ -97,5 +98,32 @@ describe('moveClaudeAccountErrorCopy', () => {
         accounts
       )
     ).toEqual({ title: "Couldn't restart on Work. The conversation is back on Personal." });
+  });
+});
+
+describe('moving a Codex conversation between ChatGPT accounts', () => {
+  const codex = CODEX_ACCOUNTS_UI_COPY;
+
+  it('offers the move for Codex conversations only and reads codexAccountId', () => {
+    const conversation = { providerId: 'codex', codexAccountId: 'primary' };
+    expect(canMoveConversationAccount(two, conversation, { remote: false }, codex)).toBe(true);
+    expect(canMoveConversationAccount(two, conversation, { remote: false })).toBe(false);
+    expect(
+      canMoveConversationAccount(two, { providerId: 'claude' }, { remote: false }, codex)
+    ).toBe(false);
+    expect(conversationAccountId(two, conversation, codex)).toBe('primary');
+  });
+
+  it('explains that only Codex conversations run on a ChatGPT account', () => {
+    expect(
+      moveClaudeAccountErrorCopy(
+        { type: 'not-codex-conversation' },
+        { target: 'Work', previous: 'Personal' },
+        codex
+      )
+    ).toEqual({
+      title: "Couldn't continue on Work",
+      description: 'Only Codex conversations run on an account.',
+    });
   });
 });

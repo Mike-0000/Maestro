@@ -8,9 +8,10 @@ import { getCanvasBrowserHost } from '@core/features/canvas/contributions/browse
 import type { AgentRequest, AgentRequestAck } from '../api/agent-requests';
 import { DEFAULT_CONDUCTOR_SETTINGS, type ConductorStatus } from '../api/contract';
 import { HEARD_MS } from './agent-requests';
+import type * as AgentPort from './chat-conductor/agent-port';
 import { ConductorStore, type ConductorVoicePort } from './conductor-store';
 import type * as Roster from './roster';
-import type { SpawnRequest } from './spawn';
+import type { AddChatRequest, SpawnRequest } from './spawn';
 
 // Agent requests inside the conductor store, end to end: a request from an agent on the canvas
 // reaches the model as fenced agent output, the model can only read and settle it, an approved
@@ -27,6 +28,13 @@ const mocks = vi.hoisted(() => ({
     taskName: 'Check it',
     notes: [] as string[],
   })),
+  addAgentChat: vi.fn(async (request: AddChatRequest) => ({
+    conversationId: request.conversationId ?? 'conv-new',
+    title: request.title ?? 'Echo',
+    providerId: request.providerId,
+    promptDeferred: false,
+  })),
+  addChatTab: vi.fn(),
   startAgentSession: vi.fn(async () => false),
   focusSpawnedAgent: vi.fn(() => () => {}),
 }));
@@ -56,7 +64,12 @@ vi.mock('@core/features/projects/api/browser/stores/project-selectors', () => ({
 vi.mock('@core/primitives/logging/browser/logger', () => ({
   log: { warn: vi.fn(), error: vi.fn(), info: vi.fn(), debug: vi.fn() },
 }));
+vi.mock('./chat-conductor/agent-port', async (importOriginal) => ({
+  ...(await importOriginal<typeof AgentPort>()),
+  addChatTab: mocks.addChatTab,
+}));
 vi.mock('./spawn', () => ({
+  addAgentChat: mocks.addAgentChat,
   agentMetadata: vi.fn(async () => []),
   resolveProjectId: vi.fn(() => 'another-project'),
   resolveSpokenProject: vi.fn(() => ({ ok: true, id: 'another-project' })),
@@ -314,15 +327,19 @@ describe('agent requests in the conductor', () => {
     expect(event).toContain('Board is 4 layers.');
     expect(event).toContain('The order form needs a real browser');
 
-    expect(mocks.spawnAgentTask).toHaveBeenCalledTimes(1);
-    const spawned = mocks.spawnAgentTask.mock.calls[0]![0];
-    // The asking agent's own project, by id: the name lookup would have picked another one.
+    // A new chat in the asking agent's own task, under that task's conductor: never a new task,
+    // which would be a whole new conductor the developer did not ask for.
+    expect(mocks.spawnAgentTask).not.toHaveBeenCalled();
+    expect(mocks.addAgentChat).toHaveBeenCalledTimes(1);
+    const spawned = mocks.addAgentChat.mock.calls[0]![0];
+    // The asking agent's own project and task, by id: the name lookup would have picked another.
     expect(spawned).toMatchObject({
       providerId: 'codex',
       projectId: 'proj',
-      taskName: 'Check the PCB order',
-      worktree: false,
+      taskId: 'task-z',
+      title: 'Echo',
     });
+    expect(mocks.addChatTab).toHaveBeenCalledWith('proj', 'task-z', spawned.conversationId);
     // The developer did not ask for this agent: it does not take the focus.
     expect(mocks.focusSpawnedAgent).not.toHaveBeenCalled();
     expect(spawned.prompt).toContain(BRIEF);
@@ -346,8 +363,34 @@ describe('agent requests in the conductor', () => {
     expect(speech.announce).toHaveBeenCalledWith(
       'Zulu asks to start a codex agent on “Check the PCB order”. I approved it.'
     );
-    expect(store.requests.watching('conv-new')).toBe(true);
+    expect(reply).toContain('Added a Codex chat to task "PCB order review"');
+    expect(store.requests.watching(spawned.conversationId!)).toBe(true);
     expect(store.busy).toBe(false);
+  });
+
+  it('keeps an agent that asked for a worktree in its own task too', async () => {
+    const { speech, receive } = setup();
+    const asked = request('spawn_agent', {
+      provider: 'claude',
+      task_name: 'Review the change',
+      brief: 'Review the diff.',
+      worktree: true,
+    });
+    mocks.runTurn.mockResolvedValueOnce(
+      toolUses({ name: 'answer_request', input: { request_id: asked.id, decision: 'approve' } })
+    );
+
+    await receive(asked);
+    await vi.waitFor(() => expect(speech.announce).toHaveBeenCalled());
+
+    expect(mocks.spawnAgentTask).not.toHaveBeenCalled();
+    expect(mocks.addAgentChat).toHaveBeenCalledWith(
+      expect.objectContaining({ providerId: 'claude', projectId: 'proj', taskId: 'task-z' })
+    );
+    const reply = mocks.sendToAgent.mock.calls[0]![1];
+    expect(reply).toContain(
+      'It works in that task’s folder: an agent’s request never gets a worktree'
+    );
   });
 
   it("can open the asking agent's app while deciding, but never a public website", async () => {

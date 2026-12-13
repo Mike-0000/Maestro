@@ -135,7 +135,7 @@ describe('restartChatAgent', () => {
 
   it('moves the chat to another account through the move, not by stopping it itself', async () => {
     const { deps, steps } = control();
-    const result = await restartChatAgent(deps, { claudeAccount: 'my work account' }, vi.fn());
+    const result = await restartChatAgent(deps, { account: 'my work account' }, vi.fn());
     expect(steps).toEqual(['move']);
     expect(deps.move).toHaveBeenCalledWith('a1', undefined);
     expect(result).toBe(
@@ -145,7 +145,7 @@ describe('restartChatAgent', () => {
     const prompted = control();
     const sent = await restartChatAgent(
       prompted.deps,
-      { claudeAccount: 'Work', prompt: 'Carry on.' },
+      { account: 'Work', prompt: 'Carry on.' },
       vi.fn()
     );
     expect(prompted.deps.move).toHaveBeenCalledWith('a1', 'Carry on.');
@@ -157,29 +157,29 @@ describe('restartChatAgent', () => {
     const idle = control();
     idle.setRunning(false);
     idle.deps.move = vi.fn(async () => idle.moved({ restarted: false }));
-    expect(await restartChatAgent(idle.deps, { claudeAccount: 'Work' }, vi.fn())).toContain(
+    expect(await restartChatAgent(idle.deps, { account: 'Work' }, vi.fn())).toContain(
       'was not running and was not started'
     );
 
     const unsent = control();
     unsent.deps.move = vi.fn(async () => unsent.moved({ followUpSent: false }));
     expect(
-      await restartChatAgent(unsent.deps, { claudeAccount: 'Work', prompt: 'Carry on.' }, vi.fn())
+      await restartChatAgent(unsent.deps, { account: 'Work', prompt: 'Carry on.' }, vi.fn())
     ).toContain('The prompt was not delivered');
   });
 
   it('changes nothing for an account it cannot use', async () => {
     const unknown = control();
-    await expect(
-      restartChatAgent(unknown.deps, { claudeAccount: 'Nope' }, vi.fn())
-    ).rejects.toThrow('No Claude account matches "Nope". Nothing was changed.');
+    await expect(restartChatAgent(unknown.deps, { account: 'Nope' }, vi.fn())).rejects.toThrow(
+      'No Claude account matches "Nope". Nothing was changed.'
+    );
     expect(unknown.steps).toEqual([]);
 
-    const codex = control({ agentLabel: 'Codex', currentAccount: () => null });
-    await expect(restartChatAgent(codex.deps, { claudeAccount: 'Work' }, vi.fn())).rejects.toThrow(
-      "this chat's agent is Codex"
+    const gemini = control({ agentLabel: 'Gemini', currentAccount: () => null });
+    await expect(restartChatAgent(gemini.deps, { account: 'Work' }, vi.fn())).rejects.toThrow(
+      "this chat's agent is Gemini"
     );
-    expect(codex.steps).toEqual([]);
+    expect(gemini.steps).toEqual([]);
 
     const failed = control({
       move: vi.fn(async () => ({
@@ -187,14 +187,14 @@ describe('restartChatAgent', () => {
         error: { type: 'account-signed-out' as const, accountId: 'a1' },
       })),
     });
-    await expect(restartChatAgent(failed.deps, { claudeAccount: 'Work' }, vi.fn())).rejects.toThrow(
+    await expect(restartChatAgent(failed.deps, { account: 'Work' }, vi.fn())).rejects.toThrow(
       "Couldn't continue on Work (account-signed-out); was on Primary."
     );
   });
 
   it('restarts in place when asked for the account the agent is already on', async () => {
     const { deps, steps } = control();
-    const result = await restartChatAgent(deps, { claudeAccount: 'Primary' }, vi.fn());
+    const result = await restartChatAgent(deps, { account: 'Primary' }, vi.fn());
     expect(steps).toEqual(['stop', 'start']);
     expect(deps.move).not.toHaveBeenCalled();
     expect(result).toContain('already runs on Primary');

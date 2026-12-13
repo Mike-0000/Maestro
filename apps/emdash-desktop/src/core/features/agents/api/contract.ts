@@ -145,6 +145,11 @@ export const agentsContract = defineContract({
          * rather than through the provider's status; see `claudeAccounts.refreshIdentity`.
          */
         claudeAccountId: z.string().min(1).optional(),
+        /**
+         * Codex on this computer only: sign in to this extra ChatGPT account instead of the
+         * primary one. Mutually exclusive with `claudeAccountId`; the controller rejects both.
+         */
+        codexAccountId: z.string().min(1).optional(),
       }),
     data: z.void(),
     error: agentsAuthErrorSchema,

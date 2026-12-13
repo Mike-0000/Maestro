@@ -4,6 +4,8 @@ import { describe, expect, it, vi } from 'vitest';
 import type { ClaudeAccount } from '@core/features/claude-accounts/api/types';
 import {
   ClaudeAccountMover,
+  createClaudeAccountMover,
+  createCodexAccountMover,
   type ClaudeMoveConversation,
   type ClaudeSessionRestartMode,
 } from './claude-account-move';
@@ -376,5 +378,95 @@ describe('ClaudeAccountMover', () => {
       accountId: 'work',
     });
     expect(await other.mover.describe('c1')).toBeNull();
+  });
+});
+
+describe('account movers per provider', () => {
+  function moverFor(provider: 'claude' | 'codex', stored: ClaudeMoveConversation, running = true) {
+    const restart = vi.fn(
+      async (_conversation: unknown, _accountId: string, _mode: ClaudeSessionRestartMode) =>
+        ok() as Result<void, string>
+    );
+    const writeAccount = vi.fn(async () => ok() as Result<void, string>);
+    const ports = {
+      load: async () => stored,
+      accounts: {
+        list: async () => ({
+          accounts: [account('primary'), account('work')],
+          defaultAccountId: 'primary',
+        }),
+        resolveAccountId: async (explicit?: string) => explicit ?? 'primary',
+      },
+      writeAccount,
+      session: {
+        available: async () => ok() as Result<void, string>,
+        isRunning: async () => running,
+        restart,
+        sendPrompt: async () => ok() as Result<void, string>,
+      },
+      logger: { info: vi.fn(), warn: vi.fn() },
+    };
+    const mover =
+      provider === 'codex' ? createCodexAccountMover(ports) : createClaudeAccountMover(ports);
+    return { mover, restart, writeAccount };
+  }
+
+  it('moves a running Codex conversation and resumes the same session on the new account', async () => {
+    const stored = conversation({ providerId: 'codex', recordedAccountId: undefined });
+    const { mover, restart, writeAccount } = moverFor('codex', stored);
+
+    const result = await mover.move({ conversationId: 'c1', accountId: 'work', reason: 'manual' });
+
+    expect(result).toMatchObject(
+      ok({ fromAccountId: 'primary', toAccountId: 'work', restarted: true })
+    );
+    expect(writeAccount).toHaveBeenCalledWith(
+      expect.objectContaining({ conversationId: 'c1' }),
+      'work'
+    );
+    expect(restart).toHaveBeenCalledWith(
+      expect.objectContaining({ sessionId: 'session-1' }),
+      'work',
+      'restart'
+    );
+  });
+
+  it('refuses another provider with the provider’s own error', async () => {
+    const codexMover = moverFor('codex', conversation({ providerId: 'claude' })).mover;
+    const claudeMover = moverFor('claude', conversation({ providerId: 'codex' })).mover;
+
+    await expect(
+      codexMover.move({ conversationId: 'c1', accountId: 'work', reason: 'manual' })
+    ).resolves.toEqual(err({ type: 'not-codex-conversation' }));
+    await expect(
+      claudeMover.move({ conversationId: 'c1', accountId: 'work', reason: 'manual' })
+    ).resolves.toEqual(err({ type: 'not-claude-conversation' }));
+  });
+
+  it('names ChatGPT accounts when a Codex session is not on this computer', async () => {
+    const remote = conversation({ providerId: 'codex', host: { type: 'remote', id: 'ssh-1' } });
+
+    await expect(
+      moverFor('codex', remote).mover.move({
+        conversationId: 'c1',
+        accountId: 'work',
+        reason: 'manual',
+      })
+    ).resolves.toEqual(
+      err({
+        type: 'not-local',
+        message: 'ChatGPT accounts apply only to sessions on this computer',
+      })
+    );
+  });
+
+  it('describes Codex conversations to the Codex mover only', async () => {
+    const codex = conversation({ providerId: 'codex', recordedAccountId: 'work' });
+
+    await expect(moverFor('codex', codex).mover.describe('c1')).resolves.toMatchObject({
+      conversationId: 'c1',
+      accountId: 'work',
+    });
+    await expect(moverFor('claude', codex).mover.describe('c1')).resolves.toBeNull();
   });
 });

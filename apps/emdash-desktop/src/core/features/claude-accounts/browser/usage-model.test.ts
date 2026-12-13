@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { ClaudeAccountUsage, ClaudeUsageSnapshot } from '../api/types';
+import { CODEX_ACCOUNTS_UI_COPY } from './accounts-ui-copy';
 import {
   compactUsage,
   formatAsOf,
@@ -321,5 +322,52 @@ describe('compactUsage', () => {
     ]);
     expect(compactUsage(undefined)).toEqual([]);
     expect(compactUsage(usage({ status: 'unavailable', snapshot: null }))).toEqual([]);
+  });
+});
+
+describe('ChatGPT (Codex) usage copy', () => {
+  const codex = CODEX_ACCOUNTS_UI_COPY;
+
+  it('names ChatGPT in the stale notes, and Claude by default', () => {
+    expect(staleUsageNote('unauthorized', codex)).toBe(
+      "ChatGPT didn't accept this sign-in. Sign in again to update."
+    );
+    expect(staleUsageNote('rate-limited', codex)).toBe(
+      'ChatGPT is limiting usage checks. Try again in a few minutes.'
+    );
+    expect(staleUsageNote('network', codex)).toBe("Couldn't reach ChatGPT.");
+    expect(staleUsageNote('network')).toBe("Couldn't reach Claude.");
+  });
+
+  it('names ChatGPT when usage is unavailable', () => {
+    const unavailable = (reason: ClaudeAccountUsage['reason']) =>
+      usageRowView(usage({ status: 'unavailable', snapshot: null, reason }), NOW, undefined, codex);
+    expect(unavailable('unauthorized')).toEqual({
+      kind: 'unavailable',
+      message: "ChatGPT didn't accept this sign-in.",
+      action: 'sign-in',
+    });
+    expect(unavailable('network')).toEqual({
+      kind: 'unavailable',
+      message: "Couldn't reach ChatGPT. Check your connection.",
+      action: null,
+    });
+    expect(unavailable('not-logged-in')).toEqual({
+      kind: 'unavailable',
+      message: 'Not signed in.',
+      action: 'sign-in',
+    });
+  });
+
+  it('shows a Plus plan with only the weekly window and no per-model line', () => {
+    const plus = usage({
+      snapshot: snapshot({ subscriptionType: 'plus', fiveHour: null }),
+    });
+    const view = usageRowView(plus, NOW, undefined, codex);
+    expect(view.kind).toBe('meters');
+    if (view.kind !== 'meters') return;
+    expect(view.meters.map((meter) => meter.key)).toEqual(['weekly']);
+    expect(view.models).toEqual([]);
+    expect(usagePlanLabel(plus, {})).toBe('Plus');
   });
 });

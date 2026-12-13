@@ -19,6 +19,7 @@ export const COMPLETION_FOLLOW_UP_TOOLS: ReadonlySet<ConductorToolName> = new Se
   'describe_canvas',
   'show_app',
   'agent_details',
+  'agent_diagnostics',
   'recent_activity',
 ]);
 

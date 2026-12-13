@@ -1,6 +1,6 @@
 import { Spinner } from '@emdash/ui/react/primitives';
 import { observer } from 'mobx-react-lite';
-import { getClaudeAccountsStore } from '../contributions/browser/app-stores';
+import { useAccountsUi } from './accounts-ui';
 import { ClaudeUsageRow, useClaudeUsageWatch } from './claude-usage-rows';
 
 /**
@@ -17,7 +17,7 @@ export const ClaudeUsagePanel = observer(function ClaudeUsagePanel({
   onBeforeSignIn?: () => void;
 }) {
   useClaudeUsageWatch();
-  const store = getClaudeAccountsStore();
+  const { store } = useAccountsUi();
 
   if (!store.state) {
     return (

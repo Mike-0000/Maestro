@@ -1,11 +1,14 @@
 import { describe, expect, it } from 'vitest';
+import { isRequestTurnTool } from './agent-requests';
 import { isFollowUpTool } from './completion-follow-up';
+import { readsAgentText, taintClass } from './tainted-turn';
 import {
   CONFIRM_REQUIRED_TOOLS,
   conductorToolNames,
   conductorToolSchemas,
   DIRECT_TOOLS,
 } from './tools';
+import { isLineInstantTool } from './voice-line';
 
 describe('conductor tools', () => {
   it("appends the conductor's own tools after the others, before the code check", () => {
@@ -15,7 +18,7 @@ describe('conductor tools', () => {
       'adjust_instructions',
       'change_setting',
       'move_agent_account',
-      'investigate',
+      'agent_diagnostics',
     ]);
     // They run on the developer's own words; reading back changes nothing.
     for (const name of ['review_instructions', 'adjust_instructions', 'change_setting'] as const) {
@@ -109,10 +112,10 @@ describe('conductor tools', () => {
   });
 
   it('keeps the code-check and lookup tools last, behind no confirmation', () => {
-    // Last of 48: the tool list without them is then a plain prefix of the list with them. A
+    // Last of 49: the tool list without them is then a plain prefix of the list with them. A
     // tool added later goes just before them, and this moves with it.
     expect(conductorToolNames.slice(-2)).toEqual(['investigate', 'find_in_project']);
-    expect(conductorToolNames).toHaveLength(48);
+    expect(conductorToolNames).toHaveLength(49);
     const lookup = conductorToolSchemas.find_in_project;
     expect(lookup.safeParse({ terms: ['talk line', 'talkLine'], project: 'chorus' }).success).toBe(
       true
@@ -158,12 +161,36 @@ describe('conductor tools', () => {
 
   it('moves an agent to another Claude account at once, asking only in a tainted turn', () => {
     const move = conductorToolSchemas.move_agent_account;
+    expect(move.safeParse({ agent: 'Atlas', account: 'Work 2' }).success).toBe(true);
+    // The old name still works, as an alias.
     expect(move.safeParse({ agent: 'Atlas', claude_account: 'Work 2' }).success).toBe(true);
     expect(move.safeParse({ agent: 'Atlas' }).success).toBe(false);
     expect(DIRECT_TOOLS.has('move_agent_account')).toBe(true);
     expect(CONFIRM_REQUIRED_TOOLS.has('move_agent_account')).toBe(false);
     // A finished agent's reply can never move an agent between accounts.
     expect(isFollowUpTool('move_agent_account')).toBe(false);
+  });
+
+  it('takes a provider-neutral account on spawn_agent, keeping claude_account as an alias', () => {
+    const spawn = conductorToolSchemas.spawn_agent;
+    const base = { provider: 'codex', task_name: 'Fix it', prompt: 'Go.' };
+    expect(spawn.safeParse({ ...base, account: 'Work' }).success).toBe(true);
+    expect(spawn.safeParse({ ...base, claude_account: 'Work' }).success).toBe(true);
+    expect(spawn.safeParse({ ...base, account: '' }).success).toBe(false);
+  });
+
+  it('diagnoses an agent read-only, in every turn that may read', () => {
+    const diagnose = conductorToolSchemas.agent_diagnostics;
+    expect(diagnose.safeParse({ agent: 'Atlas' }).success).toBe(true);
+    expect(diagnose.safeParse({}).success).toBe(false);
+    expect(DIRECT_TOOLS.has('agent_diagnostics')).toBe(false);
+    expect(CONFIRM_REQUIRED_TOOLS.has('agent_diagnostics')).toBe(false);
+    expect(isFollowUpTool('agent_diagnostics')).toBe(true);
+    expect(isRequestTurnTool('agent_diagnostics')).toBe(true);
+    expect(isLineInstantTool('agent_diagnostics')).toBe(true);
+    expect(taintClass('agent_diagnostics')).toBe('view');
+    // Its result holds text Codex and the agent wrote (errors, log lines).
+    expect(readsAgentText('agent_diagnostics')).toBe(true);
   });
 
   it('requires explicit confirmation for delivery rollback', () => {

@@ -46,6 +46,16 @@ export type MoveClaudeAccountError =
    */
   | { type: 'restart-failed'; message: string; restored: boolean };
 
+/** Moves a local Codex conversation to another ChatGPT account. Same shape as the Claude move. */
+export type MoveCodexAccountInput = MoveClaudeAccountInput;
+
+export type MoveCodexAccountResult = MoveClaudeAccountResult;
+
+export type MoveCodexAccountError =
+  | Exclude<MoveClaudeAccountError, { type: 'not-claude-conversation' }>
+  /** Only Codex conversations have a ChatGPT account. */
+  | { type: 'not-codex-conversation' };
+
 /** What a completed move reports, to the accounts event stream among others. */
 export type ClaudeAccountMoved = {
   conversationId: string;

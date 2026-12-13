@@ -64,6 +64,16 @@ export type ClaudeLimitSwitchDeps = {
   emit(event: ClaudeAccountsEvent): void;
   logger: Pick<Logger, 'info' | 'warn'>;
   now(): number;
+  /**
+   * The provider whose agent events this instance handles. Default `'claude'`; the Codex
+   * accounts run a second instance with `'codex'`. Events of other providers are ignored.
+   */
+  providerId?: string;
+  /**
+   * The limit message the session ended its turn with, or null. Default: Claude Code's message
+   * in the event, the chat reply or the terminal tail. Codex passes its own check.
+   */
+  limitLine?(conversation: LimitSwitchConversation, event: AgentEvent): Promise<string | null>;
 };
 
 /**
@@ -90,12 +100,21 @@ export class ClaudeLimitSwitchService {
   private readonly movesOnto = new Map<string, number[]>();
   private lastUsage: { at: number; usage: ClaudeAccountUsage[] } | null = null;
   private disposed = false;
+  private readonly providerId: string;
+  /** Log message prefix, after the provider: `ClaudeAccounts` or `CodexAccounts`. */
+  private readonly logPrefix: string;
 
-  constructor(private readonly deps: ClaudeLimitSwitchDeps) {}
+  constructor(private readonly deps: ClaudeLimitSwitchDeps) {
+    this.providerId = deps.providerId ?? CLAUDE_ACCOUNTS_PROVIDER_ID;
+    this.logPrefix =
+      this.providerId === CLAUDE_ACCOUNTS_PROVIDER_ID
+        ? 'ClaudeAccounts'
+        : `${this.providerId.charAt(0).toUpperCase()}${this.providerId.slice(1)}Accounts`;
+  }
 
   /** Feed every delivered agent event here. Never throws; the check runs in the background. */
   handleAgentEvent(event: AgentEvent): void {
-    if (this.disposed || event.providerId !== CLAUDE_ACCOUNTS_PROVIDER_ID) return;
+    if (this.disposed || event.providerId !== this.providerId) return;
     const id = event.conversationId;
     if (event.type === 'start') {
       this.working.add(id);
@@ -109,7 +128,7 @@ export class ClaudeLimitSwitchService {
     this.queue = this.queue
       .then(() => this.check(event))
       .catch((error: unknown) => {
-        this.deps.logger.warn('ClaudeAccounts: usage limit check failed', {
+        this.deps.logger.warn(`${this.logPrefix}: usage limit check failed`, {
           conversationId: id,
           error: error instanceof Error ? error.message : String(error),
         });
@@ -142,7 +161,7 @@ export class ClaudeLimitSwitchService {
     const resetAt = exhaustedUntil(current, now);
     if (resetAt === null) {
       // The session said so, but the account's figures do not: not switching on that alone.
-      this.deps.logger.info('ClaudeAccounts: limit message without usage at the limit', {
+      this.deps.logger.info(`${this.logPrefix}: limit message without usage at the limit`, {
         conversationId: conversation.conversationId,
         accountId: conversation.accountId,
         usage: current?.status ?? 'missing',
@@ -200,6 +219,7 @@ export class ClaudeLimitSwitchService {
     conversation: LimitSwitchConversation,
     event: AgentEvent
   ): Promise<string | null> {
+    if (this.deps.limitLine) return this.deps.limitLine(conversation, event);
     const fromEvent =
       usageLimitLineInReply(event.payload.lastAssistantMessage) ??
       usageLimitLineInReply(event.payload.message);
@@ -247,7 +267,7 @@ export class ClaudeLimitSwitchService {
     reason: ClaudeLimitUnhandledReason,
     message?: string
   ): void {
-    this.deps.logger.info('ClaudeAccounts: usage limit hit, conversation not moved', {
+    this.deps.logger.info(`${this.logPrefix}: usage limit hit, conversation not moved`, {
       conversationId: conversation.conversationId,
       accountId: conversation.accountId,
       reason,

@@ -20,7 +20,11 @@ import {
   type MouseEvent as ReactMouseEvent,
 } from 'react';
 import { ClaudeAccountMoveSubmenu } from '@core/features/claude-accounts/contributions/browser/claude-account-move-menu';
-import { getConversationClaudeAccountLabel } from '@core/features/claude-accounts/contributions/browser/conversation-account';
+import { CodexAccountMoveSubmenu } from '@core/features/claude-accounts/contributions/browser/codex-account-move-menu';
+import {
+  getConversationClaudeAccountLabel,
+  getConversationCodexAccountLabel,
+} from '@core/features/claude-accounts/contributions/browser/conversation-account';
 import type {
   ConversationManagerStore,
   ConversationStore,
@@ -129,8 +133,14 @@ const ConversationRow = observer(function ConversationRow({
     conversation.data.title
   );
   const rawTitle = conversation.data.title ?? '';
-  // Only set when there is more than one Claude account to tell apart.
+  // Only set when there is more than one Claude (or ChatGPT) account to tell apart.
   const claudeAccountLabel = getConversationClaudeAccountLabel(conversation.data);
+  const codexAccountLabel = getConversationCodexAccountLabel(conversation.data);
+  const accountTitle = claudeAccountLabel
+    ? `Claude account: ${claudeAccountLabel}`
+    : codexAccountLabel
+      ? `ChatGPT account: ${codexAccountLabel}`
+      : undefined;
   const commitRename = (value: string) => {
     if (committedRef.current) return;
     committedRef.current = true;
@@ -202,7 +212,7 @@ const ConversationRow = observer(function ConversationRow({
         <div
           role="button"
           tabIndex={0}
-          title={claudeAccountLabel ? `Claude account: ${claudeAccountLabel}` : undefined}
+          title={accountTitle}
           onClick={() => openConversation({ conversationId }, { preview: true })}
           onDoubleClick={handleDoubleClick}
           onKeyDown={(e) => {
@@ -287,6 +297,11 @@ const ConversationRow = observer(function ConversationRow({
           </>
         )}
         <ClaudeAccountMoveSubmenu
+          conversation={conversation.data}
+          remote={Boolean(getProjectSshConnectionId(projectId))}
+          working={conversation.status === 'working'}
+        />
+        <CodexAccountMoveSubmenu
           conversation={conversation.data}
           remote={Boolean(getProjectSshConnectionId(projectId))}
           working={conversation.status === 'working'}

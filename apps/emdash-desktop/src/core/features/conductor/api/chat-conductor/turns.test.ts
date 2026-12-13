@@ -80,6 +80,7 @@ describe('chat conductor tools', () => {
       'board_note',
       'board_note_remove',
       'name_task',
+      'diagnose_chat',
     ]);
     for (const tool of tools) {
       expect(tool.input_schema.type).toBe('object');
@@ -131,6 +132,18 @@ describe('chat conductor tools', () => {
     expect(chatConductorToolSchemas.restart_agent.safeParse({ claude_account: '' }).success).toBe(
       false
     );
+    expect(chatConductorToolSchemas.restart_agent.safeParse({ account: 'Work' }).success).toBe(
+      true
+    );
+    expect(
+      chatConductorToolSchemas.start_chat.safeParse({
+        provider: 'codex',
+        account: 'Work',
+        prompt: 'Go',
+      }).success
+    ).toBe(true);
+    expect(chatConductorToolSchemas.diagnose_chat.safeParse({ chat: 'Bravo' }).success).toBe(true);
+    expect(CHAT_ACTING_TOOLS.has('diagnose_chat')).toBe(false);
     // Everything that changes something is fenced; reading the accounts is not.
     expect([...CHAT_ACTING_TOOLS].sort()).toEqual([
       'answer_prompt',
@@ -483,6 +496,7 @@ describe('gateChatTool', () => {
     'update_notes',
     'set_status',
     'list_accounts',
+    'diagnose_chat',
   ];
 
   it('always allows tools that do not act', () => {

@@ -167,4 +167,24 @@ describe('conversation-config v1 schema', () => {
       data: { version: '1', type: 'pty' },
     });
   });
+
+  it('keeps the ChatGPT account on both variants without a new version', () => {
+    for (const type of ['pty', 'acp'] as const) {
+      const value = conversationConfig.schema.parse({
+        version: '1',
+        type,
+        codexAccountId: 'account-1',
+      });
+      expect(conversationConfig.parseJson(conversationConfig.serialize(value))).toEqual({
+        version: '1',
+        type,
+        codexAccountId: 'account-1',
+      });
+    }
+    // Conversations written before Codex accounts existed are unchanged, with no account.
+    expect(conversationConfig.safeParse({ version: '1', type: 'acp', model: 'o4-mini' })).toEqual({
+      status: 'ok',
+      data: { version: '1', type: 'acp', model: 'o4-mini' },
+    });
+  });
 });

@@ -12,16 +12,26 @@ import type { LiveSource } from '@emdash/wire/rpc';
 import { createController, type CallMeta, type Controller } from '@emdash/wire/rpc';
 import { and, eq } from 'drizzle-orm';
 import {
+  applyCodexAccountEnv,
+  CODEX_ACCOUNTS_PROVIDER_ID,
+  type CodexAccountLaunch,
+  type CodexAccountLaunchResolver,
+} from '@core/features/claude-accounts/api/node/codex-launch';
+import {
   applyClaudeAccountEnv,
   CLAUDE_ACCOUNTS_PROVIDER_ID,
   type ClaudeAccountLaunch,
   type ClaudeAccountLaunchResolver,
 } from '@core/features/claude-accounts/api/node/launch';
 import { conversationRegistryTable as conversations } from '@core/features/conversations/api/node/registry';
-import type { ClaudeAccountMover } from '@core/features/conversations/node/claude-account-move';
+import type {
+  ClaudeAccountMover,
+  CodexAccountMover,
+} from '@core/features/conversations/node/claude-account-move';
 import { createConversationOperations } from '@core/features/conversations/node/controller';
 import type {
   ClaudeAccountIdResolver,
+  CodexAccountIdResolver,
   CompensationRunner,
 } from '@core/features/conversations/node/createConversation';
 import {
@@ -73,6 +83,8 @@ export type ConversationRuntimeTarget = Readonly<{
   acpInput?: ConversationsAcpStartInput;
   /** The extra Claude account the ACP session runs under; its folder is prepared on attach. */
   claudeAccount?: ClaudeAccountLaunch;
+  /** The extra ChatGPT account the ACP Codex session runs under; prepared on attach. */
+  codexAccount?: CodexAccountLaunch;
 }>;
 
 type WorkspaceIdentityResolver = Readonly<{
@@ -114,6 +126,11 @@ export type CreateConversationsWireControllerOptions = Readonly<{
    * conversation is recorded with. Without it every session uses the primary sign-in.
    */
   claudeAccounts?: ClaudeAccountLaunchResolver & { resolveAccountId: ClaudeAccountIdResolver };
+  /**
+   * ChatGPT accounts: which account a Codex session runs under, and the id a new conversation is
+   * recorded with. Without it every session uses the primary sign-in.
+   */
+  codexAccounts?: CodexAccountLaunchResolver & { resolveAccountId: CodexAccountIdResolver };
   sessionLaunchContexts: Pick<TaskSessionLaunchContextResolver, 'resolve'>;
   logger: Logger;
   projects: Pick<ProjectAttachmentManager, 'requireAttached'>;
@@ -127,6 +144,8 @@ export type CreateConversationsWireControllerOptions = Readonly<{
   hostIsReachable: (hostRef: SerializedHostRef) => boolean;
   /** Moves a Claude conversation to another account; absent where accounts do not apply. */
   claudeAccountMoves?: Pick<ClaudeAccountMover, 'move'>;
+  /** Moves a Codex conversation to another ChatGPT account; absent where accounts do not apply. */
+  codexAccountMoves?: Pick<CodexAccountMover, 'move'>;
 }>;
 
 /**
@@ -142,6 +161,7 @@ export function createConversationRuntimeTargetResolver(
     | 'sessionLaunchContexts'
     | 'getSessionMcpServers'
     | 'claudeAccounts'
+    | 'codexAccounts'
   >
 ): (conversationId: string) => Promise<ConversationRuntimeTarget> {
   return (conversationId) =>
@@ -152,7 +172,8 @@ export function createConversationRuntimeTargetResolver(
       options.getProviderEnv,
       options.sessionLaunchContexts,
       options.getSessionMcpServers,
-      options.claudeAccounts
+      options.claudeAccounts,
+      options.codexAccounts
     );
 }
 
@@ -162,6 +183,7 @@ export function createConversationsWireController(
   const resolveTarget = options.resolveTarget ?? createConversationRuntimeTargetResolver(options);
   const hooks = options.hooks ?? createDefaultRuntimeHooks(options);
   const claudeAccounts = options.claudeAccounts;
+  const codexAccounts = options.codexAccounts;
   const conversationOperations = createConversationOperations({
     db: options.db,
     taskSessions: options.taskSessions,
@@ -173,6 +195,9 @@ export function createConversationsWireController(
     recordWorkStarted: options.localUpdates?.recordWorkStarted,
     resolveClaudeAccountId: claudeAccounts
       ? (explicit) => claudeAccounts.resolveAccountId(explicit)
+      : undefined,
+    resolveCodexAccountId: codexAccounts
+      ? (explicit) => codexAccounts.resolveAccountId(explicit)
       : undefined,
   });
   const target = (conversationId: string) => resolveTarget(conversationId);
@@ -282,6 +307,16 @@ export function createConversationsWireController(
       }
       return moves.move({ ...input, reason: 'manual' });
     },
+    moveCodexAccount: async (input) => {
+      const moves = options.codexAccountMoves;
+      if (!moves) {
+        return err({
+          type: 'unsupported' as const,
+          message: 'ChatGPT accounts are not available here',
+        });
+      }
+      return moves.move({ ...input, reason: 'manual' });
+    },
     getConversationsForTask: ({ projectId, taskId }) =>
       conversationOperations.getConversationsForTask(projectId, taskId),
     getConversationsForProject: ({ projectId }) =>
@@ -301,6 +336,9 @@ export function createConversationsWireController(
         // The agent process may start here, so the account's folder is brought up to date first.
         if (runtimeTarget.claudeAccount) {
           await options.claudeAccounts?.prepare(runtimeTarget.claudeAccount);
+        }
+        if (runtimeTarget.codexAccount) {
+          await options.codexAccounts?.prepare(runtimeTarget.codexAccount);
         }
         // The first attach of a new session sends its initial prompt queue to the agent.
         const releaseDispatch = input.initialQueue?.length
@@ -547,7 +585,8 @@ async function resolveConversationRuntimeTarget(
   getProviderEnv: ((providerId: string) => Promise<Record<string, string> | undefined>) | undefined,
   sessionLaunchContexts: Pick<TaskSessionLaunchContextResolver, 'resolve'>,
   getSessionMcpServers?: SessionMcpServersResolver,
-  claudeAccounts?: Pick<ClaudeAccountLaunchResolver, 'resolve'>
+  claudeAccounts?: Pick<ClaudeAccountLaunchResolver, 'resolve'>,
+  codexAccounts?: Pick<CodexAccountLaunchResolver, 'resolve'>
 ): Promise<ConversationRuntimeTarget> {
   const [row] = await db
     .select({
@@ -599,21 +638,28 @@ async function resolveConversationRuntimeTarget(
   if (launchContext && !launchContext.success) {
     throw new Error(`Could not resolve task session launch context: ${launchContext.error.type}`);
   }
-  // An extra Claude account's folder is on this computer, so only local sessions can use one.
+  // An extra account's folder is on this computer, so only local sessions can use one.
+  const localAcp = row.type === 'acp' && identity !== null && isLocalHostRef(identity.host);
   const claudeAccount =
-    row.type === 'acp' &&
-    row.providerId === CLAUDE_ACCOUNTS_PROVIDER_ID &&
-    claudeAccounts &&
-    identity &&
-    isLocalHostRef(identity.host)
+    localAcp && row.providerId === CLAUDE_ACCOUNTS_PROVIDER_ID && claudeAccounts
       ? ((await claudeAccounts.resolve(acpConfig?.claudeAccountId)) ?? undefined)
+      : undefined;
+  const codexAccount =
+    localAcp && row.providerId === CODEX_ACCOUNTS_PROVIDER_ID && codexAccounts
+      ? ((await codexAccounts.resolve(acpConfig?.codexAccountId)) ?? undefined)
       : undefined;
   const sessionEnv = {
     ...(providerEnv ?? {}),
     ...(launchContext?.success ? launchContext.data.env : {}),
   };
-  // Primary account: the environment is left exactly as it was.
-  const accountEnv = claudeAccount ? applyClaudeAccountEnv(sessionEnv, claudeAccount) : undefined;
+  // Primary account: the environment is left exactly as it was. `unsetEnv` keeps the user's
+  // inherited API keys away from the agent process (the ACP spawn removes them from the
+  // allowlisted environment it builds).
+  const accountEnv = claudeAccount
+    ? applyClaudeAccountEnv(sessionEnv, claudeAccount)
+    : codexAccount
+      ? applyCodexAccountEnv(sessionEnv, codexAccount)
+      : undefined;
   const processEnv = accountEnv?.env ?? sessionEnv;
   // Loopback servers only reach agents on this machine.
   const extraMcpServers =
@@ -664,6 +710,7 @@ async function resolveConversationRuntimeTarget(
     host: identity?.host ?? LOCAL_HOST_REF,
     acpInput,
     ...(claudeAccount ? { claudeAccount } : {}),
+    ...(codexAccount ? { codexAccount } : {}),
   };
 }
 

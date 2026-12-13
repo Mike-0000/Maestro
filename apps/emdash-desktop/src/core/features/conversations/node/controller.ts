@@ -5,6 +5,7 @@ import type { TelemetryService } from '@core/primitives/telemetry/api/telemetry'
 import type { AppDb } from '@core/services/app-db/node/db';
 import type {
   ClaudeAccountIdResolver,
+  CodexAccountIdResolver,
   CompensationRunner,
   ConversationWorkspaceIdentityResolver,
 } from './createConversation';
@@ -32,6 +33,7 @@ export function createConversationOperations(dependencies: {
   workspaceIdentity: ConversationWorkspaceIdentityResolver;
   recordWorkStarted?: RecordWorkStarted;
   resolveClaudeAccountId?: ClaudeAccountIdResolver;
+  resolveCodexAccountId?: CodexAccountIdResolver;
 }) {
   const { db, telemetry, withCompensation } = dependencies;
   return {
@@ -47,6 +49,7 @@ export function createConversationOperations(dependencies: {
         workspaceIdentity: dependencies.workspaceIdentity,
         recordWorkStarted: dependencies.recordWorkStarted,
         resolveClaudeAccountId: dependencies.resolveClaudeAccountId,
+        resolveCodexAccountId: dependencies.resolveCodexAccountId,
       }),
     deleteConversation: (projectId: string, taskId: string, conversationId: string) =>
       deleteConversation(db, dependencies.runtimes, projectId, taskId, conversationId, telemetry),

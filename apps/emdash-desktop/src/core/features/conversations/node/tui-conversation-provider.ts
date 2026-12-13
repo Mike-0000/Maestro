@@ -3,9 +3,13 @@ import { isLocalHostRef, type HostRef } from '@emdash/core/primitives/host/api';
 import type { TuiAgentStartInput } from '@emdash/core/runtimes/tui-agents/api';
 import { and, eq } from 'drizzle-orm';
 import {
+  applyCodexAccountEnv,
+  CODEX_ACCOUNTS_PROVIDER_ID,
+  type CodexAccountLaunchResolver,
+} from '@core/features/claude-accounts/api/node/codex-launch';
+import {
   applyClaudeAccountEnv,
   CLAUDE_ACCOUNTS_PROVIDER_ID,
-  type ClaudeAccountLaunch,
   type ClaudeAccountLaunchResolver,
 } from '@core/features/claude-accounts/api/node/launch';
 import { conversationRegistryTable as conversations } from '@core/features/conversations/api/node/registry';
@@ -81,6 +85,11 @@ export type TuiConversationProviderDependencies = {
    * uses the primary sign-in.
    */
   claudeAccounts?: ClaudeAccountLaunchResolver;
+  /**
+   * ChatGPT accounts: which account a Codex session runs under. Without it every session uses
+   * the primary sign-in.
+   */
+  codexAccounts?: CodexAccountLaunchResolver;
   /** Whether the host is a WSL2 distro on this computer. */
   isWslHost?(host: HostRef): Promise<boolean>;
   /**
@@ -206,11 +215,8 @@ export class TuiConversationProvider implements ConversationProvider {
       ...launchContext.data.env,
       ...sessionMcp?.env,
     };
-    const claudeAccount = await this.prepareClaudeAccount(conversation);
     // Primary account: the variables are left exactly as they were.
-    const accountEnv = claudeAccount
-      ? applyClaudeAccountEnv(sessionVars, claudeAccount)
-      : undefined;
+    const accountEnv = (await this.prepareAccountEnv(conversation, sessionVars)) ?? undefined;
     // The account's folder is on this computer. A session asked to run inside WSL2 keeps the
     // distro's own sign-in there, and gets the account only if it starts natively after all;
     // the runtime knows which, so it is handed both.
@@ -251,19 +257,35 @@ export class TuiConversationProvider implements ConversationProvider {
   }
 
   /**
-   * The extra Claude account this session runs under, with its folder brought up to date, or
-   * null for the primary account. The folder is on this computer, so sessions on another host
-   * keep that host's own sign-in.
+   * The session variables for the extra account (Claude or ChatGPT) this session runs under,
+   * with the account's folder brought up to date, or null for the primary account. The folder
+   * is on this computer, so sessions on another host keep that host's own sign-in.
    */
-  private async prepareClaudeAccount(
-    conversation: Conversation
-  ): Promise<ClaudeAccountLaunch | null> {
-    const accounts = this.dependencies.claudeAccounts;
-    if (!accounts || conversation.providerId !== CLAUDE_ACCOUNTS_PROVIDER_ID) return null;
+  private async prepareAccountEnv(
+    conversation: Conversation,
+    sessionVars: Readonly<Record<string, string>>
+  ): Promise<{ env: Record<string, string>; unsetEnv: string[] } | null> {
     if (!isLocalHostRef(this.host)) return null;
-    const launch = await accounts.resolve(conversation.claudeAccountId);
-    if (launch) await accounts.prepare(launch);
-    return launch;
+    switch (conversation.providerId) {
+      case CLAUDE_ACCOUNTS_PROVIDER_ID: {
+        const accounts = this.dependencies.claudeAccounts;
+        if (!accounts) return null;
+        const launch = await accounts.resolve(conversation.claudeAccountId);
+        if (!launch) return null;
+        await accounts.prepare(launch);
+        return applyClaudeAccountEnv(sessionVars, launch);
+      }
+      case CODEX_ACCOUNTS_PROVIDER_ID: {
+        const accounts = this.dependencies.codexAccounts;
+        if (!accounts) return null;
+        const launch = await accounts.resolve(conversation.codexAccountId);
+        if (!launch) return null;
+        await accounts.prepare(launch);
+        return applyCodexAccountEnv(sessionVars, launch);
+      }
+      default:
+        return null;
+    }
   }
 
   /**

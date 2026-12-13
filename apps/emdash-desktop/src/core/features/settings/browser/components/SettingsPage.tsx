@@ -46,6 +46,7 @@ const SIDEBAR_ITEMS: PageSidebarMenuItem[] = [
   navItemFor('conversations'),
   navItemFor('clis-models'),
   navItemFor('claude-accounts'),
+  navItemFor('codex-accounts'),
   navItemFor('mcp'),
   navItemFor('skills'),
   navItemFor('addons'),

@@ -4,6 +4,7 @@ import { err, ok, type Result } from '@emdash/shared';
 import type { LiveModelProvider, LiveSource } from '@emdash/wire/rpc';
 import { createController, type CallMeta, type Controller } from '@emdash/wire/rpc';
 import type { AgentOperations } from '@core/features/agents/node/controller';
+import { PRIMARY_CODEX_ACCOUNT_ID } from '@core/features/claude-accounts/api/codex-types';
 import { PRIMARY_CLAUDE_ACCOUNT_ID } from '@core/features/claude-accounts/api/types';
 import { forwardLiveModel } from '@core/services/runtime-clients/node/forward-live-model';
 import { agentsContract } from '../api';
@@ -27,7 +28,17 @@ export type CreateAgentsWireControllerOptions = Readonly<{
    * account does not exist.
    */
   resolveClaudeAccountLogin?: (accountId: string) => Promise<AccountLoginEnv | null>;
+  /** The same for a ChatGPT account (Codex): its CODEX_HOME, with API key overrides unset. */
+  resolveCodexAccountLogin?: (accountId: string) => Promise<AccountLoginEnv | null>;
 }>;
+
+/** Which provider an account sign-in belongs to, and how its login environment is found. */
+type AccountLoginProvider = {
+  providerId: string;
+  primaryAccountId: string;
+  resolve: CreateAgentsWireControllerOptions['resolveClaudeAccountLogin'];
+  refusal: string;
+};
 
 export function createAgentsWireController(options: CreateAgentsWireControllerOptions): Controller {
   const agentOperations = options.operations;
@@ -120,10 +131,20 @@ export function createAgentsWireController(options: CreateAgentsWireControllerOp
       withHostRuntime(options.runtimes, host, (runtime) =>
         runtime.agentConfig.hooksStatus({ providerId }, callOptions(meta))
       ),
-    startLogin: async ({ claudeAccountId, ...input }, meta) => {
+    startLogin: async ({ claudeAccountId, codexAccountId, ...input }, meta) => {
+      if (claudeAccountId !== undefined && codexAccountId !== undefined) {
+        return err({
+          type: 'invalid-state' as const,
+          message: 'A sign-in targets either a Claude account or a ChatGPT account, not both',
+        });
+      }
       let account: AccountLoginEnv | null = null;
       if (claudeAccountId !== undefined) {
-        const resolved = await resolveAccountLogin(options, input, claudeAccountId);
+        const resolved = await resolveAccountLogin(claudeLogin(options), input, claudeAccountId);
+        if (!resolved.success) return resolved;
+        account = resolved.data;
+      } else if (codexAccountId !== undefined) {
+        const resolved = await resolveAccountLogin(codexLogin(options), input, codexAccountId);
         if (!resolved.success) return resolved;
         account = resolved.data;
       }
@@ -208,19 +229,34 @@ async function resolveRuntimeSource(
   return source(runtime.data);
 }
 
+function claudeLogin(options: CreateAgentsWireControllerOptions): AccountLoginProvider {
+  return {
+    providerId: 'claude',
+    primaryAccountId: PRIMARY_CLAUDE_ACCOUNT_ID,
+    resolve: options.resolveClaudeAccountLogin,
+    refusal: 'Claude accounts can only be signed in to with Claude Code on this computer',
+  };
+}
+
+function codexLogin(options: CreateAgentsWireControllerOptions): AccountLoginProvider {
+  return {
+    providerId: 'codex',
+    primaryAccountId: PRIMARY_CODEX_ACCOUNT_ID,
+    resolve: options.resolveCodexAccountLogin,
+    refusal: 'ChatGPT accounts can only be signed in to with Codex on this computer',
+  };
+}
+
 async function resolveAccountLogin(
-  options: CreateAgentsWireControllerOptions,
+  provider: AccountLoginProvider,
   input: { host: HostRef; providerId: string },
   accountId: string
 ): Promise<Result<AccountLoginEnv | null, { type: 'invalid-state'; message: string }>> {
   // The primary account is the provider's ordinary sign-in, on whatever host and provider.
-  if (accountId === PRIMARY_CLAUDE_ACCOUNT_ID) return ok(null);
-  const resolve = options.resolveClaudeAccountLogin;
-  if (!resolve || input.providerId !== 'claude' || !isLocalHostRef(input.host)) {
-    return err({
-      type: 'invalid-state',
-      message: 'Claude accounts can only be signed in to with Claude Code on this computer',
-    });
+  if (accountId === provider.primaryAccountId) return ok(null);
+  const resolve = provider.resolve;
+  if (!resolve || input.providerId !== provider.providerId || !isLocalHostRef(input.host)) {
+    return err({ type: 'invalid-state', message: provider.refusal });
   }
   try {
     return ok(await resolve(accountId));

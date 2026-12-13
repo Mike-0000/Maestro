@@ -2,6 +2,8 @@ import { isLocalHostRef, type HostRef } from '@emdash/core/primitives/host/api';
 import { err, ok, type Result } from '@emdash/shared';
 import { KeyedMutex } from '@emdash/shared/concurrency';
 import type { Logger } from '@emdash/shared/logger';
+import { PRIMARY_CODEX_ACCOUNT_ID } from '@core/features/claude-accounts/api/codex-types';
+import { CODEX_ACCOUNTS_PROVIDER_ID } from '@core/features/claude-accounts/api/node/codex-launch';
 import { CLAUDE_ACCOUNTS_PROVIDER_ID } from '@core/features/claude-accounts/api/node/launch';
 import {
   PRIMARY_CLAUDE_ACCOUNT_ID,
@@ -13,7 +15,52 @@ import type {
   MoveClaudeAccountError,
   MoveClaudeAccountInput,
   MoveClaudeAccountResult,
+  MoveCodexAccountError,
 } from '@core/features/conversations/api/claude-account-move';
+
+/** The move errors every provider shares: all but the "wrong provider" one. */
+type CommonMoveAccountError = Exclude<MoveClaudeAccountError, { type: 'not-claude-conversation' }>;
+
+/**
+ * The provider whose accounts a mover moves conversations between. Claude is the default; Codex
+ * (ChatGPT accounts) works the same way with its own config field and wording.
+ */
+export type AccountMoveProvider<E extends MoveClaudeAccountError | MoveCodexAccountError> = {
+  /** The agent provider id a movable conversation must have. */
+  id: typeof CLAUDE_ACCOUNTS_PROVIDER_ID | typeof CODEX_ACCOUNTS_PROVIDER_ID;
+  /** The conversation config field that records the account. */
+  configField: 'claudeAccountId' | 'codexAccountId';
+  /** The account a conversation with no recorded account runs on. */
+  primaryAccountId: string;
+  /** What a conversation of another provider is refused with. */
+  wrongProvider: Extract<E, { type: 'not-claude-conversation' | 'not-codex-conversation' }>;
+  /** The accounts' name in messages, e.g. "Claude accounts". */
+  accountsName: string;
+  /** The agent's name in messages, e.g. "Claude Code". */
+  agentName: string;
+  /** Log line prefix. */
+  logPrefix: string;
+};
+
+export const CLAUDE_ACCOUNT_MOVE_PROVIDER: AccountMoveProvider<MoveClaudeAccountError> = {
+  id: CLAUDE_ACCOUNTS_PROVIDER_ID,
+  configField: 'claudeAccountId',
+  primaryAccountId: PRIMARY_CLAUDE_ACCOUNT_ID,
+  wrongProvider: { type: 'not-claude-conversation' },
+  accountsName: 'Claude accounts',
+  agentName: 'Claude Code',
+  logPrefix: 'ClaudeAccounts',
+};
+
+export const CODEX_ACCOUNT_MOVE_PROVIDER: AccountMoveProvider<MoveCodexAccountError> = {
+  id: CODEX_ACCOUNTS_PROVIDER_ID,
+  configField: 'codexAccountId',
+  primaryAccountId: PRIMARY_CODEX_ACCOUNT_ID,
+  wrongProvider: { type: 'not-codex-conversation' },
+  accountsName: 'ChatGPT accounts',
+  agentName: 'Codex',
+  logPrefix: 'CodexAccounts',
+};
 
 /** What a move needs to know about the conversation, read once before anything changes. */
 export type ClaudeMoveConversation = {
@@ -110,14 +157,23 @@ export type MovableClaudeConversation = {
  * that cannot bring the session back on the new account puts the previous account back, so a
  * conversation never stays recorded on an account it is not running on.
  */
-export class ClaudeAccountMover {
+export class ClaudeAccountMover<
+  E extends MoveClaudeAccountError | MoveCodexAccountError = MoveClaudeAccountError,
+> {
   private readonly locks = new KeyedMutex();
+  private readonly provider: AccountMoveProvider<E>;
 
-  constructor(private readonly ports: ClaudeAccountMovePorts) {}
+  constructor(
+    private readonly ports: ClaudeAccountMovePorts,
+    provider?: AccountMoveProvider<E>
+  ) {
+    // Without a provider the mover is the Claude one (E keeps its Claude default then).
+    this.provider = provider ?? (CLAUDE_ACCOUNT_MOVE_PROVIDER as unknown as AccountMoveProvider<E>);
+  }
 
   move(
     request: ClaudeAccountMoveRequest
-  ): Promise<Result<MoveClaudeAccountResult, MoveClaudeAccountError>> {
+  ): Promise<Result<MoveClaudeAccountResult, CommonMoveAccountError | E>> {
     return this.locks.runExclusive(request.conversationId, () => this.moveExclusive(request));
   }
 
@@ -127,7 +183,7 @@ export class ClaudeAccountMover {
    */
   async describe(conversationId: string): Promise<MovableClaudeConversation | null> {
     const conversation = await this.ports.load(conversationId);
-    if (!conversation || movability(conversation) !== null) return null;
+    if (!conversation || movability(conversation, this.provider) !== null) return null;
     const linked = conversation as LinkedClaudeMoveConversation;
     return {
       conversationId,
@@ -140,11 +196,11 @@ export class ClaudeAccountMover {
 
   private async moveExclusive(
     request: ClaudeAccountMoveRequest
-  ): Promise<Result<MoveClaudeAccountResult, MoveClaudeAccountError>> {
+  ): Promise<Result<MoveClaudeAccountResult, CommonMoveAccountError | E>> {
     const { conversationId } = request;
     const conversation = await this.ports.load(conversationId);
     if (!conversation) return err({ type: 'conversation-not-found', conversationId });
-    const refused = movability(conversation);
+    const refused = movability(conversation, this.provider);
     if (refused) return err(refused);
     const linked = conversation as LinkedClaudeMoveConversation;
 
@@ -189,7 +245,7 @@ export class ClaudeAccountMover {
       followUpSent = sent.success;
       if (!sent.success) {
         this.ports.logger.warn(
-          'ClaudeAccounts: the follow-up after a move did not reach the agent',
+          `${this.provider.logPrefix}: the follow-up after a move did not reach the agent`,
           {
             conversationId,
             error: sent.error,
@@ -198,7 +254,7 @@ export class ClaudeAccountMover {
       }
     }
 
-    this.ports.logger.info('ClaudeAccounts: conversation moved to another account', {
+    this.ports.logger.info(`${this.provider.logPrefix}: conversation moved to another account`, {
       conversationId,
       fromAccountId,
       toAccountId: target.id,
@@ -231,15 +287,16 @@ export class ClaudeAccountMover {
     previousAccountId: string,
     mode: ClaudeSessionRestartMode,
     failure: string
-  ): Promise<MoveClaudeAccountError> {
+  ): Promise<CommonMoveAccountError> {
     const { conversationId } = conversation;
-    this.ports.logger.warn('ClaudeAccounts: the session did not come back on the new account', {
+    const prefix = this.provider.logPrefix;
+    this.ports.logger.warn(`${prefix}: the session did not come back on the new account`, {
       conversationId,
       error: failure,
     });
     const rewritten = await this.ports.writeAccount(conversation, conversation.recordedAccountId);
     if (!rewritten.success) {
-      this.ports.logger.warn('ClaudeAccounts: could not put the previous account back', {
+      this.ports.logger.warn(`${prefix}: could not put the previous account back`, {
         conversationId,
         error: rewritten.error,
       });
@@ -247,7 +304,7 @@ export class ClaudeAccountMover {
     }
     const back = await this.ports.session.restart(conversation, previousAccountId, mode);
     if (!back.success) {
-      this.ports.logger.warn('ClaudeAccounts: could not resume on the previous account', {
+      this.ports.logger.warn(`${prefix}: could not resume on the previous account`, {
         conversationId,
         error: back.error,
       });
@@ -268,22 +325,23 @@ export class ClaudeAccountMover {
 
   private async currentAccountId(conversation: ClaudeMoveConversation): Promise<string> {
     // No recorded account: created on the primary sign-in, and it stays there (see `resolve`).
-    if (conversation.recordedAccountId === undefined) return PRIMARY_CLAUDE_ACCOUNT_ID;
+    if (conversation.recordedAccountId === undefined) return this.provider.primaryAccountId;
     return this.ports.accounts.resolveAccountId(conversation.recordedAccountId);
   }
 }
 
-function movability(conversation: ClaudeMoveConversation): MoveClaudeAccountError | null {
-  if (conversation.providerId !== CLAUDE_ACCOUNTS_PROVIDER_ID) {
-    return { type: 'not-claude-conversation' };
-  }
+function movability<E extends MoveClaudeAccountError | MoveCodexAccountError>(
+  conversation: ClaudeMoveConversation,
+  provider: AccountMoveProvider<E>
+): CommonMoveAccountError | E | null {
+  if (conversation.providerId !== provider.id) return provider.wrongProvider;
   if (conversation.projectId === null || conversation.taskId === null) {
     return { type: 'unsupported', message: 'The conversation is not linked to a task' };
   }
   if (!isLocalHostRef(conversation.host)) {
     return {
       type: 'not-local',
-      message: 'Claude accounts apply only to sessions on this computer',
+      message: `${provider.accountsName} apply only to sessions on this computer`,
     };
   }
   if (conversation.inWsl) {
@@ -301,5 +359,12 @@ function movability(conversation: ClaudeMoveConversation): MoveClaudeAccountErro
 }
 
 export function createClaudeAccountMover(ports: ClaudeAccountMovePorts): ClaudeAccountMover {
-  return new ClaudeAccountMover(ports);
+  return new ClaudeAccountMover(ports, CLAUDE_ACCOUNT_MOVE_PROVIDER);
+}
+
+/** Moves Codex conversations between ChatGPT accounts, exactly as Claude ones are moved. */
+export type CodexAccountMover = ClaudeAccountMover<MoveCodexAccountError>;
+
+export function createCodexAccountMover(ports: ClaudeAccountMovePorts): CodexAccountMover {
+  return new ClaudeAccountMover(ports, CODEX_ACCOUNT_MOVE_PROVIDER);
 }

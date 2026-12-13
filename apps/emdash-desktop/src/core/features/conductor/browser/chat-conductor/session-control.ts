@@ -1,10 +1,12 @@
 import type {
   MoveClaudeAccountError,
   MoveClaudeAccountResult,
+  MoveCodexAccountError,
 } from '@core/features/conversations/api/claude-account-move';
 
 /**
- * Restarting and stopping a chat's agent session, and moving it to another Claude account, for
+ * Restarting and stopping a chat's agent session, and moving it to another account of its
+ * provider (a Claude account for Claude Code, a ChatGPT account for Codex), for
  * the chat's conductor. The steps and what is reported live here; everything they touch comes in
  * through `SessionControlDeps`, so the logic is tested without the app.
  */
@@ -13,9 +15,12 @@ type Account = { id: string; label: string };
 
 export type AccountChoice = { ok: true; account: Account } | { ok: false; message: string };
 
+/** Why a move failed, for either provider. */
+export type MoveError = MoveClaudeAccountError | MoveCodexAccountError;
+
 export type MoveOutcome =
   | { success: true; data: MoveClaudeAccountResult }
-  | { success: false; error: MoveClaudeAccountError };
+  | { success: false; error: MoveError };
 
 export type SessionControlDeps = {
   /** A terminal agent, or a chat (ACP) agent whose session starts with its next prompt. */
@@ -31,16 +36,17 @@ export type SessionControlDeps = {
   start(): Promise<boolean>;
   /** Types a prompt into the session once it takes input. False when it did not get there. */
   deliver(prompt: string): Promise<boolean>;
-  /** The account the agent runs on; null when it runs on none (not Claude Code). */
+  /** The account the agent runs on; null when it runs on none (not Claude Code or Codex). */
   currentAccount(): Account | null;
   resolveAccount(reference: string): AccountChoice;
   /** Maestro's own move: records the account and restarts the session on it. */
   move(accountId: string, followUpPrompt: string | undefined): Promise<MoveOutcome>;
   /** One sentence on why a move failed. */
-  describeMoveError(error: MoveClaudeAccountError, target: string, previous: string): string;
+  describeMoveError(error: MoveError, target: string, previous: string): string;
 };
 
-export type RestartInput = { claudeAccount?: string; prompt?: string };
+/** `account` names an account of the agent's own provider. */
+export type RestartInput = { account?: string; prompt?: string };
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -106,7 +112,7 @@ async function restartInPlace(
 }
 
 /**
- * Restarts the chat's agent session. With `claudeAccount` it moves the chat to that account
+ * Restarts the chat's agent session. With `account` it moves the chat to that account
  * through Maestro's own move, which stops, switches and resumes; asked for the account it is
  * already on, it restarts in place. Resolves to what happened; rejects when nothing useful did.
  */
@@ -115,14 +121,14 @@ export async function restartChatAgent(
   input: RestartInput,
   onLateFailure: (message: string) => void
 ): Promise<string> {
-  if (!input.claudeAccount) return restartInPlace(deps, input.prompt, onLateFailure);
+  if (!input.account) return restartInPlace(deps, input.prompt, onLateFailure);
   const current = deps.currentAccount();
   if (!current) {
     throw new Error(
-      `Only Claude Code agents run on a Claude account, and this chat's agent is ${deps.agentLabel}. Nothing was changed.`
+      `Only Claude Code and Codex agents run on an account, and this chat's agent is ${deps.agentLabel}. Nothing was changed.`
     );
   }
-  const choice = deps.resolveAccount(input.claudeAccount);
+  const choice = deps.resolveAccount(input.account);
   if (!choice.ok) throw new Error(`${choice.message} Nothing was changed.`);
   const target = choice.account;
   if (target.id === current.id) {

@@ -51,6 +51,8 @@ export class AcpAuthLoginBinding {
      * provider's status.
      */
     claudeAccountId?: string;
+    /** Codex on this computer only: sign in to this ChatGPT account, like `claudeAccountId`. */
+    codexAccountId?: string;
   }): Promise<AcpAuthLoginBinding> {
     const scope = createScope({ label: `auth-login:${args.providerId}` });
     const cancellation = { cancelOnDispose: true };
@@ -73,6 +75,7 @@ export class AcpAuthLoginBinding {
           methodId: args.methodId,
           ...(args.initialDims ?? {}),
           ...(args.claudeAccountId !== undefined ? { claudeAccountId: args.claudeAccountId } : {}),
+          ...(args.codexAccountId !== undefined ? { codexAccountId: args.codexAccountId } : {}),
         },
         { signal: scope.signal }
       );

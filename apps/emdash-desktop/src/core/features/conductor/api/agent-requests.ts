@@ -232,16 +232,18 @@ export const agentRequestKinds = {
       provider: labelField(40),
       task_name: labelField(80),
       brief: textField(BRIEF_CHARS),
+      // Still accepted from agents told of it before, so their requests are not refused. The new
+      // agent joins the asking agent's task, so it shares that task's folder either way.
       worktree: z.boolean().optional(),
       report_back: z.boolean().optional(),
     }),
     decidedBy: 'conductor',
     usage:
-      '{ provider, task_name, brief, worktree?, report_back? }. Starts a new agent in this project. provider is an installed agent id such as "claude" or "codex". brief is the complete, self-contained instruction for the new agent: it sees nothing of your conversation. worktree true gives it its own branch and worktree; otherwise it works in the project directory next to you. Unless report_back is false, its final reply is sent back to you when it finishes. Ask for an agent rather than taking on separate or parallel work yourself or leaving it undone. Work that needs computer use (the desktop, another application, a real browser driven by mouse and keyboard) always goes to provider "codex".',
+      '{ provider, task_name, brief, report_back? }. Starts a new agent as another chat in your own task, under the same conductor, working in the same folder as you; it never starts a new task or conductor. provider is an installed agent id such as "claude" or "codex". task_name is a short title for its work. brief is the complete, self-contained instruction for the new agent: it sees nothing of your conversation. Unless report_back is false, its final reply is sent back to you when it finishes. Ask for an agent rather than taking on separate or parallel work yourself or leaving it undone. Work that needs computer use (the desktop, another application, a real browser driven by mouse and keyboard) always goes to provider "codex".',
     spoken: (sender, payload) =>
       `${sender} asks to start a ${payload.provider} agent on “${spokenClip(payload.task_name, 80)}”.`,
     body: (payload) =>
-      `Start a ${payload.provider} agent on "${payload.task_name}"${payload.worktree ? ' in its own worktree' : ' in the project directory'}. Brief for the new agent (${payload.brief.length.toLocaleString('en-US')} characters; Maestro passes it on unchanged):\n${payload.brief}`,
+      `Start a ${payload.provider} agent on "${payload.task_name}" as a new chat in the asking agent's task, in its folder. Brief for the new agent (${payload.brief.length.toLocaleString('en-US')} characters; Maestro passes it on unchanged):\n${payload.brief}`,
     provider: (payload) => payload.provider,
     action: (payload, { sender, id }) => {
       const brief = between(payload.brief);
@@ -461,6 +463,7 @@ export const REQUEST_TURN_TOOLS: ReadonlySet<ConductorToolName> = new Set([
   'read_agent',
   'describe_canvas',
   'agent_details',
+  'agent_diagnostics',
   'recent_activity',
   'answer_request',
   'show_app',

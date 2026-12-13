@@ -31,6 +31,7 @@ const VIEW_TOOLS: ReadonlySet<string> = new Set([
   'read_agent',
   'describe_canvas',
   'agent_details',
+  'agent_diagnostics',
   'recent_activity',
   'find_conversations',
   'delivery_status',
@@ -99,7 +100,7 @@ export function taintedActionLabel(name: string, input: unknown): string {
     case 'change_setting':
       return `Set ${(field(input, 'setting') ?? 'a setting').replace(/_/g, ' ')} to ${field(input, 'value') ?? '?'}`;
     case 'move_agent_account':
-      return `Move ${agent ?? 'the agent'} to the ${field(input, 'claude_account') ?? 'other'} Claude account`;
+      return `Move ${agent ?? 'the agent'} to the ${field(input, 'account') ?? field(input, 'claude_account') ?? 'other'} account`;
     case 'answer_request':
       return `Answer request ${field(input, 'request_id') ?? ''}: ${field(input, 'decision') ?? 'decide'}`.trim();
     default:
@@ -188,6 +189,7 @@ export function isBareReply(text: string, agentNames: readonly string[] = []): b
 const AGENT_TEXT_TOOLS: ReadonlySet<string> = new Set([
   'read_agent',
   'agent_details',
+  'agent_diagnostics',
   'recent_activity',
   'find_conversations',
   'look_at_app',

@@ -32,6 +32,8 @@ export type AgentFact = {
   readonly desk?: string;
   readonly focused?: boolean;
   readonly diff?: string;
+  /** The account it runs on ("ChatGPT account Work"), when there is more than one to choose from. */
+  readonly account?: string;
 };
 
 /** Newest first; an agent still being created has no date yet and is the newest of all. */
@@ -67,6 +69,7 @@ export function agentLine(agent: AgentFact, now: number): string {
   if (agent.region) parts.push(`in region ${agent.region}`);
   if (agent.desk) parts.push(`on desk ${agent.desk}`);
   if (agent.diff) parts.push(agent.diff);
+  if (agent.account) parts.push(`runs on ${agent.account}`);
   return `- ${agent.name} (${agent.providerLabel}${also}${focus}): ${parts.join('; ')}`;
 }
 
