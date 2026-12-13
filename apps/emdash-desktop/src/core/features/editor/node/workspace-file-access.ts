@@ -8,19 +8,21 @@ import type {
   WorkspaceIdentityService,
 } from '@core/features/workspaces/api/node/workspace-identity-service';
 import type { WorkspaceFileAccessError } from '../api/contract';
+import { isViewableImagePath } from '../api/open-file-tool';
 import { isSecretFileName } from '../api/secret-files';
 
 /**
  * Decides which files an agent (or the conductor) may open in the editor for the developer to
- * edit. A file is allowed when it is inside the agent's working directory or the project folder,
- * with symlinks resolved, is a regular file, is not larger than the editor opens, and is text.
- * Any name is allowed, dotfiles such as `.env.local` included. A file with other hard links is
+ * edit or look at. A file is allowed when it is inside the agent's working directory or the
+ * project folder, with symlinks resolved, is a regular file, is not larger than the editor opens,
+ * and is text or a raster image the editor shows as a picture (by extension: see
+ * `VIEWABLE_IMAGE_EXTENSIONS`). Other binary files are refused. Any name is allowed, dotfiles such as `.env.local` included. A file with other hard links is
  * refused, since realpath cannot show where its other names are. Containment is checked on real
  * paths, but the path handed back is spelled from the recorded workspace or project folder (which
  * may itself sit behind a symlink, such as `/home` -> `/var/home`), so the editor keys it the same
- * way as the file tree and the task view do. With `create`, a missing file is
+ * way as the file tree and the task view do. With `create`, a missing text file is
  * created empty when its folder (symlinks resolved) is inside those folders; folders are never
- * created.
+ * created, and an image is never created (an empty one would only show an error).
  *
  * Remote workspaces (SSH): agent sessions that can call `open_file` are local, so only the
  * conductor's `checkFile` reaches a remote workspace. The files runtime that could stat a remote
@@ -38,6 +40,13 @@ import { isSecretFileName } from '../api/secret-files';
  * anything larger as too-large, so offering it would only show an error.
  */
 export const MAX_EDITABLE_BYTES = 200 * 1024;
+
+/**
+ * Largest image the editor shows. Mirrors `IMAGE_PREVIEW_MAX_BYTES` in
+ * core/features/files/api/browser/file-content.ts, which reads images up to this size and reports
+ * a larger one as an error.
+ */
+export const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 
 /** How much of a file is read to tell text from binary, as Git does. */
 const BINARY_SNIFF_BYTES = 8 * 1024;
@@ -130,6 +139,12 @@ async function checkLocal(
   } catch (error) {
     if (!isMissing(error)) return fail('unreadable', `${candidate} could not be read.`);
     if (!create) return fail('not-found', `There is no file at ${candidate}.`);
+    if (isViewableImagePath(candidate)) {
+      return fail(
+        'create-failed',
+        `${path.basename(candidate)} is an image, so it cannot be created empty; only text files can.`
+      );
+    }
     return createEmpty(candidate, roots);
   }
   // A link inside an allowed folder may lead out of it.
@@ -152,6 +167,17 @@ async function checkLocal(
   } catch {
     return fail('unreadable', `${candidate} could not be read.`);
   }
+  // An image is shown, not edited: its bytes are binary by nature and it may be larger. The
+  // extension of the real file decides, so a link named .png cannot carry another binary in.
+  if (isViewableImagePath(real)) {
+    if (size > MAX_IMAGE_BYTES) {
+      return fail(
+        'too-large',
+        `${name} is ${megabytes(size)}; the editor shows images up to ${megabytes(MAX_IMAGE_BYTES)}.`
+      );
+    }
+    return ok({ path: spelled, name, created: false });
+  }
   if (size > MAX_EDITABLE_BYTES) {
     return fail(
       'too-large',
@@ -161,7 +187,10 @@ async function checkLocal(
   const binary = await looksBinary(real);
   if (binary === null) return fail('unreadable', `${candidate} could not be read.`);
   if (binary) {
-    return fail('binary', `${name} is a binary file, so it cannot be edited as text.`);
+    return fail(
+      'binary',
+      `${name} is a binary file, so the editor cannot show it; only text files and images open.`
+    );
   }
   return ok({ path: spelled, name, created: false });
 }
@@ -269,4 +298,8 @@ function isMissing(error: unknown): boolean {
 
 function kilobytes(bytes: number): string {
   return `${Math.ceil(bytes / 1024)} KB`;
+}
+
+function megabytes(bytes: number): string {
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }

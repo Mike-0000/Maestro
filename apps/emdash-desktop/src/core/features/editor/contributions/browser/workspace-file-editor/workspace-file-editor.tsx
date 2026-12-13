@@ -15,6 +15,7 @@ import {
 } from '@core/features/editor/browser/monaco/monaco-config';
 import { registerActiveCodeEditor } from '@core/features/editor/browser/renderers/activeCodeEditor';
 import { DEFAULT_EDITOR_OPTIONS } from '@core/features/editor/browser/renderers/utils';
+import { FILE_CONTENT_TYPES } from '@core/features/editor/browser/task-editor/file-content-types';
 import { FileStatusPlaceholder } from '@core/features/editor/browser/task-editor/file-status-placeholder';
 import { openWithOS } from '@core/features/workbench/api/browser/open-with-os';
 import { relativeToWorkspace } from '@core/features/workspaces/api/browser/workspace-path';
@@ -209,6 +210,10 @@ const WorkspaceFileSession = observer(function WorkspaceFileSession({
           <div className="absolute inset-0">
             <EmptyState bare tone="loading" delayMs={0} label="Loading file…" />
           </div>
+        ) : !editable && resource.fileKind === 'image' && ImagePreview ? (
+          <div className="absolute inset-0">
+            <ImagePreview tab={resource} />
+          </div>
         ) : !editable ? (
           <div className="absolute inset-0">
             <NotEditable resource={resource} />
@@ -227,7 +232,10 @@ const WorkspaceFileSession = observer(function WorkspaceFileSession({
   );
 });
 
-/** Images, archives and the like have no text to edit: say so and offer the OS app. */
+/** An image has no text to edit: it is shown as the task view's file tab shows it. */
+const ImagePreview = FILE_CONTENT_TYPES.image.Preview;
+
+/** Archives and the like have no text to edit: say so and offer the OS app. */
 function NotEditable({ resource }: { resource: FileTabResource }) {
   const action =
     resource.ref?.host.type === 'local' && !isClientMode() ? (

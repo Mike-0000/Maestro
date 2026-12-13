@@ -49,7 +49,7 @@ describe('handleOpenRequest', () => {
     expect(ack.message).toContain('Opened .env.local for the developer');
     expect(ack.message).toContain('editor window on the canvas');
     expect(ack.message).toContain('line 3');
-    expect(ack.message).toContain('Wait for the developer to say they have saved it');
+    expect(ack.message).toContain('wait for them to say they have saved it');
     expect(mocks.toast).not.toHaveBeenCalled();
   });
 
@@ -63,6 +63,32 @@ describe('handleOpenRequest', () => {
     expect(mocks.openWorkspaceFile).toHaveBeenCalledWith(file, { conversationId: 'c1' });
     expect(ack.message).toContain('editor pane beside you in your task view');
     expect(ack.message).not.toContain('cursor');
+  });
+
+  it('opens an image for the developer to look at, and says when a page shows rendered', async () => {
+    mocks.openWorkspaceFile.mockResolvedValue({
+      placement: { surface: 'task', projectId: 'p1', taskId: 't1', navigate: false },
+      opened: true,
+    });
+    const image = { ...file, path: '/repo/shot.png', title: 'shot.png' };
+    const shown = await handleOpenRequest(request(true, { file: image }));
+    expect(shown).toEqual({
+      outcome: 'opened',
+      message:
+        'Opened shot.png for the developer to look at in an editor pane beside you in your task view.',
+    });
+
+    const page = { ...file, path: '/repo/report.html', title: 'report.html' };
+    expect((await handleOpenRequest(request(true, { file: page }))).message).toContain(
+      'showing it rendered'
+    );
+    // A line asks for the source.
+    expect((await handleOpenRequest(request(true, { file: page, line: 2 }))).message).not.toContain(
+      'rendered'
+    );
+
+    await handleOpenRequest(request(false, { file: image }));
+    expect(mocks.toast.mock.calls[0]?.[0]).toBe('Nova wants you to look at shot.png');
   });
 
   it('tells the agent the truth when no editor came up', async () => {

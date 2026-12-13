@@ -14,7 +14,7 @@ import path from 'node:path';
 import { hostRef, LOCAL_HOST_REF } from '@emdash/core/primitives/host/api';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { WorkspaceIdentity } from '@core/features/workspaces/api/node/workspace-identity-service';
-import { MAX_EDITABLE_BYTES, WorkspaceFileAccess } from './workspace-file-access';
+import { MAX_EDITABLE_BYTES, MAX_IMAGE_BYTES, WorkspaceFileAccess } from './workspace-file-access';
 
 let root: string;
 let project: string;
@@ -40,7 +40,14 @@ beforeAll(async () => {
   await writeFile(path.join(worktree, 'src', 'index.ts'), 'export {};\n');
   await writeFile(path.join(worktree, 'big.txt'), 'x'.repeat(MAX_EDITABLE_BYTES + 1));
   await writeFile(path.join(worktree, 'image.bin'), Buffer.from([0x89, 0x50, 0x00, 0x47]));
+  // A screenshot: binary, and larger than a text file may be.
+  const png = Buffer.alloc(MAX_EDITABLE_BYTES + 1024);
+  Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00]).copy(png);
+  await writeFile(path.join(worktree, 'shot.PNG'), png);
+  await writeFile(path.join(worktree, 'huge.jpg'), Buffer.alloc(MAX_IMAGE_BYTES + 1));
+  await writeFile(path.join(worktree, 'page.html'), '<h1>Hi</h1>\n');
   await writeFile(path.join(outside, 'secret.txt'), 'secret');
+  await writeFile(path.join(outside, 'pic.png'), png);
   // A folder link inside the worktree that leads out of it (a junction on Windows).
   await symlink(outside, path.join(worktree, 'elsewhere'), 'junction');
   try {
@@ -135,6 +142,22 @@ describe('WorkspaceFileAccess.checkFile', () => {
     expect(await refusal({ path: '.' })).toBe('not-a-file');
     expect(await refusal({ path: 'image.bin' })).toBe('binary');
     expect(await refusal({ path: 'big.txt' })).toBe('too-large');
+  });
+
+  it('opens an image for viewing up to the image limit, and an HTML page as text', async () => {
+    expect(await access.checkFile({ ...ws, path: 'shot.PNG' })).toEqual({
+      success: true,
+      data: { path: path.join(worktree, 'shot.PNG'), name: 'shot.PNG', created: false },
+    });
+    expect((await access.checkFile({ ...ws, path: 'page.html' })).success).toBe(true);
+    expect(await refusal({ path: 'huge.jpg' })).toBe('too-large');
+    expect(await refusal({ path: 'elsewhere/pic.png' })).toBe('outside-roots');
+    expect(await refusal({ path: path.join(outside, 'pic.png') })).toBe('outside-roots');
+  });
+
+  it('never creates an image', async () => {
+    expect(await refusal({ path: 'new.png', create: true })).toBe('create-failed');
+    expect(await refusal({ path: 'new.png' })).toBe('not-found');
   });
 
   it('reports a missing file, and refuses empty paths and NUL bytes', async () => {

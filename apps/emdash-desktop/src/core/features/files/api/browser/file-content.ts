@@ -41,10 +41,20 @@ export async function watchFileContent(
   };
 }
 
+/**
+ * Largest image a preview reads. The files runtime reads 200 KB by default, too little for a
+ * screenshot; a larger image comes back truncated and the preview reports it as an error. The
+ * editor's `open_file` check (`MAX_IMAGE_BYTES` in editor/node/workspace-file-access.ts) mirrors it.
+ */
+export const IMAGE_PREVIEW_MAX_BYTES = 10 * 1024 * 1024;
+
 /** Reads an image file's bytes and returns them as a data URL for previews. */
 export async function readImageFile(ref: HostFileRef) {
   const client = await getFilesClient();
-  const result = await client.fs.readBytes({ uri: encodeResourceUri(ref) });
+  const result = await client.fs.readBytes({
+    uri: encodeResourceUri(ref),
+    options: { maxBytes: IMAGE_PREVIEW_MAX_BYTES },
+  });
   if (!result.success) return result;
   const bytes = await result.data.bytes();
   const buffer = new ArrayBuffer(bytes.byteLength);
