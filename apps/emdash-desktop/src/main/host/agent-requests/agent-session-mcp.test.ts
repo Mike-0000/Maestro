@@ -1,6 +1,6 @@
-import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
+import { mkdtemp, readdir, readFile, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 const paths = vi.hoisted(() => ({ userData: '' }));
@@ -59,7 +59,11 @@ describe('agent session MCP servers', () => {
     const browserUrl = `http://127.0.0.1:${browserControlServer.listeningPort}/mcp`;
     const conductorUrl = `http://127.0.0.1:${agentRequestServer.listeningPort}/mcp`;
 
-    expect(sessionMcp.configPath).toBe(join(paths.userData, 'chorus', 'agent-mcp', 'conv_1.json'));
+    // A directory of its own per session, holding only mcp.json (Oh My Pi loads it with -e).
+    expect(sessionMcp.configPath).toBe(
+      join(paths.userData, 'chorus', 'agent-mcp', 'conv_1', 'mcp.json')
+    );
+    expect(await readdir(dirname(sessionMcp.configPath))).toEqual(['mcp.json']);
     expect(sessionMcp.servers).toEqual([
       { name: 'chorus-browser', url: browserUrl, tokenEnvVar: 'CHORUS_BROWSER_MCP_TOKEN' },
       { name: 'maestro', url: conductorUrl, tokenEnvVar: 'MAESTRO_CONDUCTOR_MCP_TOKEN' },
@@ -143,7 +147,9 @@ describe('agent session MCP servers', () => {
       settings.enabled = false;
       // Nothing to hand over: no session MCP, and no stale file with old tokens.
       expect(await resolveAgentSessionMcp(context)).toBeUndefined();
-      await expect(stat(sessionMcp.configPath)).rejects.toMatchObject({ code: 'ENOENT' });
+      await expect(stat(dirname(sessionMcp.configPath))).rejects.toMatchObject({
+        code: 'ENOENT',
+      });
     } finally {
       settings.enabled = true;
       register.mockRestore();

@@ -83,12 +83,15 @@ export async function resolveAgentSessionMcp(
   context: AgentSessionContext
 ): Promise<TuiSessionMcp | undefined> {
   const resolved = await resolveServers(context);
-  const dir = await agentMcpDir();
-  const configPath = join(dir, `${fileSafe(context.conversationId)}.json`);
+  // One directory per session holding only `mcp.json`: CLIs that load servers from a package
+  // directory (Oh My Pi's `-e <dir>`) get that directory and nothing else.
+  const sessionDir = join(await agentMcpDir(), fileSafe(context.conversationId));
+  const configPath = join(sessionDir, 'mcp.json');
   if (resolved.length === 0) {
-    await rm(configPath, { force: true });
+    await rm(sessionDir, { recursive: true, force: true });
     return undefined;
   }
+  await mkdir(sessionDir, { recursive: true, mode: 0o700 });
   const config = {
     mcpServers: Object.fromEntries(
       resolved.map(({ server }) => [

@@ -6,6 +6,7 @@ import {
 import {
   buildStandardCommand,
   createFileDropPlugin,
+  passthroughMcpAdapter,
 } from '@emdash/core/services/agent-plugins/api/plugins/helpers';
 import { envConfigRoot } from '@emdash/core/services/agent-plugins/api/plugins/helpers';
 import { createNativeAcpBehavior } from '../../helpers/acp-stdio';
@@ -105,6 +106,11 @@ export const plugin = definePlugin(
       },
       uninstall: { kind: 'package-manager' },
     },
+    mcp: {
+      kind: 'supported',
+      scope: 'global',
+      supportedTransports: ['stdio', 'http'],
+    },
     plugins: {
       kind: 'file-drop',
       scope: 'global',
@@ -136,6 +142,18 @@ export const provider = registerPluginBehavior(plugin, {
         sessionIdOnResumeOnly: true,
         modelFlag: '--model',
       }),
+  },
+  mcp: {
+    // OMP's user MCP file (<agent dir>/mcp.json) uses the canonical `mcpServers` shape.
+    ...passthroughMcpAdapter('.omp/agent/mcp.json'),
+    // OMP has no per-invocation MCP flag, but every `--extension` directory is also an extension
+    // package whose `mcp.json` it loads. The host's per-session directory holds only that file,
+    // so nothing is written to the worktree or the OMP config and the token stays out of argv.
+    // The `=` form keeps the path a single argument.
+    sessionArgs: (launch) => {
+      const dir = launch.configPath.replace(/[\\/][^\\/]*$/, '');
+      return dir && dir !== launch.configPath ? [`--extension=${dir}`] : [];
+    },
   },
   plugins: createFileDropPlugin({
     // OMP's documented hierarchy: PI_CODING_AGENT_DIR points at the agent dir
