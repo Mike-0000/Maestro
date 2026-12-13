@@ -3,8 +3,10 @@ import { getCanvasStore } from '@core/features/canvas/contributions/browser/app-
 import { log } from '@core/primitives/logging/browser/logger';
 import type { FileOpenAck, FileOpenRequest } from '../contract';
 import { workspaceFileName } from '../file-placement';
+import { isViewableImagePath } from '../open-file-tool';
 import { getEditorClient, type EditorClient } from './client';
 import { openWorkspaceFile } from './open-workspace-file';
+import { getFileKind, isPreviewableKind } from './renderers/fileKind';
 
 /** How long an offered file stays on screen as a toast. */
 const OFFER_TOAST_MS = 30_000;
@@ -57,7 +59,8 @@ export async function handleOpenRequest(request: FileOpenRequest): Promise<FileO
   try {
     if (request.present) return await present(request);
     const agent = conversationId ? getCanvasStore().spokenName(conversationId) : 'An agent';
-    toast(`${agent} wants you to edit ${name}`, {
+    const verb = isViewableImagePath(file.path) ? 'look at' : 'edit';
+    toast(`${agent} wants you to ${verb} ${name}`, {
       id: `file-offer:${file.workspaceId}:${file.path}`,
       description: file.title !== name ? `${file.title} · ${file.path}` : file.path,
       duration: OFFER_TOAST_MS,
@@ -93,13 +96,20 @@ async function present(request: FileOpenRequest): Promise<FileOpenAck> {
       message: `Maestro could not bring an editor for ${name} on screen. Tell the developer the file's path so they can open it themselves.`,
     };
   }
-  const where =
-    result.placement.surface === 'canvas'
-      ? 'in an editor window on the canvas, beside you'
-      : 'in an editor pane beside you in your task view';
+  const canvas = result.placement.surface === 'canvas';
+  const where = canvas
+    ? 'in an editor window on the canvas, beside you'
+    : 'in an editor pane beside you in your task view';
+  if (isViewableImagePath(file.path)) {
+    return { outcome: 'opened', message: `Opened ${name} for the developer to look at ${where}.` };
+  }
+  // The task view opens HTML, SVG, Markdown and CSV rendered (a line asks for the source); the
+  // canvas window shows the source.
+  const rendered = !canvas && !line && isPreviewableKind(getFileKind(file.path));
   const cursor = line ? `, with the cursor on line ${line}` : '';
+  const shown = rendered ? ', showing it rendered (the developer can switch to the source)' : '';
   return {
     outcome: 'opened',
-    message: `Opened ${name} for the developer ${where}${cursor}. Wait for the developer to say they have saved it before you read or use it, and do not ask them to paste its values into the chat.`,
+    message: `Opened ${name} for the developer ${where}${cursor}${shown}. If you asked them to edit it, wait for them to say they have saved it before you read or use it, and do not ask them to paste its values into the chat.`,
   };
 }

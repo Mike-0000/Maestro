@@ -1,9 +1,12 @@
 import { describe, expect, it } from 'vitest';
+import { RASTER_EXTS } from './browser/renderers/fileKind';
 import {
+  isViewableImagePath,
   OPEN_FILE_INSTRUCTIONS,
   OPEN_FILE_TOOL_NAME,
   openFileToolDefinition,
   parseOpenFileArguments,
+  VIEWABLE_IMAGE_EXTENSIONS,
 } from './open-file-tool';
 
 describe('openFileToolDefinition', () => {
@@ -32,6 +35,28 @@ describe('openFileToolDefinition', () => {
     expect(description).toContain('do not print secret values back');
     expect(description).toContain('working directory or the project folder');
     expect(OPEN_FILE_INSTRUCTIONS).toContain('open_file');
+  });
+});
+
+describe('showing files', () => {
+  it('tells agents to show HTML, images and other rendered files here, not in the app browser', () => {
+    const { description } = openFileToolDefinition();
+    for (const text of [description, OPEN_FILE_INSTRUCTIONS]) {
+      expect(text).toMatch(/HTML/);
+      expect(text).toMatch(/image/);
+      expect(text).toMatch(/chorus-browser/);
+    }
+    expect(description).toMatch(/show_markdown/);
+  });
+
+  it("knows the editor's raster image types", () => {
+    expect([...VIEWABLE_IMAGE_EXTENSIONS].sort()).toEqual([...RASTER_EXTS].sort());
+    expect(isViewableImagePath('C:\\work\\shot.PNG')).toBe(true);
+    expect(isViewableImagePath('/srv/a.b/photo.jpeg')).toBe(true);
+    expect(isViewableImagePath('page.html')).toBe(false);
+    expect(isViewableImagePath('icon.svg')).toBe(false);
+    expect(isViewableImagePath('.png')).toBe(false);
+    expect(isViewableImagePath('png')).toBe(false);
   });
 });
 

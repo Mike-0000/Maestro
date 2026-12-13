@@ -48,6 +48,19 @@ vi.mock('@core/features/editor/api/browser/open-file-store/open-file-store', asy
   };
 });
 
+vi.mock('@core/features/files/api/browser/file-content', async (original) => ({
+  ...(await original<Record<string, unknown>>()),
+  readImageFile: async () => ({
+    success: true,
+    data: {
+      dataUrl: 'data:image/png;base64,iVBORw0KGgo=',
+      mimeType: 'image/png',
+      size: 8,
+      truncated: false,
+    },
+  }),
+}));
+
 vi.mock('@core/features/editor/browser/monaco/monaco-bootstrap', () => ({
   monacoBootstrap: { getMonaco: () => undefined, setTheme: () => undefined },
 }));
@@ -198,8 +211,15 @@ describe('WorkspaceFileEditor', () => {
   });
 
   it('offers no editor for a binary file', async () => {
-    await render('/repo/assets/logo.png');
+    await render('/repo/assets/bundle.zip');
     expect(host.textContent).toContain('This file cannot be edited here');
+    expect(host.querySelector('[data-testid="workspace-file-editor-surface"]')).toBeNull();
+  });
+
+  it('shows an image instead of an editor', async () => {
+    await render('/repo/assets/logo.png');
+    await vi.waitFor(() => expect(host.querySelector('img[alt="logo.png"]')).not.toBeNull());
+    expect(host.textContent).not.toContain('This file cannot be edited here');
     expect(host.querySelector('[data-testid="workspace-file-editor-surface"]')).toBeNull();
   });
 });

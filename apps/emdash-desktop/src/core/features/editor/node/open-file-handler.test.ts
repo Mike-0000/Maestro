@@ -1,8 +1,13 @@
+import { mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { LOCAL_HOST_REF } from '@emdash/core/primitives/host/api';
 import { err, ok } from '@emdash/shared';
 import { describe, expect, it, vi } from 'vitest';
 import type { FileOpenAck, FileOpenRequest } from '../api/contract';
 import { createOpenFileHandler, type OpenFileCaller } from './open-file-handler';
 import { FileOpenHub } from './open-file-hub';
+import { WorkspaceFileAccess } from './workspace-file-access';
 
 const caller: OpenFileCaller = {
   conversationId: 'c1',
@@ -136,5 +141,47 @@ describe('FileOpenHub', () => {
     expect(hub.acknowledge(emitted[0]?.id ?? '', { outcome: 'opened', message: 'Late.' })).toBe(
       false
     );
+  });
+});
+
+describe('open_file handler with the real access check', () => {
+  it('hands an image and an HTML page to the window, and refuses other binaries', async () => {
+    const root = await realpath(await mkdtemp(path.join(os.tmpdir(), 'open-file-handler-')));
+    try {
+      await writeFile(path.join(root, 'chart.png'), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00]));
+      await writeFile(path.join(root, 'report.html'), '<h1>Report</h1>\n');
+      await writeFile(path.join(root, 'tool.exe'), Buffer.from([0x4d, 0x5a, 0x00]));
+      const access = new WorkspaceFileAccess({
+        resolve: async (workspaceId) =>
+          workspaceId === 'ws1'
+            ? { workspaceId, host: LOCAL_HOST_REF, path: root, projectId: 'p1' }
+            : null,
+        resolveProject: async () => null,
+      });
+      const open = vi.fn(
+        async (_input: Omit<FileOpenRequest, 'id' | 'at'>): Promise<FileOpenAck> => ({
+          outcome: 'opened',
+          message: 'Opened.',
+        })
+      );
+      const handle = createOpenFileHandler({ access, hub: { open } });
+
+      expect(await handle(caller, { path: 'chart.png' })).toEqual({ ok: true, message: 'Opened.' });
+      expect(await handle(caller, { path: 'report.html' })).toEqual({
+        ok: true,
+        message: 'Opened.',
+      });
+      expect(open.mock.calls.map(([input]) => input.file.path)).toEqual([
+        path.join(root, 'chart.png'),
+        path.join(root, 'report.html'),
+      ]);
+      const exe = await handle(caller, { path: 'tool.exe' });
+      expect(exe.ok).toBe(false);
+      expect(exe.message).toMatch(/binary/);
+      expect((await handle(caller, { path: 'new.png', create: true })).ok).toBe(false);
+      expect(open).toHaveBeenCalledTimes(2);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
   });
 });

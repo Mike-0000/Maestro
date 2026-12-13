@@ -10,11 +10,31 @@ import {
 } from '@emdash/core/services/agent-plugins/api/plugins/helpers';
 import { envConfigRoot } from '@emdash/core/services/agent-plugins/api/plugins/helpers';
 import { createNativeAcpBehavior } from '../../helpers/acp-stdio';
+import {
+  MAESTRO_CONDUCTOR_POLICY,
+  MAESTRO_FILE_TOOLS_POLICY,
+} from '../../helpers/maestro-guidance';
 import { ompAuthStatus } from './auth';
 import { icon } from './icon';
 import { OH_MY_PI_EXTENSION_CONTENT } from './plugin-file';
 
 const OH_MY_PI_EXTENSION_PATH = 'extensions/emdash-hook.ts';
+
+/** Everything Maestro appends to Oh My Pi's system prompt. */
+export const OMP_SYSTEM_PROMPT_APPEND = `${MAESTRO_CONDUCTOR_POLICY} ${MAESTRO_FILE_TOOLS_POLICY}`;
+
+const SYSTEM_PROMPT_FLAG = /^--(append-)?system-prompt(-template)?(=|$)/;
+
+/**
+ * Puts Maestro's guidance ahead of the user's extra args, in the `=` form so the text stays one
+ * argument (and never reads as the initial prompt). A user who sets their own system prompt in
+ * "Additional parameters" keeps it untouched. OMP reads an `--append-system-prompt` value that
+ * names an existing file as that file; this text never does.
+ */
+export function withMaestroGuidance(extraArgs: string[] = []): string[] {
+  if (extraArgs.some((arg) => SYSTEM_PROMPT_FLAG.test(arg))) return extraArgs;
+  return [`--append-system-prompt=${OMP_SYSTEM_PROMPT_APPEND}`, ...extraArgs];
+}
 
 export const plugin = definePlugin(
   {
@@ -135,13 +155,16 @@ export const provider = registerPluginBehavior(plugin, {
   },
   prompt: {
     buildCommand: (ctx: CommandContext) =>
-      buildStandardCommand(ctx, {
-        initialPromptFlag: '',
-        resumeFlag: '--session',
-        sessionIdFlag: '--session',
-        sessionIdOnResumeOnly: true,
-        modelFlag: '--model',
-      }),
+      buildStandardCommand(
+        { ...ctx, extraArgs: withMaestroGuidance(ctx.extraArgs) },
+        {
+          initialPromptFlag: '',
+          resumeFlag: '--session',
+          sessionIdFlag: '--session',
+          sessionIdOnResumeOnly: true,
+          modelFlag: '--model',
+        }
+      ),
   },
   mcp: {
     // OMP's user MCP file (<agent dir>/mcp.json) uses the canonical `mcpServers` shape.
