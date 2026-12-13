@@ -4,12 +4,13 @@ import {
   LOCAL_HOST_REF,
   type HostRef,
 } from '@emdash/core/primitives/host/api';
-import { err, ok } from '@emdash/shared';
+import { err, ok, type Result } from '@emdash/shared';
 import type { LiveSource } from '@emdash/wire/rpc';
 import { encodeTopic, isDownloadFileOpenResult, WireError, type WireFile } from '@emdash/wire/rpc';
 import { describe, expect, it, vi } from 'vitest';
 import { conversationsContract } from '../api';
 import type { ConversationsRuntimeResolveError as RuntimeResolveError } from '../api/runtime-adapter';
+import { createCodexAccountMover, type CodexAccountMover } from './claude-account-move';
 import { createConversationsWireController } from './wire-controller';
 
 vi.mock('@core/features/conversations/node/controller', () => ({
@@ -293,6 +294,131 @@ describe('createConversationsWireController', () => {
         expect(attachedWith().env?.CLAUDE_CONFIG_DIR).toBe('/user/config');
         expect(attachedWith()).not.toHaveProperty('unsetEnv');
       }
+    });
+  });
+
+  describe('ChatGPT (Codex) accounts on ACP sessions', () => {
+    const extra = {
+      accountId: 'codex-1',
+      configDir: '/data/codex-accounts/codex-1',
+      sqliteHome: '/home/user/.codex',
+    };
+    type AcpAttachInput = { env?: Record<string, string>; unsetEnv?: string[] };
+
+    function attachWith(options: {
+      launch: typeof extra | null;
+      config?: Record<string, unknown> | null;
+      providerId?: string;
+      host?: HostRef;
+    }) {
+      const attach = vi.fn(async (_input: AcpAttachInput) => ok(undefined));
+      const host = options.host ?? LOCAL_HOST_REF;
+      const codexAccounts = {
+        resolve: vi.fn(async (_accountId: string | undefined) => options.launch),
+        prepare: vi.fn(async () => {}),
+        resolveAccountId: vi.fn(async () => 'primary'),
+      };
+      const claudeAccounts = {
+        resolve: vi.fn(async () => null),
+        prepare: vi.fn(async () => {}),
+        resolveAccountId: vi.fn(async () => 'primary'),
+      };
+      const row = {
+        projectId: target.projectId,
+        taskId: target.taskId,
+        providerId: options.providerId ?? 'codex',
+        sessionId: null,
+        config: options.config ?? null,
+        type: 'acp',
+        workspaceId: 'workspace-1',
+      };
+      const db = {
+        select: vi.fn(() => ({
+          from: () => ({ leftJoin: () => ({ where: () => ({ limit: async () => [row] }) }) }),
+        })),
+      };
+      const controller = createConversationsWireController({
+        terminalFileSources: { prepare: vi.fn() },
+        db: db as never,
+        logger: { warn: vi.fn() } as never,
+        runtimes: { client: async () => ok({ acp: { attach } }) } as never,
+        workspaceIdentity: { resolve: vi.fn(async () => ({ host, path: target.workspacePath })) },
+        getProviderEnv: async () => ({
+          OPENAI_API_KEY: 'sk-settings',
+          CODEX_HOME: '/user/codex',
+          OPENAI_BASE_URL: 'https://proxy',
+        }),
+        claudeAccounts,
+        codexAccounts,
+        sessionLaunchContexts: {
+          resolve: async () =>
+            ok({
+              workspace: {
+                workspaceId: 'workspace-1',
+                projectId: target.projectId,
+                host,
+                path: target.workspacePath,
+              },
+              tmux: false,
+              env: { CODEX_API_KEY: 'project-key', PROJECT_ONLY: 'project' },
+            }),
+        },
+        telemetry: { capture: vi.fn() } as never,
+        projects: { requireAttached: vi.fn(() => ok({} as never)) },
+        taskSessions: { getTask: vi.fn() },
+        withCompensation: async ({ action }) => action(),
+        hostIsReachable: () => true,
+      });
+      const attached = controller.call('acp.attach', { conversationId: target.conversationId });
+      const attachedWith = () => {
+        const input = attach.mock.calls[0]?.[0];
+        if (!input) throw new Error('Expected the session to attach');
+        return input;
+      };
+      return { attach, attached, attachedWith, codexAccounts, claudeAccounts };
+    }
+
+    it('starts the adapter with the account homes and without inherited API keys', async () => {
+      const { attached, attachedWith, codexAccounts, claudeAccounts } = attachWith({
+        launch: extra,
+        config: { version: '1', type: 'acp', codexAccountId: 'codex-1' },
+      });
+      await attached;
+
+      expect(codexAccounts.resolve).toHaveBeenCalledWith('codex-1');
+      expect(codexAccounts.prepare).toHaveBeenCalledWith(extra);
+      expect(claudeAccounts.resolve).not.toHaveBeenCalled();
+      const input = attachedWith();
+      // This env is layered over the adapter's allowlisted env, and the adapter hands its own
+      // env on to `codex app-server`.
+      expect(input.env).toEqual({
+        OPENAI_BASE_URL: 'https://proxy',
+        PROJECT_ONLY: 'project',
+        CODEX_HOME: '/data/codex-accounts/codex-1',
+        CODEX_SQLITE_HOME: '/home/user/.codex',
+      });
+      // Removed from the allowlisted env the spawn would otherwise inherit from the user's shell.
+      expect(input.unsetEnv).toEqual(['OPENAI_API_KEY', 'CODEX_API_KEY', 'CODEX_ACCESS_TOKEN']);
+    });
+
+    it('changes nothing for the primary account', async () => {
+      const { attached, attachedWith, codexAccounts } = attachWith({ launch: null });
+      await attached;
+
+      expect(codexAccounts.resolve).toHaveBeenCalledWith(undefined);
+      expect(codexAccounts.prepare).not.toHaveBeenCalled();
+      const input = attachedWith();
+      expect(input.env).toMatchObject({ OPENAI_API_KEY: 'sk-settings', CODEX_HOME: '/user/codex' });
+      expect(input).not.toHaveProperty('unsetEnv');
+    });
+
+    it('leaves other hosts alone', async () => {
+      const remote = attachWith({ launch: extra, host: hostRef('remote', 'ssh-1') });
+      await remote.attached;
+
+      expect(remote.codexAccounts.resolve).not.toHaveBeenCalled();
+      expect(remote.attachedWith().env?.CODEX_HOME).toBe('/user/codex');
+      expect(remote.attachedWith()).not.toHaveProperty('unsetEnv');
     });
   });
 
@@ -942,6 +1068,109 @@ describe('moveClaudeAccount', () => {
       })
     ).resolves.toEqual(
       err({ type: 'unsupported', message: 'Claude accounts are not available here' })
+    );
+  });
+});
+
+describe('moveCodexAccount', () => {
+  function controllerWith(codexAccountMoves?: Pick<CodexAccountMover, 'move'>) {
+    return createConversationsWireController({
+      terminalFileSources: { prepare: vi.fn() },
+      db: {} as never,
+      logger: { warn: vi.fn() } as never,
+      runtimes: { client: vi.fn() } as never,
+      workspaceIdentity: {} as never,
+      sessionLaunchContexts: {} as never,
+      telemetry: { capture: vi.fn() } as never,
+      projects: { requireAttached: vi.fn(() => ok({} as never)) },
+      taskSessions: { getTask: vi.fn() },
+      withCompensation: async ({ action }) => action(),
+      hostIsReachable: () => true,
+      ...(codexAccountMoves ? { codexAccountMoves } : {}),
+    });
+  }
+
+  function codexMover(providerId: string) {
+    const restart = vi.fn(async () => ok() as Result<void, string>);
+    const mover = createCodexAccountMover({
+      load: async () => ({
+        conversationId: 'conversation-1',
+        projectId: 'project-1',
+        taskId: 'task-1',
+        providerId,
+        type: 'pty',
+        host: LOCAL_HOST_REF,
+        recordedAccountId: undefined,
+        sessionId: 'thread-1',
+        automationRun: false,
+        inWsl: false,
+      }),
+      accounts: {
+        list: async () => ({
+          accounts: [
+            { id: 'primary', label: 'primary', kind: 'primary', loggedIn: true },
+            { id: 'codex-1', label: 'work', kind: 'extra', loggedIn: true },
+          ],
+          defaultAccountId: 'primary',
+        }),
+        resolveAccountId: async (explicit) => explicit ?? 'primary',
+      },
+      writeAccount: async () => ok(),
+      session: {
+        available: async () => ok(),
+        isRunning: async () => true,
+        restart,
+        sendPrompt: async () => ok(),
+      },
+      logger: { info: vi.fn(), warn: vi.fn() },
+    });
+    return { mover, restart };
+  }
+
+  it('moves a running Codex conversation and resumes it on the new account', async () => {
+    const { mover, restart } = codexMover('codex');
+
+    await expect(
+      controllerWith(mover).call('moveCodexAccount', {
+        conversationId: 'conversation-1',
+        accountId: 'codex-1',
+      })
+    ).resolves.toEqual(
+      ok({
+        conversationId: 'conversation-1',
+        fromAccountId: 'primary',
+        toAccountId: 'codex-1',
+        restarted: true,
+        followUpSent: false,
+      })
+    );
+    expect(restart).toHaveBeenCalledWith(
+      expect.objectContaining({ sessionId: 'thread-1' }),
+      'codex-1',
+      'restart'
+    );
+  });
+
+  it('refuses a conversation of another provider', async () => {
+    const { mover, restart } = codexMover('claude');
+
+    await expect(
+      controllerWith(mover).call('moveCodexAccount', {
+        conversationId: 'conversation-1',
+        accountId: 'codex-1',
+      })
+    ).resolves.toEqual(err({ type: 'not-codex-conversation' }));
+    expect(restart).not.toHaveBeenCalled();
+  });
+
+  it('refuses where accounts are not wired', async () => {
+    await expect(
+      controllerWith().call('moveCodexAccount', {
+        conversationId: 'conversation-1',
+        accountId: 'codex-1',
+      })
+    ).resolves.toEqual(
+      err({ type: 'unsupported', message: 'ChatGPT accounts are not available here' })
     );
   });
 });

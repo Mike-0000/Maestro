@@ -100,7 +100,7 @@ Built:
 
 | Kind | Payload | Decided by | Carried out with |
 | --- | --- | --- | --- |
-| `spawn_agent` | `provider`, `task_name`, `brief`, `worktree?`, `report_back?` | Conductor | `spawn_agent` |
+| `spawn_agent` | `provider`, `task_name`, `brief`, `report_back?` (`worktree` accepted, ignored) | Conductor | `spawn_agent`, as a new chat in the asking agent's task (never a new task) |
 | `message_agent` | `agent`, `text`, `report_back?` | Conductor | `send_to_agent` |
 | `ask_conductor` | `question`, `options?` | Conductor | (the conductor's answer is the reply) |
 | `ask_developer` | `question`, `options?` | Developer | (the developer's answer is the reply) |

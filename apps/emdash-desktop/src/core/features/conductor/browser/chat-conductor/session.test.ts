@@ -127,12 +127,15 @@ function harness(
     restart: vi.fn(
       async (
         _chatId: string,
-        _input: { claudeAccount?: string; prompt?: string },
+        _input: { account?: string; prompt?: string },
         _onLateFailure: (message: string) => void
       ) => 'Stopped the session and started it again.'
     ),
     stop: vi.fn(async (_chatId: string) => 'Stopped the session.'),
     listAccounts: vi.fn((_chatId: string) => 'Claude accounts:\n- Primary\n- Work'),
+    diagnose: vi.fn(
+      async (_chatId: string) => '<agent-diagnostics>Account: Work</agent-diagnostics>'
+    ),
     chatDeleted: vi.fn((_chatId: string) => false),
     /** What the agent received since the cursor; tests push prompts into `received`. */
     receivedPrompts: vi.fn(async (_chatId: string, _cursor: number | null) => ({
@@ -585,7 +588,7 @@ describe('ChatConductorSession', () => {
     expect(h.agent.listAccounts).toHaveBeenCalledTimes(1);
     expect(h.agent.restart).toHaveBeenCalledWith(
       'conv-1',
-      { claudeAccount: 'Work', prompt: markedForAgent('Carry on with the tests.') },
+      { account: 'Work', prompt: markedForAgent('Carry on with the tests.') },
       expect.any(Function)
     );
     expect(h.agent.stop).toHaveBeenCalledTimes(1);
@@ -595,7 +598,7 @@ describe('ChatConductorSession', () => {
       {
         tool: 'restart_agent',
         status: 'done',
-        summary: 'Restarted Zeus on the Claude account "Work"',
+        summary: 'Restarted Zeus on the account "Work"',
         detail: 'Carry on with the tests.',
       },
       { tool: 'stop_agent', status: 'done', summary: "Stopped Zeus's session" },

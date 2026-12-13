@@ -8,6 +8,11 @@ import {
 } from '@core/features/canvas/contributions/browser/app-stores';
 import { canvasViewDef } from '@core/features/canvas/contributions/views';
 import {
+  canSwitchCodexAccount,
+  showCodexUsage,
+  switchCodexAccount,
+} from '@core/features/claude-accounts/contributions/browser/codex-command-actions';
+import {
   canSwitchClaudeAccount,
   showClaudeUsage,
   switchClaudeAccount,
@@ -338,6 +343,13 @@ export function WindowScope({ children }: { readonly children: ReactNode }) {
     'claudeAccounts.switchDefault': () => ({
       availability: () => (canSwitchClaudeAccount() ? enabled : hidden),
       execute: (input) => void switchClaudeAccount(input?.accountId),
+    }),
+    'codexAccounts.showUsage': () => ({
+      execute: () => showCodexUsage(),
+    }),
+    'codexAccounts.switchDefault': () => ({
+      availability: () => (canSwitchCodexAccount() ? enabled : hidden),
+      execute: (input) => void switchCodexAccount(input?.accountId),
     }),
     'viewers.claimConductor': () => ({
       availability: () => (canClaimConductor() ? enabled : hidden),

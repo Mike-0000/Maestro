@@ -27,8 +27,18 @@ import {
 } from '@core/features/claude-accounts/node/claude-accounts-service';
 import { createClaudeCliRunner } from '@core/features/claude-accounts/node/claude-cli';
 import {
+  createCodexAccountsService,
+  type CodexAccountsService,
+} from '@core/features/claude-accounts/node/codex/codex-accounts-service';
+import { queryCodexAppServer } from '@core/features/claude-accounts/node/codex/codex-app-server';
+import {
+  createCodexCliRunner,
+  type CodexCliRunner,
+} from '@core/features/claude-accounts/node/codex/codex-cli';
+import { primaryCodexHome } from '@core/features/claude-accounts/node/codex/codex-home';
+import {
+  ClaudeUsageService,
   createClaudeUsageService,
-  type ClaudeUsageService,
 } from '@core/features/claude-accounts/node/usage-service';
 import { conversationEvents } from '@core/features/conversations/api/node/conversation-events';
 import { installMaestroHostAdoption } from '@core/features/conversations/node/maestro-host-adoption';
@@ -182,6 +192,13 @@ export type ServicesBundle = {
   readonly claudeAccounts: ClaudeAccountsService;
   /** The one usage service: the settings page and the automatic account switch share it. */
   readonly claudeUsage: ClaudeUsageService;
+  readonly codexAccounts: CodexAccountsService;
+  /** The one ChatGPT usage service: the settings page and the automatic switch share it. */
+  readonly codexUsage: ClaudeUsageService;
+  /** The Codex CLI as the accounts run it (`--version` for diagnostics). */
+  readonly codexCli: Pick<CodexCliRunner, 'run'>;
+  /** The primary account's `CODEX_HOME`, whose `sessions` every account shares. */
+  readonly codexPrimaryHome: string;
   readonly automations: AutomationsService;
   readonly github: {
     cliImport: GitHubCliAccountImportService;
@@ -294,6 +311,39 @@ export async function bootServices(
     }),
   });
   const claudeUsage = createClaudeUsageService(() => claudeAccounts.signInFolders());
+  // ChatGPT (Codex) accounts mirror the Claude ones: folders under the app's data directory, the
+  // registry in the `codexAccounts` app setting, and the CLI already resolved for Codex.
+  const codexPrimaryHome = primaryCodexHome(process.env, homedir());
+  const codexCli = createCodexCliRunner({
+    resolveCli: async () => {
+      const resolved = await clients.hostDependencies.resolver.resolve({ id: 'codex' });
+      return resolved.success ? resolved.data.path : null;
+    },
+    processEnv: process.env,
+    providerEnv: async () => (await providerOverrideSettings.getItem('codex'))?.env ?? {},
+    homeDir: homedir(),
+  });
+  const codexAccounts = createCodexAccountsService({
+    settings: {
+      get: () => appSettingsService.get('codexAccounts'),
+      update: (value) => appSettingsService.update('codexAccounts', value),
+    },
+    accountsRoot: join(app.getPath('userData'), 'codex-accounts'),
+    primaryHome: codexPrimaryHome,
+    platform: process.platform,
+    cli: codexCli,
+    queryAppServer: (launch, queries) =>
+      queryCodexAppServer(launch, queries, {
+        spawn: (args, spawnLaunch) => codexCli.spawn(args, spawnLaunch),
+        clientVersion: app.getVersion(),
+      }),
+    logger: log,
+  });
+  const codexUsage = new ClaudeUsageService({
+    listAccounts: () => codexAccounts.signInFolders(),
+    fetchUsage: (configDir) => codexAccounts.fetchUsage(configDir),
+    now: () => Date.now(),
+  });
   const workspacePlacement = new WorkspacePlacementResolver({
     broker: runtimes,
     getSettings: () => appSettingsService,
@@ -328,6 +378,7 @@ export async function bootServices(
       gitCredentials.resolveSessionSpec(params),
     resolveSessionMcp: resolveAgentSessionMcp,
     claudeAccounts,
+    codexAccounts,
     ...createWslAutoApprove(db),
   };
   const projectAttachmentAdapter = createProjectAttachmentAdapter({
@@ -448,6 +499,7 @@ export async function bootServices(
     workspaceIdentity,
     creations: workspaceCreations,
     resolveClaudeAccountId: (explicit) => claudeAccounts.resolveAccountId(explicit),
+    resolveCodexAccountId: (explicit) => codexAccounts.resolveAccountId(explicit),
     // Plain task deletion (spec §3): no kernel submit; the host-artifact half rides
     // the workspace removal verbs and the reconcile-sweep tombstones.
     deletion: {
@@ -919,6 +971,10 @@ export async function bootServices(
     automations: automationsService,
     claudeAccounts,
     claudeUsage,
+    codexAccounts,
+    codexUsage,
+    codexCli,
+    codexPrimaryHome,
     github: githubServices,
     gitCredentials,
     hostIsReachable,

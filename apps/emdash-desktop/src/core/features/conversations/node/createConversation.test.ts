@@ -264,5 +264,45 @@ describe('createConversation', () => {
       expect(resolveClaudeAccountId).not.toHaveBeenCalled();
       expect(hostConfig()).not.toHaveProperty('claudeAccountId');
     });
+
+    it('records the ChatGPT account on a Codex conversation, and only there', async () => {
+      const resolveCodexAccountId = vi.fn(async (explicit?: string) => explicit ?? 'codex-1');
+      const resolveClaudeAccountId = vi.fn(async () => 'account-1');
+
+      await createConversation(
+        { ...baseParams, provider: 'codex', type: 'pty' as const, codexAccountId: 'codex-2' },
+        dependencies({ resolveCodexAccountId, resolveClaudeAccountId })
+      );
+
+      expect(resolveCodexAccountId).toHaveBeenCalledWith('codex-2');
+      expect(resolveClaudeAccountId).not.toHaveBeenCalled();
+      expect(hostConfig()).toMatchObject({ type: 'pty', codexAccountId: 'codex-2' });
+      expect(hostConfig()).not.toHaveProperty('claudeAccountId');
+    });
+
+    it('returns the ChatGPT account on a new Codex chat conversation', async () => {
+      const resolveCodexAccountId = vi.fn(async () => 'codex-1');
+
+      const conversation = await createConversation(
+        { ...baseParams, provider: 'codex' },
+        dependencies({ resolveCodexAccountId })
+      );
+
+      expect(resolveCodexAccountId).toHaveBeenCalledWith(undefined);
+      expect(hostConfig()).toMatchObject({ type: 'acp', codexAccountId: 'codex-1' });
+      expect(conversation.codexAccountId).toBe('codex-1');
+    });
+
+    it('records no ChatGPT account on a Claude conversation', async () => {
+      const resolveCodexAccountId = vi.fn(async () => 'codex-1');
+
+      await createConversation(
+        { ...claudeParams, codexAccountId: 'codex-1' },
+        dependencies({ resolveCodexAccountId })
+      );
+
+      expect(resolveCodexAccountId).not.toHaveBeenCalled();
+      expect(hostConfig()).not.toHaveProperty('codexAccountId');
+    });
   });
 });

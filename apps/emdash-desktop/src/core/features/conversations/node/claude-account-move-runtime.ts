@@ -8,9 +8,13 @@ import type { TuiSessionState } from '@emdash/core/runtimes/tui-agents/api';
 import { err, ok, type Result } from '@emdash/shared';
 import type { Logger } from '@emdash/shared/logger';
 import { and, eq } from 'drizzle-orm';
+import type { CodexAccountLaunchResolver } from '@core/features/claude-accounts/api/node/codex-launch';
 import type { ClaudeAccountLaunchResolver } from '@core/features/claude-accounts/api/node/launch';
-import { PRIMARY_CLAUDE_ACCOUNT_ID } from '@core/features/claude-accounts/api/types';
-import type { ClaudeAccountMoved } from '@core/features/conversations/api/claude-account-move';
+import type {
+  ClaudeAccountMoved,
+  MoveClaudeAccountError,
+  MoveCodexAccountError,
+} from '@core/features/conversations/api/claude-account-move';
 import {
   conversationRegistryTable as conversations,
   createConversationRegistry,
@@ -28,8 +32,13 @@ import type { ConversationConfig } from '@core/primitives/conversations/api';
 import type { AppDb } from '@core/services/app-db/node/db';
 import { tasks } from '@core/services/app-db/node/schema';
 import {
+  CLAUDE_ACCOUNT_MOVE_PROVIDER,
+  CODEX_ACCOUNT_MOVE_PROVIDER,
   createClaudeAccountMover,
+  createCodexAccountMover,
+  type AccountMoveProvider,
   type ClaudeAccountMovePorts,
+  type CodexAccountMover,
   type ClaudeAccountMover,
   type ClaudeMoveConversation,
   type ClaudeSessionRestartMode,
@@ -78,22 +87,74 @@ export type ClaudeAccountMoveRuntimeOptions = {
   now?(): number;
 };
 
+/** The Codex counterpart of {@link ClaudeAccountMoveRuntimeOptions}. */
+export type CodexAccountMoveRuntimeOptions = Omit<
+  ClaudeAccountMoveRuntimeOptions,
+  'claudeAccounts'
+> & {
+  codexAccounts: Pick<CodexAccountLaunchResolver, 'prepare'> & ClaudeAccountMovePorts['accounts'];
+};
+
+type MoveRuntimeBase = Omit<ClaudeAccountMoveRuntimeOptions, 'claudeAccounts'>;
+
+/** What differs between the Claude and the Codex mover. */
+type AccountLaunch = { accountId: string };
+
+type MoveRuntimeProvider<L extends AccountLaunch> = {
+  provider:
+    | AccountMoveProvider<MoveClaudeAccountError>
+    | AccountMoveProvider<MoveCodexAccountError>;
+  accounts: { prepare(launch: L): Promise<void> } & ClaudeAccountMovePorts['accounts'];
+  /** The extra account the resolved launch runs under; undefined for the primary account. */
+  launchOf(target: ConversationRuntimeTarget): L | undefined;
+};
+
 /** The mover against the real conversation index, terminal runtime and chat runtime. */
 export function createClaudeAccountMoveRuntime(
   options: ClaudeAccountMoveRuntimeOptions
 ): ClaudeAccountMover {
+  return createClaudeAccountMover(
+    movePorts(options, {
+      provider: CLAUDE_ACCOUNT_MOVE_PROVIDER,
+      accounts: options.claudeAccounts,
+      launchOf: (target) => target.claudeAccount,
+    })
+  );
+}
+
+/**
+ * The Codex (ChatGPT accounts) mover against the same runtimes. Moving a running session stops
+ * it and resumes the same session id (`codex resume <id>`) under the new account's CODEX_HOME.
+ */
+export function createCodexAccountMoveRuntime(
+  options: CodexAccountMoveRuntimeOptions
+): CodexAccountMover {
+  return createCodexAccountMover(
+    movePorts(options, {
+      provider: CODEX_ACCOUNT_MOVE_PROVIDER,
+      accounts: options.codexAccounts,
+      launchOf: (target) => target.codexAccount,
+    })
+  );
+}
+
+function movePorts<L extends AccountLaunch>(
+  options: MoveRuntimeBase,
+  context: MoveRuntimeProvider<L>
+): ClaudeAccountMovePorts {
   const sleep = options.sleep ?? ((ms: number) => new Promise((r) => setTimeout(r, ms)));
   const now = options.now ?? Date.now;
   const platform = options.platform ?? process.platform;
-  const pty = terminalSessions(options, sleep, now, platform);
-  const acp = chatSessions(options);
+  const pty = terminalSessions(options, context, sleep, now, platform);
+  const acp = chatSessions(options, context);
   const pick = (conversation: LinkedClaudeMoveConversation) =>
     conversation.type === 'acp' ? acp : pty;
 
-  return createClaudeAccountMover({
-    load: (conversationId) => loadConversation(options, conversationId),
-    accounts: options.claudeAccounts,
-    writeAccount: (conversation, accountId) => writeAccount(options, conversation, accountId),
+  return {
+    load: (conversationId) => loadConversation(options, context, conversationId),
+    accounts: context.accounts,
+    writeAccount: (conversation, accountId) =>
+      writeAccount(options, context, conversation, accountId),
     session: {
       available: async (conversation) => {
         const attached = options.projects.requireAttached(conversation.projectId);
@@ -107,7 +168,7 @@ export function createClaudeAccountMoveRuntime(
     },
     onMoved: options.onMoved,
     logger: options.logger,
-  });
+  };
 }
 
 type SessionPort = {
@@ -124,8 +185,9 @@ type SessionPort = {
   ): Promise<Result<void, string>>;
 };
 
-async function loadConversation(
-  options: ClaudeAccountMoveRuntimeOptions,
+async function loadConversation<L extends AccountLaunch>(
+  options: MoveRuntimeBase,
+  context: MoveRuntimeProvider<L>,
   conversationId: string
 ): Promise<ClaudeMoveConversation | null> {
   const [row] = await options.db
@@ -162,7 +224,7 @@ async function loadConversation(
     providerId,
     type,
     host: hostRefFromParts(row.location, row.sshConnectionId),
-    recordedAccountId: row.config?.claudeAccountId,
+    recordedAccountId: row.config?.[context.provider.configField],
     sessionId: row.sessionId,
     automationRun: row.taskType === 'automation-run',
     inWsl,
@@ -173,11 +235,13 @@ async function loadConversation(
  * Records the account through the host index, the sole writer of conversation config, then
  * mirrors the acknowledged config into the local registry and tells the renderer.
  */
-async function writeAccount(
-  options: ClaudeAccountMoveRuntimeOptions,
+async function writeAccount<L extends AccountLaunch>(
+  options: MoveRuntimeBase,
+  context: MoveRuntimeProvider<L>,
   conversation: LinkedClaudeMoveConversation,
   accountId: string | undefined
 ): Promise<Result<void, string>> {
+  const field = context.provider.configField;
   const { conversationId } = conversation;
   let resolved: Awaited<ReturnType<typeof resolveConversationHostClient>>;
   try {
@@ -188,8 +252,8 @@ async function writeAccount(
   const current = resolved.row.config;
   if (!current) return err('The conversation has no stored configuration');
   const config: ConversationConfig = { ...current };
-  if (accountId === undefined) delete config.claudeAccountId;
-  else config.claudeAccountId = accountId;
+  if (accountId === undefined) delete config[field];
+  else config[field] = accountId;
   const updated = await resolved.client.updateConfig({ conversationId, config });
   if (!updated.success) return err(updated.error.message ?? updated.error.type);
 
@@ -205,7 +269,7 @@ async function writeAccount(
       conversationId,
       taskId: conversation.taskId,
       projectId: conversation.projectId,
-      changes: { claudeAccountId: accountId },
+      changes: { [field]: accountId },
     }
   );
   return ok();
@@ -228,14 +292,15 @@ async function runtimeClient(
 export async function waitForTerminalSession(
   read: () => Promise<TuiSessionState | undefined>,
   resuming: boolean,
-  clock: { now(): number; sleep(ms: number): Promise<void> }
+  clock: { now(): number; sleep(ms: number): Promise<void> },
+  agentName = 'Claude Code'
 ): Promise<Result<void, string>> {
   const startedAt = clock.now();
   for (;;) {
     const state = await read();
     const elapsed = clock.now() - startedAt;
     if (resuming && state?.resume?.outcome === 'fresh-fallback') {
-      return err('Claude Code could not find the saved session under the new account');
+      return err(`${agentName} could not find the saved session under the new account`);
     }
     if (state?.status === 'exited') return err('The session exited right after starting');
     if (state?.status === 'running' && elapsed >= RESUME_SETTLE_MS) {
@@ -253,8 +318,9 @@ export async function waitForTerminalSession(
 }
 
 /** Terminal (PTY) sessions: stopped and resumed through the task's conversation provider. */
-function terminalSessions(
-  options: ClaudeAccountMoveRuntimeOptions,
+function terminalSessions<L extends AccountLaunch>(
+  options: MoveRuntimeBase,
+  context: MoveRuntimeProvider<L>,
   sleep: (ms: number) => Promise<void>,
   now: () => number,
   platform: NodeJS.Platform
@@ -281,7 +347,7 @@ function terminalSessions(
     return {
       ...mapped,
       sessionId: conversation.sessionId ?? undefined,
-      claudeAccountId: accountId,
+      [context.provider.configField]: accountId,
     };
   };
 
@@ -316,14 +382,18 @@ function terminalSessions(
         if (started.outcome === 'attached') {
           // Something else started it after the stop; it was launched from the recorded
           // account all the same, so it is checked like our own.
-          options.logger.info('ClaudeAccounts: a moved session was started elsewhere', {
-            conversationId: conversation.conversationId,
-          });
+          options.logger.info(
+            `${context.provider.logPrefix}: a moved session was started elsewhere`,
+            {
+              conversationId: conversation.conversationId,
+            }
+          );
         }
         return await waitForTerminalSession(
           () => sessionState(conversation).catch(() => undefined),
           resuming,
-          { now, sleep }
+          { now, sleep },
+          context.provider.agentName
         );
       } catch (error) {
         return err(errorMessage(error));
@@ -354,7 +424,10 @@ function terminalSessions(
 }
 
 /** Chat (ACP) sessions: ended and reloaded through the ACP runtime's public commands. */
-function chatSessions(options: ClaudeAccountMoveRuntimeOptions): SessionPort {
+function chatSessions<L extends AccountLaunch>(
+  options: MoveRuntimeBase,
+  context: MoveRuntimeProvider<L>
+): SessionPort {
   return {
     async available(conversation) {
       const target = await options.resolveTarget(conversation.conversationId).catch(() => null);
@@ -382,14 +455,15 @@ function chatSessions(options: ClaudeAccountMoveRuntimeOptions): SessionPort {
       // Without a workspace nothing is retained to refresh; the next attach resolves afresh.
       if (!input) return mode === 'refresh' ? ok() : err('The conversation has no workspace yet');
       // The launch is built from the recorded account; anything else is a bug worth stopping on.
-      const launchAccount = target.claudeAccount?.accountId ?? PRIMARY_CLAUDE_ACCOUNT_ID;
+      const launch = context.launchOf(target);
+      const launchAccount = launch?.accountId ?? context.provider.primaryAccountId;
       if (launchAccount !== accountId) {
         return err('The session would not start on the chosen account');
       }
       const client = await runtimeClient(options, conversation);
       if (!client.success) return client;
       try {
-        if (target.claudeAccount) await options.claudeAccounts.prepare(target.claudeAccount);
+        if (launch) await context.accounts.prepare(launch);
       } catch (error) {
         return err(errorMessage(error));
       }
@@ -409,10 +483,13 @@ function chatSessions(options: ClaudeAccountMoveRuntimeOptions): SessionPort {
       for (const key of loaded.data.clearedConfiguration ?? []) {
         const cleared = await setConversationAcpConfigOption(options, conversationId, key, null);
         if (!cleared.success) {
-          options.logger.warn('ClaudeAccounts: could not clear an unsupported setting', {
-            conversationId,
-            key,
-          });
+          options.logger.warn(
+            `${context.provider.logPrefix}: could not clear an unsupported setting`,
+            {
+              conversationId,
+              key,
+            }
+          );
         }
       }
       return ok();

@@ -9,10 +9,11 @@ import { ANNOUNCEMENT_TTL_MS } from '../api/calls';
 import { DEFAULT_CONDUCTOR_SETTINGS, type ConductorStatus, type TraceEvent } from '../api/contract';
 import { CodexNotStartedError } from './agent-io';
 import { HEARD_MS } from './agent-requests';
+import type * as AgentPort from './chat-conductor/agent-port';
 import { ConductorStore, type ConductorVoicePort } from './conductor-store';
 import { DeliveryHeldError, emitDelivery } from './delivery-lane';
 import type * as Roster from './roster';
-import type { SpawnRequest } from './spawn';
+import type { AddChatRequest, SpawnRequest } from './spawn';
 
 // News the conductor tells by itself, inside the conductor store: it waits until nothing the
 // developer said, is saying or must answer would be talked over; it is shown, and its question
@@ -29,6 +30,12 @@ const mocks = vi.hoisted(() => ({
     promptDeferred: false,
     taskName: 'Check it',
     notes: [] as string[],
+  })),
+  addAgentChat: vi.fn(async (request: AddChatRequest) => ({
+    conversationId: request.conversationId ?? 'conv-new',
+    title: request.title ?? 'Echo',
+    providerId: request.providerId,
+    promptDeferred: false,
   })),
   startAgentSession: vi.fn(async () => true),
   providers: [
@@ -67,7 +74,12 @@ vi.mock('@core/features/projects/api/browser/stores/project-selectors', () => ({
 vi.mock('@core/primitives/logging/browser/logger', () => ({
   log: { warn: vi.fn(), error: vi.fn(), info: vi.fn(), debug: vi.fn() },
 }));
+vi.mock('./chat-conductor/agent-port', async (importOriginal) => ({
+  ...(await importOriginal<typeof AgentPort>()),
+  addChatTab: vi.fn(),
+}));
 vi.mock('./spawn', () => ({
+  addAgentChat: mocks.addAgentChat,
   agentMetadata: vi.fn(async () => []),
   resolveProjectId: vi.fn(() => 'proj'),
   resolveSpokenProject: vi.fn(() => ({ ok: true, id: 'proj' })),
@@ -420,7 +432,7 @@ describe('a question waiting to be told', () => {
     } finally {
       later.mockRestore();
     }
-    expect(mocks.spawnAgentTask).not.toHaveBeenCalled();
+    expect(mocks.addAgentChat).not.toHaveBeenCalled();
 
     speech.replying(false);
     const question = 'Zulu asks to start a codex agent on “Check it”. Say yes to allow it, or no.';
@@ -433,7 +445,9 @@ describe('a question waiting to be told', () => {
     } finally {
       heard.mockRestore();
     }
-    expect(mocks.spawnAgentTask).toHaveBeenCalledTimes(1);
+    // An agent's request adds a chat to its own task, never a new task.
+    expect(mocks.addAgentChat).toHaveBeenCalledTimes(1);
+    expect(mocks.spawnAgentTask).not.toHaveBeenCalled();
     store.dispose();
   });
 });

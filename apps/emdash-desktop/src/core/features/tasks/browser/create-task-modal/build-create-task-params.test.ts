@@ -48,6 +48,20 @@ describe('buildInitialConversation', () => {
     expect(buildInitialConversation(state)).not.toHaveProperty('claudeAccountId');
   });
 
+  it('records the ChatGPT account only for a Codex conversation', () => {
+    const codex = makeInitialConversationState(agent('codex'), false);
+    const claude = makeInitialConversationState(agent('claude'), false);
+
+    expect(buildInitialConversation(codex, undefined, 'work')).toEqual(
+      expect.objectContaining({ provider: 'codex', codexAccountId: 'work' })
+    );
+    expect(buildInitialConversation(codex, undefined, 'work')).not.toHaveProperty(
+      'claudeAccountId'
+    );
+    expect(buildInitialConversation(codex)).not.toHaveProperty('codexAccountId');
+    expect(buildInitialConversation(claude, 'work', 'other')).not.toHaveProperty('codexAccountId');
+  });
+
   it('preserves a capability-gated false auto-approve value', () => {
     expect(buildInitialConversation(makeInitialConversationState(agent('jules'), false))).toEqual(
       expect.objectContaining({ provider: 'jules', autoApprove: false })

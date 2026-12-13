@@ -121,6 +121,22 @@ describe('AcpAuthLoginBinding', () => {
     await binding.dispose();
   });
 
+  it('names the ChatGPT account to sign in to for Codex, and no Claude account', async () => {
+    const client = runtimeClient.current as ReturnType<typeof createClient>;
+    const binding = await AcpAuthLoginBinding.create({ ...createArgs(), codexAccountId: 'work' });
+
+    expect(client.startLogin).toHaveBeenCalledWith(
+      {
+        host: LOCAL_HOST_REF,
+        providerId: 'provider',
+        methodId: 'browser',
+        codexAccountId: 'work',
+      },
+      expect.anything()
+    );
+    await binding.dispose();
+  });
+
   it('tells subscribers each auth state the model publishes, until they unsubscribe', async () => {
     const binding = await AcpAuthLoginBinding.create(createArgs());
     const seen: unknown[] = [];

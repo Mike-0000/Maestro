@@ -5,10 +5,12 @@ import type {
 } from '@core/features/canvas/api/browser/stores/canvas-store';
 import { spokenProviderLabel } from '@core/features/canvas/api/provider-names';
 import {
-  describeClaudeAccountMoveError,
-  describeClaudeAccountsForChat,
-  getConversationClaudeAccount,
-  resolveClaudeAccountChoice,
+  accountsProviderOf,
+  describeAccountMoveError,
+  describeAccountsForChat,
+  describeConversationDiagnostics,
+  getConversationAccount,
+  resolveAccountChoice,
 } from '@core/features/claude-accounts/contributions/browser/conductor-accounts';
 import { getConversationsClient } from '@core/features/conversations/api/browser/client';
 import { formatConversationTitleForDisplay } from '@core/features/conversations/api/browser/conversation-title-utils';
@@ -142,7 +144,7 @@ export function chatName(entry: AgentTileEntry): string {
  * A new chat's tab in the task view, behind the tab the developer is on: it is there to switch
  * to, and what they are looking at stays in front.
  */
-function addChatTab(projectId: string, taskId: string, conversationId: string): void {
+export function addChatTab(projectId: string, taskId: string, conversationId: string): void {
   const layout = getTaskComposition(projectId, taskId)?.paneLayout;
   if (!layout) return;
   const pane = layout.focusedPane;
@@ -168,12 +170,22 @@ export function createTaskAgentPort(canvas: CanvasStore, taskId: string): TaskAg
     return entry;
   };
 
-  /** The conversation's provider and recorded account, as the accounts slice reads them. */
-  const conversationOf = (entry: AgentTileEntry) => ({
-    providerId: entry.providerId,
-    claudeAccountId: conversationRegistry.get(entry.taskId)?.conversations.get(entry.conversationId)
-      ?.data.claudeAccountId,
-  });
+  /**
+   * The conversation's provider, recorded accounts and session, as the accounts slice reads them.
+   */
+  const conversationOf = (entry: AgentTileEntry) => {
+    const data = conversationRegistry
+      .get(entry.taskId)
+      ?.conversations.get(entry.conversationId)?.data;
+    return {
+      conversationId: entry.conversationId,
+      providerId: entry.providerId,
+      ...(data?.claudeAccountId ? { claudeAccountId: data.claudeAccountId } : {}),
+      ...(data?.codexAccountId ? { codexAccountId: data.codexAccountId } : {}),
+      ...(data?.sessionId ? { sessionId: data.sessionId } : {}),
+      ...(data?.model ? { model: data.model } : {}),
+    };
+  };
   const control = (entry: AgentTileEntry): SessionControlDeps => {
     const chatId = entry.conversationId;
     return {
@@ -196,15 +208,27 @@ export function createTaskAgentPort(canvas: CanvasStore, taskId: string): TaskAg
         await sendToAgent(find(chatId) ?? entry, prompt, true);
         return true;
       },
-      currentAccount: () => getConversationClaudeAccount(conversationOf(entry)),
-      resolveAccount: (reference) => resolveClaudeAccountChoice(reference),
-      move: async (accountId, followUpPrompt) =>
-        (await getConversationsClient()).moveClaudeAccount(
-          { conversationId: chatId, accountId, ...(followUpPrompt ? { followUpPrompt } : {}) },
-          { timeoutMs: 0 }
-        ),
+      // The accounts of the agent's own provider: Claude accounts, or ChatGPT accounts for Codex.
+      currentAccount: () => getConversationAccount(conversationOf(entry)),
+      resolveAccount: (reference) =>
+        resolveAccountChoice(accountsProviderOf(entry.providerId) ?? 'claude', reference),
+      move: async (accountId, followUpPrompt) => {
+        const client = await getConversationsClient();
+        const move = {
+          conversationId: chatId,
+          accountId,
+          ...(followUpPrompt ? { followUpPrompt } : {}),
+        };
+        return entry.providerId === 'codex'
+          ? client.moveCodexAccount(move, { timeoutMs: 0 })
+          : client.moveClaudeAccount(move, { timeoutMs: 0 });
+      },
       describeMoveError: (error, target, previous) =>
-        describeClaudeAccountMoveError(error, { target, previous }),
+        describeAccountMoveError(
+          error,
+          { target, previous },
+          accountsProviderOf(entry.providerId) ?? 'claude'
+        ),
     };
   };
 
@@ -376,11 +400,21 @@ export function createTaskAgentPort(canvas: CanvasStore, taskId: string): TaskAg
         );
       }
       const providerId = match?.id ?? (await resolveProviderId(input.provider));
-      let claudeAccountId: string | undefined;
-      if (input.claudeAccount) {
-        const choice = resolveClaudeAccountChoice(input.claudeAccount);
+      // An account of the new agent's own provider: Claude, or ChatGPT for Codex.
+      let accountIds: { claudeAccountId?: string; codexAccountId?: string } = {};
+      if (input.account) {
+        const accounts = accountsProviderOf(providerId);
+        if (!accounts) {
+          throw new Error(
+            `Only Claude Code and Codex agents run on an account, and "${providerId}" is neither. Leave account out.`
+          );
+        }
+        const choice = resolveAccountChoice(accounts, input.account);
         if (!choice.ok) throw new Error(choice.message);
-        claudeAccountId = choice.account.id;
+        accountIds =
+          accounts === 'codex'
+            ? { codexAccountId: choice.account.id }
+            : { claudeAccountId: choice.account.id };
       }
       const result = await addAgentChat({
         projectId: first.projectId,
@@ -388,7 +422,7 @@ export function createTaskAgentPort(canvas: CanvasStore, taskId: string): TaskAg
         providerId,
         prompt: input.prompt,
         ...(input.name ? { title: input.name } : {}),
-        ...(claudeAccountId ? { claudeAccountId } : {}),
+        ...accountIds,
       });
       addChatTab(first.projectId, taskId, result.conversationId);
       const label = spokenProviderLabel(result.providerId);
@@ -428,7 +462,12 @@ export function createTaskAgentPort(canvas: CanvasStore, taskId: string): TaskAg
     },
 
     listAccounts(chatId) {
-      return describeClaudeAccountsForChat(conversationOf(need(chatId)), Date.now());
+      return describeAccountsForChat(conversationOf(need(chatId)), Date.now());
+    },
+
+    diagnose(chatId) {
+      const entry = need(chatId);
+      return describeConversationDiagnostics(conversationOf(entry), chatName(entry), Date.now());
     },
 
     chatDeleted(chatId) {

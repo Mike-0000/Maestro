@@ -6,6 +6,10 @@ import { browserContract, browserDomain } from '@core/features/browser/api';
 import { catalogDomain, catalogWireContract } from '@core/features/catalog/api';
 import { claudeAccountsContract, claudeAccountsDomain } from '@core/features/claude-accounts/api';
 import {
+  codexAccountsContract,
+  codexAccountsDomain,
+} from '@core/features/claude-accounts/api/codex-contract';
+import {
   clientProfilesContract,
   clientProfilesDomain,
 } from '@core/features/client-profiles/api/contract';
@@ -84,6 +88,7 @@ export const desktopDomainContracts = {
   [skillsDomain]: skillsContract,
   [agentAddonsDomain]: agentAddonsContract,
   [claudeAccountsDomain]: claudeAccountsContract,
+  [codexAccountsDomain]: codexAccountsContract,
   [clientProfilesDomain]: clientProfilesContract,
   [terminalsDomain]: terminalsContract,
   [mementosDomain]: mementosWireContract,

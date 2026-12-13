@@ -19,6 +19,7 @@ const LINE_INSTANT_TOOLS: ReadonlySet<string> = new Set([
   'list_agents',
   'read_agent',
   'agent_details',
+  'agent_diagnostics',
   'recent_activity',
   'find_conversations',
   'describe_canvas',

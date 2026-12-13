@@ -12,7 +12,7 @@ import type { LimitNotice, LimitNoticeEvent } from '../../browser/limit-notices'
 
 const claudeAccountsStoreToken = scopedStoreToken<ClaudeAccountsStore>('claudeAccounts.store');
 
-function showLimitNotice(notice: LimitNotice): void {
+export function showLimitNotice(notice: LimitNotice): void {
   const options = {
     id: notice.id,
     ...(notice.description ? { description: notice.description } : {}),
@@ -23,7 +23,7 @@ function showLimitNotice(notice: LimitNotice): void {
 }
 
 /** The title of a conversation whose task is loaded in this window; null otherwise. */
-function loadedConversationTitle(event: LimitNoticeEvent): string | null {
+export function loadedConversationTitle(event: LimitNoticeEvent): string | null {
   const conversation = conversationRegistry
     .get(event.taskId)
     ?.conversations.get(event.conversationId)?.data;

@@ -4,6 +4,7 @@ import {
   browserSettingsContribution,
 } from '@core/features/browser/contributions/settings';
 import { canvasBrowserSettingsContribution } from '@core/features/canvas/contributions/settings';
+import { codexAccountsSettingsContribution } from '@core/features/claude-accounts/contributions/codex-settings';
 import { claudeAccountsSettingsContribution } from '@core/features/claude-accounts/contributions/settings';
 import { filesSettingsContribution } from '@core/features/editor/contributions/settings';
 import {
@@ -46,6 +47,7 @@ export const appSettingsSchemaContributions = {
   browser: browserSettingsContribution,
   canvasBrowser: canvasBrowserSettingsContribution,
   claudeAccounts: claudeAccountsSettingsContribution,
+  codexAccounts: codexAccountsSettingsContribution,
   changesViewMode: changesViewModeSettingsContribution,
   remoteMachine: hostSettingsSchemaContribution,
 } as const;

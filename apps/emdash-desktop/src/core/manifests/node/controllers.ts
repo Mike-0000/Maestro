@@ -22,12 +22,17 @@ import {
 } from '@core/features/browser/node/wire-controller';
 import { createCatalogWireController } from '@core/features/catalog/node/wire-controller';
 import type { ClaudeAccountsService } from '@core/features/claude-accounts/node/claude-accounts-service';
+import type { CodexAccountsService } from '@core/features/claude-accounts/node/codex/codex-accounts-service';
+import { createCodexAccountsWireController } from '@core/features/claude-accounts/node/codex/codex-wire-controller';
 import type { ClaudeUsageService } from '@core/features/claude-accounts/node/usage-service';
 import { createClaudeAccountsWireController } from '@core/features/claude-accounts/node/wire-controller';
 import { createElectronClientProfilesOperations } from '@core/features/client-profiles/node/electron-operations';
 import { createClientProfilesWireController } from '@core/features/client-profiles/node/wire-controller';
 import { createConductorWireController } from '@core/features/conductor/node/wire-controller';
-import type { ClaudeAccountMover } from '@core/features/conversations/node/claude-account-move';
+import type {
+  ClaudeAccountMover,
+  CodexAccountMover,
+} from '@core/features/conversations/node/claude-account-move';
 import type { CompensationRunner } from '@core/features/conversations/node/createConversation';
 import {
   createConversationsWireController,
@@ -148,6 +153,13 @@ export type DesktopControllerContext = {
   readonly claudeUsage: ClaudeUsageService;
   /** Moves Claude conversations between accounts; shared with the automatic switch. */
   readonly claudeAccountMoves: Pick<ClaudeAccountMover, 'move'>;
+  readonly codexAccounts: CodexAccountsService;
+  /** The usage service over ChatGPT accounts: `ClaudeUsageService` with the Codex fetcher. */
+  readonly codexUsage: ClaudeUsageService;
+  /** Moves Codex conversations between ChatGPT accounts; shared with the automatic switch. */
+  readonly codexAccountMoves: Pick<CodexAccountMover, 'move'>;
+  /** `codexAccounts.diagnose`: what Maestro can tell about one Codex conversation. */
+  readonly codexDiagnostics: Parameters<typeof createCodexAccountsWireController>[2];
   readonly browserOperations: BrowserOperations;
   /** Chorus browser-control MCP servers for local ACP sessions (resolved in main). */
   readonly sessionMcpServers?: SessionMcpServersResolver;
@@ -217,7 +229,7 @@ export const desktopNodeControllers = {
       createAccountWireController(accountService, { logger, telemetry }),
   },
   agents: {
-    create: ({ agentDependencies, claudeAccounts, providerSettings, runtimes }) =>
+    create: ({ agentDependencies, claudeAccounts, codexAccounts, providerSettings, runtimes }) =>
       createAgentsWireController({
         operations: createAgentOperations({
           ...agentDependencies,
@@ -225,6 +237,7 @@ export const desktopNodeControllers = {
         }),
         runtimes,
         resolveClaudeAccountLogin: (accountId) => claudeAccounts.loginEnv(accountId),
+        resolveCodexAccountLogin: (accountId) => codexAccounts.loginEnv(accountId),
       }),
   },
   appSettings: {
@@ -318,6 +331,17 @@ export const desktopNodeControllers = {
       const { controller, dispose } = createClaudeAccountsWireController(
         claudeAccounts,
         claudeUsage
+      );
+      scope.add(dispose);
+      return controller;
+    },
+  },
+  codexAccounts: {
+    create: ({ codexAccounts, codexUsage, codexDiagnostics, scope }) => {
+      const { controller, dispose } = createCodexAccountsWireController(
+        codexAccounts,
+        codexUsage,
+        codexDiagnostics
       );
       scope.add(dispose);
       return controller;
@@ -447,6 +471,8 @@ export const desktopNodeControllers = {
       sessionMcpServers,
       claudeAccounts,
       claudeAccountMoves,
+      codexAccounts,
+      codexAccountMoves,
       compensation,
       db,
       terminalFileSources,
@@ -474,6 +500,12 @@ export const desktopNodeControllers = {
           resolveAccountId: (explicit) => claudeAccounts.resolveAccountId(explicit),
         },
         claudeAccountMoves,
+        codexAccounts: {
+          resolve: (accountId) => codexAccounts.resolve(accountId),
+          prepare: (launch) => codexAccounts.prepare(launch),
+          resolveAccountId: (explicit) => codexAccounts.resolveAccountId(explicit),
+        },
+        codexAccountMoves,
         sessionLaunchContexts,
         runtimes,
         taskSessions,

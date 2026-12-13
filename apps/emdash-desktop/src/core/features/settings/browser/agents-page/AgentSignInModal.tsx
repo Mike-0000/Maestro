@@ -7,7 +7,10 @@ import { Terminal } from '@xterm/xterm';
 import { reaction } from 'mobx';
 import { useEffect, useRef, useState } from 'react';
 import { AcpAuthLoginBinding } from '@core/features/agents/api/browser/auth-login-binding';
-import { checkClaudeAccountSignIn } from '@core/features/claude-accounts/contributions/browser/sign-in-check';
+import {
+  checkClaudeAccountSignIn,
+  checkCodexAccountSignIn,
+} from '@core/features/claude-accounts/contributions/browser/sign-in-check';
 import { getMachinesClient } from '@core/features/machines/api/browser/client';
 import { isPrimaryMouseButton } from '@core/features/terminals/api/browser/pty/file-link-provider';
 import {
@@ -41,6 +44,8 @@ export type AgentSignInModalArgs = {
    * already true while the primary account is signed in.
    */
   claudeAccount?: { id: string; label: string };
+  /** The same for a ChatGPT account of Codex. Not set together with `claudeAccount`. */
+  codexAccount?: { id: string; label: string };
 };
 
 /** Where an account sign-in stands once its terminal is up. */
@@ -69,13 +74,17 @@ export function AgentSignInModal({
   providerName,
   host,
   claudeAccount,
+  codexAccount,
 }: AgentSignInModalArgs) {
   const modal = useModalController('agentSignInModal');
   const machineName = useMachineName(host);
   const [error, setError] = useState<string | null>(null);
   const [ready, setReady] = useState(false);
-  const claudeAccountId = claudeAccount?.id;
-  const claudeAccountLabel = claudeAccount?.label;
+  // One account sign-in at most: a Claude account, else a ChatGPT one.
+  const accountIsCodex = claudeAccount === undefined && codexAccount !== undefined;
+  const signInAccount = claudeAccount ?? codexAccount;
+  const claudeAccountId = signInAccount?.id;
+  const claudeAccountLabel = signInAccount?.label;
   const [accountPhase, setAccountPhase] = useState<AccountSignInPhase>({ kind: 'terminal' });
   // Bumped by "Try again" to start a fresh terminal and login.
   const [attempt, setAttempt] = useState(0);
@@ -175,7 +184,7 @@ export function AgentSignInModal({
       methodId,
       terminal,
       initialDims: measuredDims ?? undefined,
-      claudeAccountId,
+      ...(accountIsCodex ? { codexAccountId: claudeAccountId } : { claudeAccountId }),
     }).then(
       (binding) => {
         if (disposed) {
@@ -204,7 +213,7 @@ export function AgentSignInModal({
       bindingRef.current = null;
       terminal.dispose();
     };
-  }, [host, methodId, providerId, claudeAccountId, attempt]);
+  }, [host, methodId, providerId, claudeAccountId, accountIsCodex, attempt]);
 
   useEffect(() => {
     const binding = bindingRef.current;
@@ -228,10 +237,13 @@ export function AgentSignInModal({
         // Also clears the published exit, so the next login starts clean.
         void binding.dispose();
         if (bindingRef.current === binding) bindingRef.current = null;
-        const check = await checkClaudeAccountSignIn(claudeAccountId);
+        const check = accountIsCodex
+          ? await checkCodexAccountSignIn(claudeAccountId)
+          : await checkClaudeAccountSignIn(claudeAccountId);
         if (stopped) return;
         if (check.kind === 'signed-in') {
-          toast.success(`${claudeAccountLabel ?? 'Claude account'} is signed in`, {
+          const fallbackLabel = accountIsCodex ? 'ChatGPT account' : 'Claude account';
+          toast.success(`${claudeAccountLabel ?? fallbackLabel} is signed in`, {
             description: check.email,
           });
           completeRef.current();
@@ -268,7 +280,7 @@ export function AgentSignInModal({
       },
       { fireImmediately: true }
     );
-  }, [ready, claudeAccountId, claudeAccountLabel]);
+  }, [ready, claudeAccountId, claudeAccountLabel, accountIsCodex]);
 
   const retryAccountSignIn = () => {
     setReady(false);

@@ -13,6 +13,8 @@ interface UseCreateTaskCallbackParams {
   initialConversation: InitialConversationState;
   /** The Claude account picked for the first conversation, when the form offered a choice. */
   claudeAccountId?: string;
+  /** The ChatGPT account picked for a first Codex conversation, when the form offered one. */
+  codexAccountId?: string;
   navigate: NavigateFnTyped;
   onCreated: () => void;
 }
@@ -22,6 +24,7 @@ export function useCreateTaskCallback({
   state,
   initialConversation,
   claudeAccountId,
+  codexAccountId,
   navigate,
   onCreated,
 }: UseCreateTaskCallbackParams): { handleCreateTask: () => void; canCreate: boolean } {
@@ -42,7 +45,11 @@ export function useCreateTaskCallback({
           name: state.taskName.effectiveTaskName,
           linkedIssue: state.linkedType === 'issue' ? (state.linkedIssue ?? undefined) : undefined,
           initialStatus: deriveInitialStatus(state.linkedType, state.linkedPR),
-          initialConversation: buildInitialConversation(initialConversation, claudeAccountId),
+          initialConversation: buildInitialConversation(
+            initialConversation,
+            claudeAccountId,
+            codexAccountId
+          ),
         },
         workspaceConfig: state.workspaceConfig.resolvedConfig,
       })
@@ -50,7 +57,15 @@ export function useCreateTaskCallback({
 
     navigate(taskViewDef({ projectId: selectedProjectId, taskId: id }));
     onCreated();
-  }, [selectedProjectId, state, initialConversation, claudeAccountId, navigate, onCreated]);
+  }, [
+    selectedProjectId,
+    state,
+    initialConversation,
+    claudeAccountId,
+    codexAccountId,
+    navigate,
+    onCreated,
+  ]);
 
   return { handleCreateTask, canCreate };
 }

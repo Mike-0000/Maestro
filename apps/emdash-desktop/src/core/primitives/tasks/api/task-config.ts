@@ -26,6 +26,8 @@ const v1Schema = z.object({
        * at creation, which the task service fills in. Optional, so no new version.
        */
       claudeAccountId: z.string().optional(),
+      /** Codex only: the ChatGPT account to run under, like `claudeAccountId`. */
+      codexAccountId: z.string().optional(),
       type: z.enum(['pty', 'acp']).optional(),
     })
     .optional(),

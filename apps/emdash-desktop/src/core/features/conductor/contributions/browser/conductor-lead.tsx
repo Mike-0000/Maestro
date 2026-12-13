@@ -3,7 +3,10 @@ import { observer } from 'mobx-react-lite';
 import { useEffect, useId, useMemo } from 'react';
 import { spokenProviderLabel } from '@core/features/canvas/api/provider-names';
 import { getCanvasStore } from '@core/features/canvas/contributions/browser/app-stores';
-import { getConversationClaudeAccountLabel } from '@core/features/claude-accounts/contributions/browser/conversation-account';
+import {
+  getConversationClaudeAccountLabel,
+  getConversationCodexAccountLabel,
+} from '@core/features/claude-accounts/contributions/browser/conversation-account';
 import { conversationRegistry } from '@core/features/conversations/api/browser/stores/conversation-registry';
 import { canIntegrateTask } from '@core/features/source-control/api/browser/stores/task-source-control-selectors';
 import { useIsActiveTask } from '@core/features/tasks/api/browser/hooks/use-is-active-task';
@@ -174,13 +177,21 @@ export const ConductorLeadContent = observer(function ConductorLeadContent() {
 
   // What the footer can say about that chat, all read from stores already in memory.
   const chat = chatId ? entryForConversation(getCanvasStore(), chatId) : undefined;
+  // The account of the chat's own provider: a Claude account, or a ChatGPT account for Codex.
+  const chatData = chatId
+    ? conversationRegistry.get(taskId)?.conversations.get(chatId)?.data
+    : undefined;
   const accountLabel =
     chat && chatId
-      ? getConversationClaudeAccountLabel({
-          providerId: chat.providerId,
-          claudeAccountId: conversationRegistry.get(taskId)?.conversations.get(chatId)?.data
-            .claudeAccountId,
-        })
+      ? chat.providerId === 'codex'
+        ? getConversationCodexAccountLabel({
+            providerId: chat.providerId,
+            codexAccountId: chatData?.codexAccountId,
+          })
+        : getConversationClaudeAccountLabel({
+            providerId: chat.providerId,
+            claudeAccountId: chatData?.claudeAccountId,
+          })
       : null;
   const task = getTaskStore(projectId, taskId);
 

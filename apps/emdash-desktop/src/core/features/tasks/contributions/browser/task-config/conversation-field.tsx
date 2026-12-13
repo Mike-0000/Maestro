@@ -1,4 +1,5 @@
 import type { ClaudeAccountPicker } from '@core/features/claude-accounts/contributions/browser/claude-account-picker';
+import type { CodexAccountPicker } from '@core/features/claude-accounts/contributions/browser/codex-account-picker';
 import type { EffortOption } from '@core/features/tasks/contributions/browser/task-config/effort-select';
 import { InitialConversationField } from '@core/features/tasks/contributions/browser/task-config/initial-conversation-section';
 import { useTaskState } from '@core/features/tasks/contributions/browser/task-config/task-state-context';
@@ -10,6 +11,7 @@ interface ConversationFieldProps {
   showAutoApproveToggle?: boolean;
   requirePromptDelivery?: boolean;
   claudeAccount?: ClaudeAccountPicker;
+  codexAccount?: CodexAccountPicker;
   /** Puts the caret in the prompt once the form opens. */
   autoFocus?: boolean;
   /** Resting height of the prompt in lines; it still grows with what is typed. */
@@ -28,6 +30,7 @@ export function ConversationField({
   requirePromptDelivery,
   showAutoApproveToggle,
   claudeAccount,
+  codexAccount,
   autoFocus,
   minRows,
   effortOptions,
@@ -47,6 +50,7 @@ export function ConversationField({
       requirePromptDelivery={requirePromptDelivery}
       showAutoApproveToggle={showAutoApproveToggle}
       claudeAccount={claudeAccount}
+      codexAccount={codexAccount}
       autoFocus={autoFocus}
       minRows={minRows}
       effortOptions={effortOptions}

@@ -4,8 +4,8 @@ import { observer } from 'mobx-react-lite';
 import { Fragment, useEffect, useState } from 'react';
 import { cn } from '@core/primitives/styling/browser/cn';
 import type { ClaudeAccount } from '../api/types';
-import { getClaudeAccountsStore } from '../contributions/browser/app-stores';
 import { claudeAccountsErrorMessage } from './account-model';
+import { useAccountsUi } from './accounts-ui';
 import {
   formatResetMoment,
   formatUpdatedAgo,
@@ -30,7 +30,8 @@ const METER_ORDER: Record<UsageMeter['key'], number> = { 'five-hour': 0, weekly:
 
 /** Keeps usage polled for as long as the calling component is mounted. */
 export function useClaudeUsageWatch(): void {
-  useEffect(() => getClaudeAccountsStore().watchUsage(), []);
+  const { store } = useAccountsUi();
+  useEffect(() => store.watchUsage(), [store]);
 }
 
 /**
@@ -94,11 +95,11 @@ export const ClaudeUsageRow = observer(function ClaudeUsageRow({
   /** Lets a popover close itself before the sign-in dialog opens over it. */
   onBeforeSignIn?: () => void;
 }) {
-  const store = getClaudeAccountsStore();
+  const { store, copy } = useAccountsUi();
   const signIn = useClaudeAccountSignIn();
   const [switching, setSwitching] = useState(false);
   const usage = store.usage.get(account.id);
-  const view = usageRowView(usage, now);
+  const view = usageRowView(usage, now, undefined, copy);
   const plan = usagePlanLabel(usage, account);
   const isDefault = account.id === store.defaultAccountId;
   const signedIn = store.isSignedIn(account);
@@ -115,7 +116,7 @@ export const ClaudeUsageRow = observer(function ClaudeUsageRow({
       if (result.success) toast(`New agents now use ${account.label}`);
       else {
         toast.error("Couldn't switch account", {
-          description: claudeAccountsErrorMessage(result.error),
+          description: claudeAccountsErrorMessage(result.error, copy),
         });
       }
     } catch {
@@ -211,7 +212,7 @@ export const ClaudeUsageRefresh = observer(function ClaudeUsageRefresh({
   now: number;
   className?: string;
 }) {
-  const store = getClaudeAccountsStore();
+  const { store } = useAccountsUi();
   const updated = formatUpdatedAgo(store.usageCheckedAt, now);
   return (
     <div className={cn('flex items-center gap-1', className)}>

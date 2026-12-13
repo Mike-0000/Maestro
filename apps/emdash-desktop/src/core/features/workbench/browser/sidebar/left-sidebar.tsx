@@ -11,6 +11,7 @@ import React from 'react';
 import { automationsViewDef } from '@core/features/automations/contributions/views';
 import { canvasViewDef } from '@core/features/canvas/contributions/views';
 import { ClaudeUsageIndicator } from '@core/features/claude-accounts/contributions/browser/claude-usage-indicator';
+import { CodexUsageIndicator } from '@core/features/claude-accounts/contributions/browser/codex-usage-indicator';
 import { clientsViewDef } from '@core/features/client-profiles/contributions/views';
 import { ConductorOwnershipLine } from '@core/features/conductor/contributions/browser/conductor-ownership-line';
 import { settingsViewDef } from '@core/features/settings/contributions/views';
@@ -121,6 +122,9 @@ export const LeftSidebar: React.FC = observer(function LeftSidebar() {
               </span>
             </SidebarMenuButton>
             <ClaudeUsageIndicator
+              trigger={<SidebarMenuButton className="w-full justify-between" />}
+            />
+            <CodexUsageIndicator
               trigger={<SidebarMenuButton className="w-full justify-between" />}
             />
             <SidebarMenuButton

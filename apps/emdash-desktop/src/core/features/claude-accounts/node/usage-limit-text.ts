@@ -47,8 +47,16 @@ export function usageLimitLineInReply(text: string | null | undefined): string |
  */
 export function usageLimitLineInTerminal(raw: string | null | undefined): string | null {
   if (!raw) return null;
+  return findLimitLine(terminalTailLines(raw));
+}
+
+/**
+ * The last non-empty lines of a terminal's raw output, as plain text: escape sequences removed,
+ * cursor movements taken as line breaks. Also used for the Codex limit message.
+ */
+export function terminalTailLines(raw: string): string[] {
   const plain = stripTerminalControls(raw.slice(-TERMINAL_TAIL_CHARS));
-  return findLimitLine(lastLines(plain, TERMINAL_TAIL_LINES));
+  return lastLines(plain, TERMINAL_TAIL_LINES);
 }
 
 function findLimitLine(lines: string[]): string | null {
@@ -63,7 +71,8 @@ function findLimitLine(lines: string[]): string | null {
   return null;
 }
 
-function lastLines(text: string, count: number): string[] {
+/** The last `count` non-empty lines of a text, trimmed. */
+export function lastLines(text: string, count: number): string[] {
   return text
     .split(/\r\n|\r|\n/)
     .map((line) => line.trim())
@@ -71,7 +80,8 @@ function lastLines(text: string, count: number): string[] {
     .slice(-count);
 }
 
-function normalizeApostrophes(text: string): string {
+/** Curly and modifier apostrophes become a plain one. */
+export function normalizeApostrophes(text: string): string {
   return text.replace(/[‘’ʼ]/g, "'");
 }
 
@@ -80,7 +90,8 @@ const CURSOR_MOVES = 'ABDEFGHJKdf';
 /** Cursor forward: a terminal UI writes it in place of the spaces between words. */
 const CURSOR_FORWARD = 'C';
 
-function stripTerminalControls(text: string): string {
+/** Removes terminal escape sequences; cursor movements become line breaks. */
+export function stripTerminalControls(text: string): string {
   return (
     text
       // OSC (titles, hyperlinks): ESC ] … BEL or ESC \

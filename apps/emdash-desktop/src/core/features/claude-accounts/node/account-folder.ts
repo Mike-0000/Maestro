@@ -87,7 +87,7 @@ export async function prepareAccountFolder(
   const primaryDir = primaryClaudeDir(environment.homeDir);
   await fs.mkdir(accountDir, { recursive: true });
 
-  const skipped = await shareDirectories(fs, accountDir, primaryDir, environment.platform);
+  const skipped = await linkPrimaryDirectories(fs, accountDir, primaryDir, environment.platform);
   const primaryStateFile = primaryClaudeStateFile(environment.homeDir);
   try {
     await seedStateFile(fs, primaryStateFile, path.join(accountDir, STATE_FILE));
@@ -165,8 +165,12 @@ async function resolvesTo(fs: AccountFolderFs, entry: string, expected: string):
   }
 }
 
-/** Links every subdirectory of the primary setup into the account folder. */
-async function shareDirectories(
+/**
+ * Links every subdirectory of the primary setup into the account folder (junctions on Windows,
+ * directory symlinks elsewhere). Shared with the Codex accounts, whose `CODEX_HOME` folders link
+ * the primary `~/.codex` directories the same way.
+ */
+export async function linkPrimaryDirectories(
   fs: AccountFolderFs,
   accountDir: string,
   primaryDir: string,

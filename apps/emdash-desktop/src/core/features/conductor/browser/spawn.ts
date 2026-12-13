@@ -42,6 +42,8 @@ export type SpawnRequest = {
   worktree?: boolean;
   /** The Claude account a claude agent runs on; the default account when absent. */
   claudeAccountId?: string;
+  /** The ChatGPT account a codex agent runs on; the default account when absent. */
+  codexAccountId?: string;
   /** The agents already running, to keep the task name apart from theirs and to flag clashes. */
   peers?: readonly SpawnPeer[];
 };
@@ -204,6 +206,7 @@ export async function spawnAgentTask(request: SpawnRequest): Promise<SpawnResult
         type: 'pty',
         ...(prompt && canDeliverPrompt ? { initialPrompt: prompt } : {}),
         ...(request.claudeAccountId ? { claudeAccountId: request.claudeAccountId } : {}),
+        ...(request.codexAccountId ? { codexAccountId: request.codexAccountId } : {}),
       },
     },
     workspaceConfig,
@@ -239,6 +242,10 @@ export type AddChatRequest = {
   title?: string;
   /** The Claude account a claude agent runs on; the default account when absent. */
   claudeAccountId?: string;
+  /** The ChatGPT account a codex agent runs on; the default account when absent. */
+  codexAccountId?: string;
+  /** Pre-generated id, so a spoken name can be claimed for the agent before it exists. */
+  conversationId?: string;
 };
 
 export type AddChatResult = {
@@ -265,7 +272,7 @@ export async function addAgentChat(request: AddChatRequest): Promise<AddChatResu
   }
   const canDeliverPrompt = agentSupportsInitialPromptDelivery(agent.capabilities);
   const prompt = request.prompt.trim();
-  const id = crypto.randomUUID();
+  const id = request.conversationId ?? crypto.randomUUID();
   const title =
     request.title?.trim() ||
     nextDefaultConversationTitle(
@@ -281,6 +288,7 @@ export async function addAgentChat(request: AddChatRequest): Promise<AddChatResu
     type: 'pty',
     ...(prompt && canDeliverPrompt ? { initialPrompt: prompt } : {}),
     ...(request.claudeAccountId ? { claudeAccountId: request.claudeAccountId } : {}),
+    ...(request.codexAccountId ? { codexAccountId: request.codexAccountId } : {}),
   });
   return {
     conversationId: id,

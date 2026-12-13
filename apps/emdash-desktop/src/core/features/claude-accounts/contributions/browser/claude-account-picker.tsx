@@ -6,7 +6,7 @@ import {
   resolveAccountPicker,
   type AccountPickerState,
 } from '../../browser/account-model';
-import { getClaudeAccountsStore } from './app-stores';
+import { CLAUDE_ACCOUNTS_UI, useAccountsUi, type AccountsUi } from '../../browser/accounts-ui';
 
 export type ClaudeAccountPicker = AccountPickerState & {
   setValue: (accountId: string) => void;
@@ -16,20 +16,24 @@ export type ClaudeAccountPicker = AccountPickerState & {
  * The account choice of a form that starts an agent. `visible` is true only for Claude Code on
  * this computer with more than one account; `claudeAccountId` is what to send (undefined leaves
  * the choice to the default account). The picker follows the default until the user picks.
+ * `ui` picks another provider's accounts (Claude when omitted); for Codex, `claudeAccountId`
+ * then carries the ChatGPT account id (see `useCodexAccountPicker`).
  */
 export function useClaudeAccountPicker(
   providerId: string | null | undefined,
-  options: { remote: boolean }
+  options: { remote: boolean; ui?: AccountsUi }
 ): ClaudeAccountPicker {
   const [chosenId, setChosenId] = useState<string | null>(null);
-  const state = useObserver(() => getClaudeAccountsStore().state);
+  const ui = options.ui ?? CLAUDE_ACCOUNTS_UI;
+  const state = useObserver(() => ui.getStore().state);
   const { remote } = options;
+  const { copy } = ui;
   return useMemo(
     () => ({
-      ...resolveAccountPicker({ providerId, remote, state, chosenId }),
+      ...resolveAccountPicker({ providerId, remote, state, chosenId, copy }),
       setValue: setChosenId,
     }),
-    [providerId, remote, state, chosenId]
+    [providerId, remote, state, chosenId, copy]
   );
 }
 
@@ -42,11 +46,11 @@ export const ClaudeAccountSelect = observer(function ClaudeAccountSelect({
   variant,
   id,
 }: {
-  picker: ClaudeAccountPicker;
+  picker: Pick<ClaudeAccountPicker, 'value' | 'setValue'>;
   variant: 'field' | 'inline';
   id?: string;
 }) {
-  const store = getClaudeAccountsStore();
+  const { store, copy } = useAccountsUi();
   const selected = store.account(picker.value);
 
   return (
@@ -58,7 +62,7 @@ export const ClaudeAccountSelect = observer(function ClaudeAccountSelect({
     >
       <Select.Trigger
         id={id}
-        aria-label="Claude account"
+        aria-label={copy.accountNoun}
         {...(variant === 'field'
           ? { appearance: 'input' as const, className: 'w-full' }
           : { size: 'sm' as const, className: 'max-w-56' })}

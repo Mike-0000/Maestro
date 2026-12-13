@@ -180,7 +180,8 @@ export type StartChatInput = {
   provider: string;
   /** Already marked as the conductor's. */
   prompt: string;
-  claudeAccount?: string;
+  /** An account of the provider's own, by name: Claude for Claude Code, ChatGPT for Codex. */
+  account?: string;
 };
 
 /** What an agent received other than from this conductor's sends, and where reading left off. */
@@ -263,18 +264,27 @@ export interface TaskAgentPort {
    */
   receivedPrompts(chatId: string, cursor: number | null): Promise<ReceivedPrompts>;
   /**
-   * Restarts a chat agent's session on its conversation, on another Claude account when one is
-   * named. `onLateFailure` is told when a prompt meant for the restarted session did not arrive.
+   * Restarts a chat agent's session on its conversation, on another account of its provider when
+   * one is named. `onLateFailure` is told when a prompt meant for the restarted session did not
+   * arrive.
    */
   restart(
     chatId: string,
-    input: { claudeAccount?: string; prompt?: string },
+    input: { account?: string; prompt?: string },
     onLateFailure: (message: string) => void
   ): Promise<string>;
   /** Ends a chat agent's session; the conversation is kept. */
   stop(chatId: string): Promise<string>;
-  /** The Claude accounts with their usage, and the one a chat's agent runs on. */
+  /**
+   * The accounts of the chat's provider (Claude, or ChatGPT for Codex) with their usage, and the
+   * one its agent runs on.
+   */
   listAccounts(chatId: string): string;
+  /**
+   * What Maestro knows of a chat's agent outside its transcript: its account, the account's
+   * limits, its session and, for Codex, the last turn's error and log lines. Fenced as data.
+   */
+  diagnose(chatId: string): Promise<string>;
   /** The chat left its task for good (deleted or moved), rather than being unloaded with it. */
   chatDeleted(chatId: string): boolean;
   /**
@@ -518,14 +528,15 @@ function actionWords(
       };
     }
     case 'restart_agent': {
-      const account = text('claude_account');
+      // `account` wins over the older `claude_account`.
+      const account = text('account') || text('claude_account');
       return {
         did: account
-          ? `Restarted ${agent} on the Claude account "${account}"`
+          ? `Restarted ${agent} on the account "${account}"`
           : `Restarted ${agents} session`,
         doing: account ? `Moving ${agent} to another account…` : `Restarting ${agent}…`,
         could: account
-          ? `restart ${agent} on the Claude account "${account}"`
+          ? `restart ${agent} on the account "${account}"`
           : `restart ${agents} session`,
         detail: text('prompt') || undefined,
       };
@@ -589,6 +600,7 @@ const CHAT_TOOLS: ReadonlySet<ChatConductorToolName> = new Set([
   'list_accounts',
   'open_file',
   'board_progress',
+  'diagnose_chat',
 ]);
 
 /**
@@ -2071,7 +2083,9 @@ export class ChatConductorSession {
             ...(start.name ? { name: start.name } : {}),
             provider,
             prompt: markedForAgent(start.prompt),
-            ...(start.claude_account ? { claudeAccount: start.claude_account } : {}),
+            ...((start.account ?? start.claude_account)
+              ? { account: start.account ?? start.claude_account }
+              : {}),
           },
           lateFailure
         );
@@ -2087,7 +2101,9 @@ export class ChatConductorSession {
         return agent.restart(
           chatId,
           {
-            ...(restart.claude_account ? { claudeAccount: restart.claude_account } : {}),
+            ...((restart.account ?? restart.claude_account)
+              ? { account: restart.account ?? restart.claude_account }
+              : {}),
             ...(restart.prompt ? { prompt: this.toAgent(chatId, restart.prompt) } : {}),
           },
           lateFailure
@@ -2096,8 +2112,11 @@ export class ChatConductorSession {
       case 'stop_agent':
         return agent.stop(chatId);
       case 'list_accounts':
-        this.setActivity('Looking at the Claude accounts…');
+        this.setActivity('Looking at the accounts…');
         return agent.listAccounts(chatId);
+      case 'diagnose_chat':
+        this.setActivity('Diagnosing the agent…');
+        return agent.diagnose(chatId);
       case 'list_chats':
         this.setActivity("Looking at the task's chats…");
         return agent.listChats();

@@ -15,8 +15,13 @@ import type { LayoutOp, LayoutPlan } from '@core/features/canvas/api/canvas-layo
 import { isRegionId, isWithin } from '@core/features/canvas/api/canvas-regions';
 import { spokenProviderLabel } from '@core/features/canvas/api/provider-names';
 import { getCanvasBrowserHost } from '@core/features/canvas/contributions/browser/app-stores';
-import { resolveClaudeAccountChoice } from '@core/features/claude-accounts/contributions/browser/conductor-accounts';
+import {
+  accountsProviderOf,
+  describeConversationDiagnostics,
+  resolveAccountChoice,
+} from '@core/features/claude-accounts/contributions/browser/conductor-accounts';
 import { getConversationsClient } from '@core/features/conversations/api/browser/client';
+import { conversationRegistry } from '@core/features/conversations/api/browser/stores/conversation-registry';
 import type { LocalUpdateStatus } from '@core/features/local-updates/api';
 import { getLocalUpdatesClient } from '@core/features/local-updates/api/browser/client';
 import {
@@ -247,7 +252,7 @@ import {
 } from './agent-requests';
 import { ConductorAppTools, type AppTask } from './app-tools';
 import { CallDesk } from './call-desk';
-import { createTaskAgentPort } from './chat-conductor/agent-port';
+import { addChatTab, createTaskAgentPort } from './chat-conductor/agent-port';
 import {
   answersMaestro,
   isSubmitPhrase,
@@ -289,6 +294,7 @@ import {
   workingStatus,
 } from './roster';
 import {
+  addAgentChat,
   agentMetadata,
   openProjects,
   resolveProjectId,
@@ -554,6 +560,12 @@ type ToolRunOptions = {
   readonly forAgentRequest?: boolean;
   /** The project a new agent starts in, by id: the asking agent's, whatever it is called. */
   readonly projectId?: string;
+  /**
+   * The asking agent's task, by id: a new agent it asked for joins that task as another chat,
+   * under the task's own conductor. Never a new task: that would be a new conductor, which only
+   * the developer starts.
+   */
+  readonly taskId?: string;
   /** The agent the call is aimed at, by conversation id, instead of resolving its spoken name. */
   readonly agentId?: string;
 };
@@ -830,6 +842,7 @@ export class ConductorStore {
             verbatim: true,
             forAgentRequest: true,
             projectId: context.from.projectId,
+            taskId: context.from.taskId,
             ...(context.targetId ? { agentId: context.targetId } : {}),
           })
         ),
@@ -1972,6 +1985,43 @@ export class ConductorStore {
       name: provider.name,
       label: spokenProviderLabel(provider.id),
     }));
+  }
+
+  /**
+   * Starts an agent another agent asked for as a new chat in the asking agent's task, the way the
+   * task's own conductor does (start_chat): its tab opens behind the one in front. Shaped like a
+   * spawn's result so the rest of spawn_agent treats both alike.
+   */
+  private async addChatToTask(request: {
+    projectId: string;
+    taskId: string;
+    taskName: string;
+    providerId: string;
+    prompt: string;
+    conversationId: string;
+    title: string;
+    claudeAccountId?: string;
+    codexAccountId?: string;
+    notes?: string[];
+  }): Promise<SpawnResult> {
+    const chat = await addAgentChat({
+      projectId: request.projectId,
+      taskId: request.taskId,
+      providerId: request.providerId,
+      prompt: request.prompt,
+      conversationId: request.conversationId,
+      title: request.title,
+      ...(request.claudeAccountId ? { claudeAccountId: request.claudeAccountId } : {}),
+      ...(request.codexAccountId ? { codexAccountId: request.codexAccountId } : {}),
+    });
+    addChatTab(request.projectId, request.taskId, chat.conversationId);
+    return {
+      taskId: request.taskId,
+      conversationId: chat.conversationId,
+      promptDeferred: chat.promptDeferred,
+      taskName: request.taskName,
+      notes: request.notes ?? [],
+    };
   }
 
   /**
@@ -5161,7 +5211,18 @@ export class ConductorStore {
         const prompt = options.verbatim
           ? spawn.prompt
           : withVerbatimRequest(spawn.prompt, this.lastUtterance);
-        const worktree = spawn.worktree === true;
+        // An agent's request adds a chat to the asking agent's own task, under that task's
+        // conductor: a new task is a new conductor, which only the developer starts.
+        const joinTask = options.taskId
+          ? {
+              id: options.taskId,
+              name:
+                this.canvas.agentEntries.find((entry) => entry.taskId === options.taskId)
+                  ?.taskName ?? spawn.task_name,
+            }
+          : null;
+        // A chat shares its task's folder: there is no worktree of its own to make.
+        const worktree = !joinTask && spawn.worktree === true;
         const projectName = getProjectManagerStore().projects.get(projectId)?.name ?? null;
         // Where the developer said to put it; without that it goes to its project's desk.
         const destination = spawn.desk ? this.spawnRegionName(spawn.desk) : null;
@@ -5169,44 +5230,81 @@ export class ConductorStore {
           return { content: destination.error, isError: true };
         }
         const regionName = destination?.name ?? null;
-        // The account the conductor picked; without one the app's default account is used.
-        let claudeAccount: { id: string; label: string } | null = null;
-        if (spawn.claude_account) {
-          if (providerId !== 'claude') {
+        // The account the conductor picked, of the provider's own accounts (Claude, or ChatGPT for
+        // Codex); without one the provider's default account is used. `account` wins over the
+        // older `claude_account`.
+        let account: { id: string; label: string } | null = null;
+        const accountRef = spawn.account ?? spawn.claude_account;
+        const accountsProvider = accountsProviderOf(providerId);
+        if (accountRef) {
+          if (!accountsProvider) {
             return {
-              content: 'claude_account only applies to provider "claude". Leave it out.',
+              content:
+                'account only applies to provider "claude" (a Claude account) or "codex" (a ChatGPT account). Leave it out.',
               isError: true,
             };
           }
-          const choice = resolveClaudeAccountChoice(spawn.claude_account);
+          const choice = resolveAccountChoice(accountsProvider, accountRef);
           if (!choice.ok) return { content: choice.message, isError: true };
-          claudeAccount = choice.account;
+          account = choice.account;
         }
-        const where = `${projectName ? ` in ${projectName}` : ''}${worktree ? ' in a new worktree' : ''}${regionName ? ` on ${regionName}` : ''}${claudeAccount ? ` using the ${claudeAccount.label} account` : ''}`;
+        const accountIds = account
+          ? accountsProvider === 'codex'
+            ? { codexAccountId: account.id }
+            : { claudeAccountId: account.id }
+          : {};
+        const where = `${projectName ? ` in ${projectName}` : ''}${joinTask ? ` in task “${truncate(joinTask.name, 60)}”` : ''}${worktree ? ' in a new worktree' : ''}${regionName ? ` on ${regionName}` : ''}${account ? ` using the ${account.label} account` : ''}`;
         const label = `Start ${spokenProviderLabel(providerId)}${where} on “${truncate(spawn.task_name, 60)}” · ${describePrompt(prompt)}`;
         const kind = this.codeCheckWaived('spawn_agent', projectId, prompt) ? null : confirmKind;
         if (!(await this.requestPending(label, kind, { detail: prompt }))) {
           return { content: 'The user cancelled the new agent.', cancelled: true };
         }
-        runInAction(() => (this.activity = worktree ? 'Creating a worktree…' : 'Creating a task…'));
+        runInAction(
+          () =>
+            (this.activity = joinTask
+              ? 'Adding a chat…'
+              : worktree
+                ? 'Creating a worktree…'
+                : 'Creating a task…')
+        );
         const conversationId = crypto.randomUUID();
         const name = this.canvas.claimSpokenName(conversationId);
         // Before the spawn: the window can appear before the task call returns.
         if (regionName) this.canvas.joinRegionOnArrival(conversationId, regionName);
-        const result = await spawnAgentTask({
-          projectId,
-          providerId: providerId,
-          taskName: spawn.task_name,
-          prompt,
-          conversationId,
-          title: name,
-          worktree,
-          ...(claudeAccount ? { claudeAccountId: claudeAccount.id } : {}),
-          peers: spawnPeers(
-            this.canvas,
-            (id) => projectData(getProjectStore(id))?.repositoryWorkspaceId
-          ),
-        }).catch((error: unknown) => {
+        const result = await (
+          joinTask
+            ? this.addChatToTask({
+                projectId,
+                taskId: joinTask.id,
+                taskName: joinTask.name,
+                providerId,
+                prompt,
+                conversationId,
+                title: name,
+                ...accountIds,
+                ...(spawn.worktree === true
+                  ? {
+                      notes: [
+                        'It works in that task’s folder: an agent’s request never gets a worktree of its own.',
+                      ],
+                    }
+                  : {}),
+              })
+            : spawnAgentTask({
+                projectId,
+                providerId: providerId,
+                taskName: spawn.task_name,
+                prompt,
+                conversationId,
+                title: name,
+                worktree,
+                ...accountIds,
+                peers: spawnPeers(
+                  this.canvas,
+                  (id) => projectData(getProjectStore(id))?.repositoryWorkspaceId
+                ),
+              })
+        ).catch((error: unknown) => {
           this.canvas.releaseSpokenName(conversationId);
           throw error;
         });
@@ -5278,7 +5376,7 @@ export class ConductorStore {
           });
         const notes = result.notes.length > 0 ? ` ${result.notes.join(' ')}` : '';
         return {
-          content: `Created task "${result.taskName}"${projectName ? ` in project "${projectName}"` : ''} ${worktree ? 'in a new worktree' : 'in the project directory'} with ${prompt.trim() ? `a prompt of ${deliveryNote(spawn.prompt, prompt)}` : 'no prompt, so it waits for its first instruction'}; the agent is starting. It will appear on the canvas as ${name}${regionName ? ` on ${regionName}` : ''}.${claudeAccount ? ` It runs on the ${claudeAccount.label} Claude account.` : ''}${notes}`,
+          content: `${joinTask ? `Added a ${spokenProviderLabel(providerId)} chat to task "${result.taskName}"${projectName ? ` in project "${projectName}"` : ''}, next to the asking agent in the task's folder,` : `Created task "${result.taskName}"${projectName ? ` in project "${projectName}"` : ''} ${worktree ? 'in a new worktree' : 'in the project directory'}`} with ${prompt.trim() ? `a prompt of ${deliveryNote(spawn.prompt, prompt)}` : 'no prompt, so it waits for its first instruction'}; the agent is starting. It will appear on the canvas as ${name}${regionName ? ` on ${regionName}` : ''}.${account ? ` It runs on the ${account.label} ${accountsProvider === 'codex' ? 'ChatGPT' : 'Claude'} account.` : ''}${notes}`,
           subject: { conversationId: result.conversationId },
         };
       }
@@ -5389,19 +5487,22 @@ export class ConductorStore {
         const entry = this.resolveEntry(move.agent);
         if ('error' in entry) return { content: entry.error, isError: true };
         const target = this.nameOf(entry.entry);
-        const label = `Move ${target} to the ${truncate(move.claude_account, 40)} Claude account`;
+        // `account` wins over the older `claude_account`; the schema requires one of them.
+        const accountRef = move.account ?? move.claude_account ?? '';
+        const service = entry.entry.providerId === 'codex' ? 'ChatGPT' : 'Claude';
+        const label = `Move ${target} to the ${truncate(accountRef, 40)} ${service} account`;
         if (!(await this.requestPending(label, confirmKind))) {
           return { content: 'The user cancelled the account move.', cancelled: true };
         }
         // An agent cut off mid-turn is told to pick its work up again once it is back.
         const prompt =
           entry.entry.status === 'working'
-            ? "Maestro moved this chat to another Claude account at the developer's request, which interrupted your turn. Continue where you left off."
+            ? `Maestro moved this chat to another ${service} account at the developer's request, which interrupted your turn. Continue where you left off.`
             : undefined;
         try {
           const result = await createTaskAgentPort(this.canvas, entry.entry.taskId).restart(
             entry.entry.conversationId,
-            { claudeAccount: move.claude_account, ...(prompt ? { prompt } : {}) },
+            { account: accountRef, ...(prompt ? { prompt } : {}) },
             (message) => log.warn('conductor: account move follow-up failed', { message })
           );
           return {
@@ -5451,6 +5552,26 @@ export class ConductorStore {
         const entry = this.resolveEntry((input as ConductorToolInput<'agent_details'>).agent);
         if ('error' in entry) return { content: entry.error, isError: true };
         return { content: this.describeAgent(entry.entry) };
+      }
+      case 'agent_diagnostics': {
+        const entry = this.resolveEntry((input as ConductorToolInput<'agent_diagnostics'>).agent);
+        if ('error' in entry) return { content: entry.error, isError: true };
+        const { taskId, conversationId, providerId } = entry.entry;
+        const data = conversationRegistry.get(taskId)?.conversations.get(conversationId)?.data;
+        return {
+          content: await describeConversationDiagnostics(
+            {
+              conversationId,
+              providerId,
+              ...(data?.claudeAccountId ? { claudeAccountId: data.claudeAccountId } : {}),
+              ...(data?.codexAccountId ? { codexAccountId: data.codexAccountId } : {}),
+              ...(data?.sessionId ? { sessionId: data.sessionId } : {}),
+              ...(data?.model ? { model: data.model } : {}),
+            },
+            this.nameOf(entry.entry),
+            Date.now()
+          ),
+        };
       }
       case 'recent_activity': {
         const { agent, limit } = input as ConductorToolInput<'recent_activity'>;
@@ -8068,6 +8189,8 @@ function describeTool(name: string): string {
       return 'Looking at the canvas…';
     case 'agent_details':
       return 'Looking up the agent…';
+    case 'agent_diagnostics':
+      return 'Diagnosing the agent…';
     case 'recent_activity':
       return 'Recalling what I did…';
     case 'find_conversations':

@@ -8,6 +8,7 @@ import type { HostRuntimesClient, RuntimeBroker } from '@emdash/core/services/ru
 import { err, ok, type Result } from '@emdash/shared';
 import { log } from '@emdash/shared/logger';
 import { and, eq, isNull, sql } from 'drizzle-orm';
+import { CODEX_ACCOUNTS_PROVIDER_ID } from '@core/features/claude-accounts/api/node/codex-launch';
 import { CLAUDE_ACCOUNTS_PROVIDER_ID } from '@core/features/claude-accounts/api/node/launch';
 import type { ConversationProvider } from '@core/features/conversations/api/node/types';
 import {
@@ -113,6 +114,11 @@ export class TaskService implements Hookable<TaskLifecycleHooks> {
        * choice when that account exists, otherwise the current default.
        */
       resolveClaudeAccountId?(explicit?: string): Promise<string>;
+      /**
+       * The ChatGPT account a new Codex conversation is recorded with: the explicit choice when
+       * that account exists, otherwise the current default.
+       */
+      resolveCodexAccountId?(explicit?: string): Promise<string>;
     }
   ) {}
 
@@ -123,7 +129,7 @@ export class TaskService implements Hookable<TaskLifecycleHooks> {
   async createTask(
     requested: CreateTaskParams
   ): Promise<Result<CreateTaskSuccess, CreateTaskError>> {
-    const params = await this.withClaudeAccount(requested);
+    const params = await this.withCodexAccount(await this.withClaudeAccount(requested));
     const result = await createTask(
       this.dependencies.db,
       this.dependencies.projects,
@@ -152,6 +158,21 @@ export class TaskService implements Hookable<TaskLifecycleHooks> {
       taskConfig: {
         ...params.taskConfig,
         initialConversation: { ...conversation, claudeAccountId },
+      },
+    };
+  }
+
+  /** The ChatGPT account counterpart of {@link withClaudeAccount}, for Codex conversations. */
+  private async withCodexAccount(params: CreateTaskParams): Promise<CreateTaskParams> {
+    const conversation = params.taskConfig.initialConversation;
+    const resolve = this.dependencies.resolveCodexAccountId;
+    if (!resolve || conversation?.provider !== CODEX_ACCOUNTS_PROVIDER_ID) return params;
+    const codexAccountId = await resolve(conversation.codexAccountId);
+    return {
+      ...params,
+      taskConfig: {
+        ...params.taskConfig,
+        initialConversation: { ...conversation, codexAccountId },
       },
     };
   }

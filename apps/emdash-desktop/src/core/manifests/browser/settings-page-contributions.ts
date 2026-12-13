@@ -1,4 +1,5 @@
 import { addonsSettingsPage } from '@core/features/agent-addons/contributions/settings-page';
+import { codexAccountsSettingsPage } from '@core/features/claude-accounts/contributions/codex-settings-page';
 import { claudeAccountsSettingsPage } from '@core/features/claude-accounts/contributions/settings-page';
 import { chorusSettingsPage } from '@core/features/conductor/contributions/settings-page';
 import { promptsSettingsPage } from '@core/features/library/contributions/settings-page';
@@ -35,6 +36,7 @@ export const settingsPageContributions = [
   conversationsSettingsPage,
   agentsSettingsPage,
   claudeAccountsSettingsPage,
+  codexAccountsSettingsPage,
   mcpSettingsPage,
   skillsSettingsPage,
   addonsSettingsPage,

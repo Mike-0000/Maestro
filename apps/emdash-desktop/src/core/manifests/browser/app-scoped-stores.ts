@@ -1,5 +1,6 @@
 import { canvasAppStoreContributions } from '@core/features/canvas/contributions/browser/app-stores';
 import { claudeAccountsAppStoreContributions } from '@core/features/claude-accounts/contributions/browser/app-stores';
+import { codexAccountsAppStoreContributions } from '@core/features/claude-accounts/contributions/browser/codex-app-stores';
 import { conductorAppStoreContributions } from '@core/features/conductor/contributions/browser/app-stores';
 import { editorAppStoreContributions } from '@core/features/editor/contributions/browser/app-stores';
 import { machinesAppStoreContributions } from '@core/features/machines/contributions/app-stores';
@@ -38,4 +39,5 @@ export const appStoreContributions: readonly AppScopedStoreContribution[] = [
   ...talkAppStoreContributions,
   ...updateAppStoreContributions,
   ...claudeAccountsAppStoreContributions,
+  ...codexAccountsAppStoreContributions,
 ];

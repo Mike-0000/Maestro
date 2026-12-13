@@ -12,6 +12,7 @@ import {
   nextDefaultAccountId,
   resolveAccountPicker,
 } from './account-model';
+import { CODEX_ACCOUNTS_UI_COPY } from './accounts-ui-copy';
 
 const primary: ClaudeAccount = { id: 'primary', label: 'Primary', kind: 'primary', loggedIn: true };
 const work: ClaudeAccount = { id: 'work', label: 'Work', kind: 'extra', loggedIn: true };
@@ -249,6 +250,73 @@ describe('conversationSignInAccount', () => {
         loaded(null),
         { providerId: 'claude', claudeAccountId: 'work' },
         false
+      )
+    ).toBeUndefined();
+  });
+});
+
+describe('ChatGPT (Codex) account copy', () => {
+  const two = state([primary, work], 'work');
+  const codex = CODEX_ACCOUNTS_UI_COPY;
+
+  it('names Codex when the CLI does not answer, and Claude Code by default', () => {
+    const error = { type: 'cli-unavailable', message: 'ENOENT' } as const;
+    expect(claudeAccountsErrorMessage(error, codex)).toBe(
+      "Codex didn't answer. Check that it is installed, then try again."
+    );
+    expect(claudeAccountsErrorMessage(error)).toBe(
+      "Claude Code didn't answer. Check that it is installed, then try again."
+    );
+  });
+
+  it('offers the ChatGPT picker for Codex only, and the Claude picker for Claude only', () => {
+    const input = { remote: false, state: two, chosenId: null };
+    expect(resolveAccountPicker({ ...input, providerId: 'codex', copy: codex })).toEqual({
+      visible: true,
+      value: 'work',
+      claudeAccountId: 'work',
+    });
+    expect(resolveAccountPicker({ ...input, providerId: 'claude', copy: codex }).visible).toBe(
+      false
+    );
+    expect(resolveAccountPicker({ ...input, providerId: 'codex' }).visible).toBe(false);
+  });
+
+  it('reads the ChatGPT account from codexAccountId and ignores claudeAccountId', () => {
+    expect(
+      conversationAccountLabel(
+        two,
+        { providerId: 'codex', codexAccountId: 'primary', claudeAccountId: 'work' },
+        codex
+      )
+    ).toBe('Primary');
+    expect(
+      conversationAccountLabel(two, { providerId: 'claude', claudeAccountId: 'work' }, codex)
+    ).toBeNull();
+    expect(
+      conversationAccountLabel(two, { providerId: 'codex', codexAccountId: 'work' })
+    ).toBeNull();
+  });
+
+  it('signs a Codex conversation in to its extra ChatGPT account', () => {
+    const getState = () => two;
+    expect(
+      conversationSignInAccount(
+        getState,
+        { providerId: 'codex', codexAccountId: 'work' },
+        false,
+        codex
+      )
+    ).toEqual({ id: 'work', label: 'Work' });
+    expect(
+      conversationSignInAccount(getState, { providerId: 'codex', codexAccountId: 'work' }, false)
+    ).toBeUndefined();
+    expect(
+      conversationSignInAccount(
+        getState,
+        { providerId: 'codex', codexAccountId: 'work' },
+        true,
+        codex
       )
     ).toBeUndefined();
   });

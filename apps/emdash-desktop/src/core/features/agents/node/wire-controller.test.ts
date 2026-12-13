@@ -219,6 +219,86 @@ describe('createAgentsWireController', () => {
     });
   });
 
+  describe('signing in to an extra ChatGPT (Codex) account', () => {
+    const accountLogin = {
+      env: { CODEX_HOME: '/data/codex-accounts/codex-1', CODEX_SQLITE_HOME: '/home/user/.codex' },
+      unsetEnv: ['OPENAI_API_KEY', 'CODEX_API_KEY', 'CODEX_ACCESS_TOKEN'],
+    };
+    const setup = () => {
+      const startLogin = vi.fn(async () => ok(undefined));
+      const resolveCodexAccountLogin = vi.fn(async (_accountId: string) => accountLogin);
+      const resolveClaudeAccountLogin = vi.fn(async (_accountId: string) => null);
+      const controller = createAgentsWireController({
+        operations: legacyOperations as never,
+        runtimes: { client: async () => ok({ agentConfig: { startLogin } }) } as never,
+        resolveClaudeAccountLogin,
+        resolveCodexAccountLogin,
+      });
+      return { controller, startLogin, resolveCodexAccountLogin, resolveClaudeAccountLogin };
+    };
+    const login = { host: LOCAL_HOST_REF, providerId: 'codex', methodId: 'login' };
+
+    it('starts the login with the environment main resolved for the account', async () => {
+      const { controller, startLogin, resolveCodexAccountLogin, resolveClaudeAccountLogin } =
+        setup();
+
+      await expect(
+        controller.call('startLogin', { ...login, codexAccountId: 'codex-1' })
+      ).resolves.toEqual(ok(undefined));
+
+      expect(resolveCodexAccountLogin).toHaveBeenCalledWith('codex-1');
+      expect(resolveClaudeAccountLogin).not.toHaveBeenCalled();
+      expect(startLogin).toHaveBeenCalledWith(
+        { providerId: 'codex', methodId: 'login', ...accountLogin },
+        {}
+      );
+    });
+
+    it('is the ordinary login for the primary account', async () => {
+      const { controller, startLogin, resolveCodexAccountLogin } = setup();
+
+      await controller.call('startLogin', { ...login, codexAccountId: 'primary' });
+
+      expect(resolveCodexAccountLogin).not.toHaveBeenCalled();
+      expect(startLogin).toHaveBeenCalledWith({ providerId: 'codex', methodId: 'login' }, {});
+    });
+
+    it('refuses another provider or another host', async () => {
+      const { controller, startLogin, resolveCodexAccountLogin } = setup();
+
+      for (const input of [
+        { ...login, providerId: 'claude', codexAccountId: 'codex-1' },
+        { ...login, host: remoteHost, codexAccountId: 'codex-1' },
+      ]) {
+        await expect(controller.call('startLogin', input)).resolves.toEqual(
+          err({
+            type: 'invalid-state',
+            message: 'ChatGPT accounts can only be signed in to with Codex on this computer',
+          })
+        );
+      }
+      expect(resolveCodexAccountLogin).not.toHaveBeenCalled();
+      expect(startLogin).not.toHaveBeenCalled();
+    });
+
+    it('refuses a sign-in that names both a Claude and a ChatGPT account', async () => {
+      const { controller, startLogin, resolveCodexAccountLogin, resolveClaudeAccountLogin } =
+        setup();
+
+      await expect(
+        controller.call('startLogin', {
+          ...login,
+          claudeAccountId: 'primary',
+          codexAccountId: 'codex-1',
+        })
+      ).resolves.toMatchObject({ success: false, error: { type: 'invalid-state' } });
+
+      expect(resolveCodexAccountLogin).not.toHaveBeenCalled();
+      expect(resolveClaudeAccountLogin).not.toHaveBeenCalled();
+      expect(startLogin).not.toHaveBeenCalled();
+    });
+  });
+
   it('returns RuntimeResolveError from fallible login procedures', async () => {
     const resolveError = {
       type: 'host-unavailable' as const,

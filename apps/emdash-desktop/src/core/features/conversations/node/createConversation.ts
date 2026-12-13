@@ -6,6 +6,7 @@ import {
 } from '@emdash/core/primitives/host/api';
 import { log } from '@emdash/shared/logger';
 import { eq } from 'drizzle-orm';
+import { CODEX_ACCOUNTS_PROVIDER_ID } from '@core/features/claude-accounts/api/node/codex-launch';
 import { CLAUDE_ACCOUNTS_PROVIDER_ID } from '@core/features/claude-accounts/api/node/launch';
 import { conversationWireEvents } from '@core/features/conversations/api/node';
 import { conversationEvents } from '@core/features/conversations/api/node/conversation-events';
@@ -47,6 +48,12 @@ export type CompensationRunner = <T>(options: {
  */
 export type ClaudeAccountIdResolver = (explicit?: string) => Promise<string>;
 
+/**
+ * The ChatGPT account a new Codex conversation is recorded with: the explicit choice when that
+ * account exists, otherwise the current default.
+ */
+export type CodexAccountIdResolver = (explicit?: string) => Promise<string>;
+
 export type ConversationWorkspaceIdentityResolver = Readonly<{
   resolve(workspaceId: string): Promise<{ host: HostRef; path: string } | null>;
 }>;
@@ -63,6 +70,7 @@ export async function createConversation(
     workspaceIdentity: ConversationWorkspaceIdentityResolver;
     recordWorkStarted?: RecordWorkStarted;
     resolveClaudeAccountId?: ClaudeAccountIdResolver;
+    resolveCodexAccountId?: CodexAccountIdResolver;
   }
 ): Promise<Conversation> {
   const { db: database, telemetry, withCompensation, runtimes } = dependencies;
@@ -104,6 +112,10 @@ export async function createConversation(
     params.provider === CLAUDE_ACCOUNTS_PROVIDER_ID
       ? await dependencies.resolveClaudeAccountId?.(params.claudeAccountId)
       : undefined;
+  const codexAccountId =
+    params.provider === CODEX_ACCOUNTS_PROVIDER_ID
+      ? await dependencies.resolveCodexAccountId?.(params.codexAccountId)
+      : undefined;
   const configObj: ConversationConfig =
     conversationType === 'acp'
       ? {
@@ -116,6 +128,7 @@ export async function createConversation(
           ...(params.collaborationMode && { collaborationMode: params.collaborationMode }),
           ...(initialQueue?.length && { initialQueue }),
           ...(claudeAccountId && { claudeAccountId }),
+          ...(codexAccountId && { codexAccountId }),
         }
       : {
           version: '1',
@@ -124,6 +137,7 @@ export async function createConversation(
           ...(params.model && { model: params.model }),
           ...(params.initialPrompt && { initialPrompt: params.initialPrompt }),
           ...(claudeAccountId && { claudeAccountId }),
+          ...(codexAccountId && { codexAccountId }),
         };
   const config = configObj;
 

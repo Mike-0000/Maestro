@@ -225,6 +225,31 @@ export const SETTINGS_SEARCH_INDEX: SettingsSearchEntry[] = [
     keywords: ['limits', 'quota', 'weekly', 'reset', 'opus', 'sonnet'],
   },
   {
+    id: 'codex-accounts',
+    label: 'ChatGPT accounts',
+    tab: 'codex-accounts',
+    description:
+      'Sign in to more than one ChatGPT subscription for Codex and pick the one new agents use.',
+    keywords: [
+      'codex',
+      'openai',
+      'subscription',
+      'login',
+      'sign in',
+      'default account',
+      'switch account',
+      'plus',
+      'pro',
+    ],
+  },
+  {
+    id: 'codex-usage',
+    label: 'ChatGPT usage',
+    tab: 'codex-accounts',
+    description: 'Weekly and 5-hour usage for each ChatGPT account.',
+    keywords: ['codex', 'limits', 'quota', 'weekly', 'reset'],
+  },
+  {
     id: 'mcp',
     label: 'MCP',
     tab: 'mcp',

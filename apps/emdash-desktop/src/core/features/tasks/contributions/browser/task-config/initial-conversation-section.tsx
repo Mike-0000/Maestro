@@ -20,6 +20,10 @@ import {
   ClaudeAccountSelect,
   type ClaudeAccountPicker,
 } from '@core/features/claude-accounts/contributions/browser/claude-account-picker';
+import {
+  CodexAccountSelect,
+  type CodexAccountPicker,
+} from '@core/features/claude-accounts/contributions/browser/codex-account-picker';
 import { useEffectiveProvider } from '@core/features/conversations/api/browser/use-effective-provider';
 import { IntegrationIcon } from '@core/features/integrations/contributions/browser/integration-icon';
 import { usePromptLibrary } from '@core/features/library/api/browser/prompts/use-prompt-library';
@@ -201,6 +205,8 @@ interface InitialConversationFieldProps {
   requirePromptDelivery?: boolean;
   /** Offers a Claude account choice when the form supports one and there is one to make. */
   claudeAccount?: ClaudeAccountPicker;
+  /** Offers a ChatGPT account choice for Codex, the same way. */
+  codexAccount?: CodexAccountPicker;
   /** Puts the caret in the prompt once the form opens (the prompt is the form's first field). */
   autoFocus?: boolean;
   /** Resting height of the prompt in lines; it still grows with what is typed. */
@@ -225,6 +231,7 @@ export function InitialConversationField({
   showAutoApproveToggle = true,
   requirePromptDelivery = false,
   claudeAccount,
+  codexAccount,
   autoFocus = false,
   minRows = 3,
   effortOptions,
@@ -232,6 +239,7 @@ export function InitialConversationField({
   onEffortChange,
 }: InitialConversationFieldProps) {
   const claudeAccountSelectId = useId();
+  const codexAccountSelectId = useId();
   const autoApproveSwitchId = useId();
   const chatUiSwitchId = useId();
   const editorApiRef = useRef<PromptEditorRef | null>(null);
@@ -431,6 +439,22 @@ export function InitialConversationField({
               <ClaudeAccountSelect
                 id={claudeAccountSelectId}
                 picker={claudeAccount}
+                variant="inline"
+              />
+            </div>
+          ) : null}
+
+          {codexAccount?.visible ? (
+            <div className="flex min-w-0 items-center gap-2">
+              <Field.Label
+                htmlFor={codexAccountSelectId}
+                className="shrink-0 font-normal text-foreground-muted"
+              >
+                ChatGPT account
+              </Field.Label>
+              <CodexAccountSelect
+                id={codexAccountSelectId}
+                picker={codexAccount}
                 variant="inline"
               />
             </div>

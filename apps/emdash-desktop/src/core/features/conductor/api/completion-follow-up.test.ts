@@ -22,6 +22,7 @@ describe('completion follow-up tools', () => {
   it('allows reading state and opening a local app only', () => {
     expect([...COMPLETION_FOLLOW_UP_TOOLS].sort()).toEqual([
       'agent_details',
+      'agent_diagnostics',
       'describe_canvas',
       'list_agents',
       'read_agent',

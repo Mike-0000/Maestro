@@ -6,12 +6,18 @@ import { ConfirmButton } from '@core/primitives/keybindings/browser/confirm-butt
 import { defineModal } from '@core/primitives/modals/react';
 import { useCloseGuard } from '@core/primitives/modals/react/use-close-guard';
 import { MAX_CLAUDE_ACCOUNT_LABEL_LENGTH, type ClaudeAccount } from '../api/types';
-import { getClaudeAccountsStore } from '../contributions/browser/app-stores';
 import { accountLabelProblem, claudeAccountsErrorMessage } from './account-model';
+import { accountsUiFor } from './accounts-ui';
+import type { AccountsUiCopy } from './accounts-ui-copy';
 
 type ClaudeAccountLabelModalArgs = {
   /** The account to rename. Omitted when adding a new account. */
   account?: Pick<ClaudeAccount, 'id' | 'label'>;
+  /**
+   * Whose accounts: Claude when omitted. Passed in, since the dialog renders outside the
+   * screen that opened it.
+   */
+  provider?: AccountsUiCopy['providerId'];
 };
 
 /**
@@ -20,9 +26,12 @@ type ClaudeAccountLabelModalArgs = {
  */
 export const ClaudeAccountLabelModal = observer(function ClaudeAccountLabelModal({
   account,
+  provider,
 }: ClaudeAccountLabelModalArgs) {
   const { complete, dismiss } = useModalController('claudeAccountLabelModal');
-  const store = getClaudeAccountsStore();
+  const ui = accountsUiFor(provider);
+  const { copy } = ui;
+  const store = ui.getStore();
   const [label, setLabel] = useState(account?.label ?? '');
   const [touched, setTouched] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -48,16 +57,16 @@ export const ClaudeAccountLabelModal = observer(function ClaudeAccountLabelModal
         complete(result.data);
         return;
       }
-      setError(claudeAccountsErrorMessage(result.error));
+      setError(claudeAccountsErrorMessage(result.error, copy));
     } catch {
       setError(adding ? "Couldn't add the account. Try again." : "Couldn't rename the account.");
     }
     setIsSubmitting(false);
-  }, [account, adding, canSubmit, complete, label, store]);
+  }, [account, adding, canSubmit, complete, copy, label, store]);
 
   return (
     <ModalLayout
-      title={adding ? 'Add Claude account' : 'Rename account'}
+      title={adding ? copy.addAccountTitle : 'Rename account'}
       description={
         adding ? 'A name to tell your accounts apart. Next, you sign in to it.' : undefined
       }

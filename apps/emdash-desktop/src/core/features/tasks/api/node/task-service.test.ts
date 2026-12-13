@@ -476,4 +476,27 @@ describe('TaskService Claude accounts', () => {
     expect(createdWith()).not.toHaveProperty('claudeAccountId');
     expect(resolveClaudeAccountId).toHaveBeenCalledTimes(1);
   });
+
+  it("records the ChatGPT account on a new task's Codex conversation only", async () => {
+    const resolveCodexAccountId = vi.fn(async (explicit?: string) => explicit ?? 'codex-default');
+    const resolveClaudeAccountId = vi.fn(async () => 'account-1');
+    const service = new TaskService({ resolveCodexAccountId, resolveClaudeAccountId } as never);
+
+    await service.createTask(params({ id: 'conversation-1', provider: 'codex' }));
+    expect(resolveCodexAccountId).toHaveBeenCalledWith(undefined);
+    expect(resolveClaudeAccountId).not.toHaveBeenCalled();
+    expect(createdWith()).toMatchObject({ provider: 'codex', codexAccountId: 'codex-default' });
+    expect(createdWith()).not.toHaveProperty('claudeAccountId');
+
+    operationMocks.createTask.mockClear();
+    await service.createTask(
+      params({ id: 'conversation-1', provider: 'codex', codexAccountId: 'codex-2' })
+    );
+    expect(createdWith()).toMatchObject({ codexAccountId: 'codex-2' });
+
+    operationMocks.createTask.mockClear();
+    await service.createTask(params({ id: 'conversation-1', provider: 'claude' }));
+    expect(createdWith()).not.toHaveProperty('codexAccountId');
+    expect(resolveCodexAccountId).toHaveBeenCalledTimes(2);
+  });
 });

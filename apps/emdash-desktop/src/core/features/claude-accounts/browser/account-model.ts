@@ -6,6 +6,7 @@ import {
   type ClaudeAccountsState,
   type ClaudeAccountUsage,
 } from '../api/types';
+import { CLAUDE_ACCOUNTS_UI_COPY, type AccountsUiCopy } from './accounts-ui-copy';
 
 /** The provider Claude accounts belong to. */
 export const CLAUDE_PROVIDER_ID = 'claude';
@@ -14,7 +15,10 @@ export const CLAUDE_PROVIDER_ID = 'claude';
 export const CLAUDE_LOGIN_METHOD_ID = 'claude-login';
 
 /** Readable copy for every way an account change can fail. */
-export function claudeAccountsErrorMessage(error: ClaudeAccountsError): string {
+export function claudeAccountsErrorMessage(
+  error: ClaudeAccountsError,
+  copy: Pick<AccountsUiCopy, 'providerName'> = CLAUDE_ACCOUNTS_UI_COPY
+): string {
   switch (error.type) {
     case 'not-found':
       return 'That account no longer exists.';
@@ -23,7 +27,7 @@ export function claudeAccountsErrorMessage(error: ClaudeAccountsError): string {
     case 'invalid-label':
       return `Give the account a name of up to ${MAX_CLAUDE_ACCOUNT_LABEL_LENGTH} characters.`;
     case 'cli-unavailable':
-      return "Claude Code didn't answer. Check that it is installed, then try again.";
+      return `${copy.providerName} didn't answer. Check that it is installed, then try again.`;
     case 'folder-failed':
       return "Maestro couldn't update this account's folder. Close any agents using it, then try again.";
   }
@@ -117,6 +121,8 @@ export type AccountPickerInput = {
   state: ClaudeAccountsState | null;
   /** What the user picked in this form, if anything. */
   chosenId: string | null;
+  /** Whose accounts these are; Claude when omitted. */
+  copy?: Pick<AccountsUiCopy, 'providerId'>;
 };
 
 export type AccountPickerState = {
@@ -132,7 +138,8 @@ export type AccountPickerState = {
 export function resolveAccountPicker(input: AccountPickerInput): AccountPickerState {
   const accounts = input.state?.accounts ?? [];
   const defaultId = input.state?.defaultAccountId ?? PRIMARY_CLAUDE_ACCOUNT_ID;
-  const visible = input.providerId === CLAUDE_PROVIDER_ID && !input.remote && accounts.length > 1;
+  const providerId = (input.copy ?? CLAUDE_ACCOUNTS_UI_COPY).providerId;
+  const visible = input.providerId === providerId && !input.remote && accounts.length > 1;
   const chosen =
     input.chosenId !== null && accounts.some((account) => account.id === input.chosenId)
       ? input.chosenId
@@ -141,6 +148,13 @@ export function resolveAccountPicker(input: AccountPickerInput): AccountPickerSt
   return { visible, value, claudeAccountId: visible ? value : undefined };
 }
 
+/** The account fields a conversation may carry: one per provider with accounts. */
+export type ConversationAccountFields = {
+  providerId: string;
+  claudeAccountId?: string;
+  codexAccountId?: string;
+};
+
 /**
  * The name of the account an existing conversation runs under, or null when there is nothing
  * worth showing (another agent, or only one account). A conversation without a recorded account
@@ -148,12 +162,13 @@ export function resolveAccountPicker(input: AccountPickerInput): AccountPickerSt
  */
 export function conversationAccountLabel(
   state: ClaudeAccountsState | null,
-  conversation: { providerId: string; claudeAccountId?: string }
+  conversation: ConversationAccountFields,
+  copy: Pick<AccountsUiCopy, 'providerId' | 'accountField'> = CLAUDE_ACCOUNTS_UI_COPY
 ): string | null {
   if (!state || state.accounts.length < 2) return null;
-  if (conversation.providerId !== CLAUDE_PROVIDER_ID) return null;
+  if (conversation.providerId !== copy.providerId) return null;
   const { accounts, defaultAccountId } = state;
-  const recorded = conversation.claudeAccountId ?? PRIMARY_CLAUDE_ACCOUNT_ID;
+  const recorded = conversation[copy.accountField] ?? PRIMARY_CLAUDE_ACCOUNT_ID;
   const account =
     accounts.find((candidate) => candidate.id === recorded) ??
     accounts.find((candidate) => candidate.id === defaultAccountId);
@@ -169,11 +184,12 @@ export function conversationAccountLabel(
  */
 export function conversationSignInAccount(
   getState: () => ClaudeAccountsState | null,
-  conversation: { providerId: string; claudeAccountId?: string },
-  remote: boolean
+  conversation: ConversationAccountFields,
+  remote: boolean,
+  copy: Pick<AccountsUiCopy, 'providerId' | 'accountField'> = CLAUDE_ACCOUNTS_UI_COPY
 ): { id: string; label: string } | undefined {
-  if (conversation.providerId !== CLAUDE_PROVIDER_ID || remote) return undefined;
-  const recorded = conversation.claudeAccountId;
+  if (conversation.providerId !== copy.providerId || remote) return undefined;
+  const recorded = conversation[copy.accountField];
   if (!recorded || recorded === PRIMARY_CLAUDE_ACCOUNT_ID) return undefined;
   const state = getState();
   if (!state) return undefined;

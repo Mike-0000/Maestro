@@ -24,6 +24,14 @@ const initialQueuePromptSchema = z.object({
  */
 const claudeAccountIdSchema = z.string().optional();
 
+/**
+ * Which ChatGPT account a Codex conversation runs under: `'primary'` or an extra account's id,
+ * stamped at creation. Absent on conversations of other providers and on ones created before
+ * Codex accounts existed; those stay on the primary account. Added to version 1 without a new
+ * version for the same reason as `claudeAccountId`.
+ */
+const codexAccountIdSchema = z.string().optional();
+
 const ptyConfigV1 = z.object({
   version: z.literal('1'),
   type: z.literal('pty'),
@@ -33,6 +41,7 @@ const ptyConfigV1 = z.object({
   /** Model to pass to the agent CLI. Empty string or absent = CLI default. */
   model: z.string().optional(),
   claudeAccountId: claudeAccountIdSchema,
+  codexAccountId: codexAccountIdSchema,
 });
 
 const acpConfigV1 = z.object({
@@ -52,6 +61,7 @@ const acpConfigV1 = z.object({
   /** Last user-selected provider collaboration mode, such as Codex Default or Plan. */
   collaborationMode: z.string().optional(),
   claudeAccountId: claudeAccountIdSchema,
+  codexAccountId: codexAccountIdSchema,
 });
 
 export const conversationConfig = defineVersionedSchema()
