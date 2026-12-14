@@ -985,6 +985,38 @@ describe('TuiAgentStates', () => {
     expect(onSessionIdChanged).toHaveBeenCalledWith('conv-1', 'T-123');
   });
 
+  it('records when a session-start report came, also for a resume under the same id', () => {
+    let now = 1_000;
+    const { tracker, sessions, onSessionIdChanged } = createTracker(undefined, () => now);
+    produceCell(sessions.states.list, (draft) => {
+      draft['conv-1'] = {
+        conversationId: 'conv-1',
+        providerId: 'claude',
+        sessionId: 'S-1',
+        status: 'running',
+        cols: 120,
+        rows: 30,
+        resume: { requested: true, outcome: 'resumed' },
+        startedAt: 1,
+      };
+    });
+
+    now = 5_000;
+    tracker.applyCanonicalEvent('conv-1', 'claude', { kind: 'session', providerSessionId: 'S-1' });
+
+    expect(peek(sessions.states.list)['conv-1']?.sessionReportedAt).toBe(5_000);
+    expect(onSessionIdChanged).not.toHaveBeenCalled();
+
+    // A status event carrying the id is not a session-start report.
+    now = 9_000;
+    tracker.applyCanonicalEvent('conv-1', 'claude', {
+      kind: 'status',
+      type: 'start',
+      providerSessionId: 'S-1',
+    });
+    expect(peek(sessions.states.list)['conv-1']?.sessionReportedAt).toBe(5_000);
+  });
+
   it('adopts a provider session id carried on a status event', () => {
     const { tracker, sessions, agentStates, onSessionIdChanged } = createTracker();
     produceCell(sessions.states.list, (draft) => {

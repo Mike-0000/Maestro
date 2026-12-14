@@ -9,6 +9,7 @@ import {
   createOmpAccountMover,
   type ClaudeMoveConversation,
   type ClaudeSessionRestartMode,
+  type PromptDelivery,
 } from './claude-account-move';
 
 function account(id: string, loggedIn = true): ClaudeAccount {
@@ -38,6 +39,7 @@ function setup(
     running?: boolean;
     available?: Result<void, string>;
     freshUsage?: string[];
+    delivery?: Result<PromptDelivery, string>;
   } = {}
 ) {
   const stored = {
@@ -59,7 +61,7 @@ function setup(
   );
   const sendPrompt = vi.fn(async (_conversation: unknown, text: string) => {
     log.push(`prompt:${text}`);
-    return ok() as Result<void, string>;
+    return options.delivery ?? (ok('confirmed') as Result<PromptDelivery, string>);
   });
   const onMoved = vi.fn();
   const mover = new ClaudeAccountMover({
@@ -101,7 +103,7 @@ describe('ClaudeAccountMover', () => {
         fromAccountId: 'primary',
         toAccountId: 'work',
         restarted: true,
-        followUpSent: false,
+        followUp: 'none',
       })
     );
     expect(harness.log).toEqual(['write:work', 'restart:work:restart']);
@@ -125,9 +127,32 @@ describe('ClaudeAccountMover', () => {
       reason: 'limit',
     });
 
-    expect(result.success && result.data.followUpSent).toBe(true);
+    expect(result.success && result.data.followUp).toBe('confirmed');
     expect(harness.log).toEqual(['write:work', 'restart:work:restart', 'prompt:Continue.']);
     expect(harness.onMoved).toHaveBeenCalledWith(expect.objectContaining({ reason: 'limit' }));
+  });
+
+  it('reports a follow-up the agent did not show it took, and one that was not sent', async () => {
+    const request = {
+      conversationId: 'c1',
+      accountId: 'work',
+      followUpPrompt: 'Continue.',
+      reason: 'manual' as const,
+    };
+    const unconfirmed = setup({ delivery: ok('unconfirmed') });
+    const typed = await unconfirmed.mover.move(request);
+    expect(typed.success && typed.data.followUp).toBe('typed-unconfirmed');
+
+    const broken = setup({ delivery: err('pty gone') });
+    const failed = await broken.mover.move(request);
+    // The move itself stands: only the follow-up failed.
+    expect(failed.success && failed.data.followUp).toBe('failed');
+
+    // No session ran and none was started: the prompt was not sent at all.
+    const idle = setup({ running: false, conversation: conversation({ sessionId: null }) });
+    const refreshed = await idle.mover.move(request);
+    expect(refreshed.success && refreshed.data.followUp).toBe('failed');
+    expect(idle.sendPrompt).not.toHaveBeenCalled();
   });
 
   it('only records the account when no session runs and nothing is to be sent', async () => {
@@ -407,7 +432,7 @@ describe('account movers per provider', () => {
         available: async () => ok() as Result<void, string>,
         isRunning: async () => running,
         restart,
-        sendPrompt: async () => ok() as Result<void, string>,
+        sendPrompt: async () => ok('confirmed') as Result<PromptDelivery, string>,
       },
       logger: { info: vi.fn(), warn: vi.fn() },
     };

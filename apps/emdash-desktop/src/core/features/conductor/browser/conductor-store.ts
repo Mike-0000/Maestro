@@ -43,6 +43,8 @@ import {
 } from '@core/features/tasks/api/browser/task-state/task-selectors';
 import {
   developerPromptedSince,
+  developerSubmissionsSince,
+  isDeveloperPrompt,
   onDeveloperPrompt,
 } from '@core/features/terminals/api/browser/pty/developer-typing';
 import type { ViewerNotice } from '@core/features/viewers/api/schemas';
@@ -72,11 +74,14 @@ import {
 } from '../api/agent-requests';
 import { type SuggestableProvider } from '../api/agent-suggestions';
 import {
+  AnnouncedLedger,
+  announcedKey,
   announcementText,
   attentionPhrase,
   batchSource,
   planNoticeSource,
   stillAnnounced,
+  type AnnouncedStorage,
 } from '../api/announcements';
 import { getConductorClient } from '../api/browser/client';
 import {
@@ -252,6 +257,7 @@ import {
 } from './agent-io';
 import {
   AgentRequestDesk,
+  ALREADY_SETTLED,
   atBlockingPrompt,
   newlyCompleted,
   type RequestSayContext,
@@ -297,6 +303,7 @@ import {
   setCallFocus,
   type RemoteScreen,
   spawnPeers,
+  titleAlias,
   vocabulary,
   workingStatus,
 } from './roster';
@@ -803,6 +810,8 @@ export class ConductorStore {
   /** What waited for the developer when the store started, for a brain that starts soon after. */
   private bootAttention: Set<string> | null = null;
   private bootStatuses: Map<string, string> | null = null;
+  /** Agent states already announced, kept across restarts so a restart does not repeat them. */
+  private readonly announced = new AnnouncedLedger(announcedStorage());
 
   /**
    * `link`: this page is one of several viewers of the host. Without it the store is the only
@@ -830,9 +839,14 @@ export class ConductorStore {
         taskName: entry.taskName,
         projectName: entry.projectName,
       }),
+      // By exact Maestro name, else by the unique part of its title before a colon ("LAND" for
+      // "LAND: Add social features"), the name agents see it by.
       agentNamed: (name) =>
         this.canvas.agentEntries.find(
           (entry) => this.nameOf(entry).toLowerCase() === name.toLowerCase()
+        ) ??
+        this.canvas.agentEntries.find(
+          (entry) => titleAlias(this.canvas, entry)?.toLowerCase() === name.trim().toLowerCase()
         ),
       agentNames: () => this.canvas.visibleAgentEntries.map((entry) => this.nameOf(entry)),
       installedProviders,
@@ -856,6 +870,30 @@ export class ConductorStore {
       say: (text, about, options) => this.sayForRequest(text, about, options),
       send: (conversationId, text) => this.sendWhenSafe(conversationId, text),
       developerWroteSince: (conversationId, since) => developerPromptedSince(conversationId, since),
+      // Terminal keys and a chat agent's own input both land here; Maestro's sends never do. A
+      // chat transcript cannot tell the developer's prompts from relayed ones, so it is not read.
+      developerPromptsSince: (conversationId, since) =>
+        developerSubmissionsSince(conversationId, since).flatMap((submission) =>
+          isDeveloperPrompt(submission) && submission.text !== null
+            ? [{ text: submission.text, at: submission.at }]
+            : []
+        ),
+      stop: async (conversationId) => {
+        const entry = entryForConversation(this.canvas, conversationId);
+        if (!entry) return 'It is no longer on the canvas.';
+        const name = this.nameOf(entry);
+        if (!entry.sessionActive) return `${name} isn't running.`;
+        const reply = await this.attempt(() => stopAgentSession(entry), `Stopped ${name}.`);
+        this.trace('action-result', reply, { tool: 'stop_agent', agent: name, via: 'request' });
+        return reply;
+      },
+      traceRefusal: (detail) =>
+        this.trace(
+          'action-result',
+          undefined,
+          { tool: 'agent_request', status: 'refused', ...detail },
+          crypto.randomUUID()
+        ),
       record: ({ said, tool, outcome, reply, request }) =>
         this.log({
           route: 'grammar',
@@ -1209,6 +1247,20 @@ export class ConductorStore {
         }
       )
     );
+    // An agent that moved to another state: what it was announced in before is news when it
+    // comes back (a permission prompt, interrupted, then the same kind of prompt again).
+    disposers.push(
+      reaction(
+        () => this.canvas.agentEntries.map(announcedKey),
+        (keys) => {
+          for (const key of keys) {
+            // The key ends in two fields after the conversation id: status and notification.
+            this.announced.keepOnly(key.split('|').slice(0, -2).join('|'), key);
+          }
+        },
+        { equals: comparer.shallow }
+      )
+    );
     // An agent that left the canvas has nothing waiting any more, and cannot be answered.
     disposers.push(
       reaction(
@@ -1259,9 +1311,14 @@ export class ConductorStore {
       reaction(
         () => this.canvas.attentionEntries,
         (entries) => {
-          const fresh = entries.filter((entry) => !known.has(entry.tileId));
+          // Told before, maybe before a restart: an agent the canvas loads after the conductor
+          // started looks new, but its state was already announced.
+          const fresh = entries.filter(
+            (entry) => !known.has(entry.tileId) && !this.announced.has(announcedKey(entry))
+          );
           known = new Set(entries.map((entry) => entry.tileId));
           for (const entry of fresh) {
+            this.announced.add(announcedKey(entry));
             // Triage first (Jev answers in well under a second) so the announcement can say how
             // risky the request is; announce regardless if triage fails.
             void this.triage(entry)
@@ -4879,12 +4936,10 @@ export class ConductorStore {
             outcome: truncate(recorded, 300),
             ...(LAYOUT_TOOLS.has(use.name) ? {} : actionStatus(outcome)),
           });
-          settledNow =
-            endOnSettle &&
-            toolUses.length === 1 &&
-            use.name === 'answer_request' &&
-            !outcome.isError &&
-            !outcome.cancelled;
+          // Any call in the round that settled the request ends the turn; a repeat of it in the
+          // same round returns as already settled, not as a failure to explain.
+          settledNow ||=
+            endOnSettle && use.name === 'answer_request' && !outcome.isError && !outcome.cancelled;
           results.push({
             type: 'tool_result',
             tool_use_id: use.id,
@@ -5388,7 +5443,8 @@ export class ConductorStore {
           answer.request_id,
           answer.decision,
           answer.message,
-          this.requestTurnActive
+          this.requestTurnActive,
+          answer.stop_agents
         );
       }
       case 'propose_plan': {
@@ -5505,7 +5561,11 @@ export class ConductorStore {
         try {
           const result = await createTaskAgentPort(this.canvas, entry.entry.taskId).restart(
             entry.entry.conversationId,
-            { account: accountRef, ...(prompt ? { prompt } : {}) },
+            {
+              account: accountRef,
+              ...(prompt ? { prompt } : {}),
+              ...(move.despite_limit ? { despiteLimit: true } : {}),
+            },
             (message) => log.warn('conductor: account move follow-up failed', { message })
           );
           return {
@@ -8320,6 +8380,22 @@ function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+const ANNOUNCED_STORAGE_KEY = 'maestro.conductor.announced';
+
+/** Where announced agent states are kept across restarts; null where there is no storage. */
+function announcedStorage(): AnnouncedStorage | null {
+  try {
+    const storage = globalThis.localStorage;
+    if (!storage) return null;
+    return {
+      read: () => storage.getItem(ANNOUNCED_STORAGE_KEY),
+      write: (value) => storage.setItem(ANNOUNCED_STORAGE_KEY, value),
+    };
+  } catch {
+    return null;
+  }
+}
+
 /** What the request desk says of a request settled in its turn: its sentence and the verdict. */
 const SETTLED_VERDICTS: Readonly<Record<string, string>> = {
   approve: 'I approved it.',
@@ -8332,9 +8408,11 @@ const SETTLED_VERDICTS: Readonly<Record<string, string>> = {
  * the desk says when the model wrote none. Empty when nothing settled it.
  */
 function settledSentence(open: OpenRequestView, actions: readonly ActionRecord[]): string {
-  const settle = [...actions]
-    .reverse()
-    .find((action) => action.tool === 'answer_request' && !action.status);
+  // The first call that went through settled it; a repeat after it only says it already had.
+  const settle = actions.find(
+    (action) =>
+      action.tool === 'answer_request' && !action.status && action.outcome !== ALREADY_SETTLED
+  );
   const { decision, message } = (settle?.input ?? {}) as { decision?: unknown; message?: unknown };
   // An answer is said as what the agent was told, as the request desk says it.
   if (decision === 'answer' && typeof message === 'string' && message.trim()) {

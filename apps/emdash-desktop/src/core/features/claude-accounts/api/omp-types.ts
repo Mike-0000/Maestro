@@ -65,3 +65,36 @@ export type OmpDiagnostics = {
   /** For example 'preferred account signed out' or 'overlay rejected by omp'. */
   problems: string[];
 };
+
+/**
+ * One message of an Oh My Pi session file. `from` for a user message: `agent` when Oh My Pi
+ * attributes it to an agent (a sub-agent brief, a hand-off), `maestro` when it is Maestro's own
+ * text (its replies and events, agents' messages, a chat conductor's marked message), else
+ * `user`: typed into the agent, by the developer or for them. `at` is ISO.
+ */
+export type OmpTranscriptMessage =
+  | {
+      role: 'user';
+      from: 'user' | 'maestro' | 'agent';
+      text: string;
+      at: string | null;
+      id: string | null;
+      /**
+       * Typed into one of the session's sub-agents (its path below the root, `a/b`), not the
+       * agent itself; only `from: 'user'` messages of sub-agents are returned.
+       */
+      subAgent?: string;
+    }
+  | { role: 'assistant'; text: string; at: string | null; id: string | null };
+
+/** The recent messages of an Oh My Pi conversation's root session file. */
+export type OmpSessionTranscript = {
+  /** The root session file read; null when none was found. */
+  sessionFile: string | null;
+  /** Oldest first: text parts only, never thinking, tool calls or tool output. */
+  messages: OmpTranscriptMessage[];
+  /** Earlier messages exist that were not returned. */
+  truncated: boolean;
+  /** Why nothing could be read, when nothing could. */
+  problem?: string;
+};

@@ -139,6 +139,7 @@ export function createDesktopWireOptions(
     ompUsage: services.ompUsage,
     ompAccountMoves,
     ompDiagnostics: createOmpDiagnostics(database, services),
+    ompAgentDir: () => ompAgentDir(services),
     localUpdates,
     browserOperations,
     sessionMcpServers: resolveAgentSessionMcpServers,

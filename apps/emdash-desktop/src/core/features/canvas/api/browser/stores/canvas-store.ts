@@ -81,7 +81,9 @@ import {
   NOTE_TILE_SIZE,
   nextFreeAnchor,
   placeTiles,
+  recentlyRetiredNames,
   rectsOverlap,
+  retireSpokenNames,
   spokenNameKey,
   viewportRect,
   type CanvasViewport,
@@ -1287,16 +1289,32 @@ export class CanvasStore {
           });
         }
       }
-      // The names of agents known to be gone are free again, here and in later sessions.
+      // The names of agents known to be gone are free again, here and in later sessions, but
+      // are kept from newcomers for a while: requests and commands still name the old agent.
+      const now = Date.now();
+      let retired = retireSpokenNames(
+        current.retiredSpokenNames,
+        departed.flatMap((id) => {
+          const name = spokenNames[id];
+          return name ? [{ conversationId: id, name }] : [];
+        }),
+        now
+      );
       for (const id of departed) delete spokenNames[id];
       for (const entry of arriving) delete spokenNames[entry.conversationId];
       for (const entry of arriving) {
         spokenNames[entry.conversationId] = assignSpokenName(
           entry.conversationTitle,
-          Object.values(spokenNames)
+          Object.values(spokenNames),
+          recentlyRetiredNames(retired, now, entry.conversationId)
         );
       }
-      return { ...current, tiles, spokenNames };
+      // An agent back from the archive holds a name again: its old record is done.
+      const back = new Set(arriving.map((entry) => entry.conversationId));
+      retired = Object.fromEntries(
+        Object.entries(retired).filter(([, record]) => !back.has(record.conversationId))
+      );
+      return { ...current, tiles, spokenNames, retiredSpokenNames: retired };
     });
     this.syncTitles(arriving);
     if (missing.length > 0) {
@@ -3600,17 +3618,40 @@ export class CanvasStore {
     if (existing) return existing;
     const departed = this.departedConversationIds();
     this.forgetDeparted([...departed]);
-    const kept = Object.entries(this.state.spokenNames).filter(([id]) => !departed.has(id));
+    const entries = Object.entries(this.state.spokenNames);
+    const kept = entries.filter(([id]) => !departed.has(id));
+    const now = Date.now();
+    const retired = retireSpokenNames(
+      this.state.retiredSpokenNames,
+      entries
+        .filter(([id]) => departed.has(id))
+        .map(([id, name]) => ({ conversationId: id, name })),
+      now
+    );
     const name = assignSpokenName(
       undefined,
-      kept.map(([, taken]) => taken)
+      kept.map(([, taken]) => taken),
+      recentlyRetiredNames(retired, now)
     );
     this.claimedNames.add(conversationId);
     this.updateState((current) => ({
       ...current,
       spokenNames: { ...Object.fromEntries(kept), [conversationId]: name },
+      retiredSpokenNames: retired,
     }));
     return name;
+  }
+
+  /**
+   * Names a new agent's default title should not take while others are free, in the order they
+   * may be reused: names of agents that left recently (oldest first), then names agents on the
+   * board hold in any task.
+   */
+  namesToAvoid(): string[] {
+    const retired = recentlyRetiredNames(this.state.retiredSpokenNames, Date.now());
+    // Every stored name, not only the provably kept ones: this is read while rendering, and
+    // telling which agents are gone records departures. Avoiding a stale name costs nothing.
+    return [...retired, ...Object.values(this.state.spokenNames)];
   }
 
   /** Frees a name claimed for an agent that was never created. */

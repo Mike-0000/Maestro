@@ -3,6 +3,8 @@ import type { CompletionReport } from '@core/primitives/agents/api/completion-re
 import { log } from '@core/primitives/logging/browser/logger';
 import {
   answeredLine,
+  DEVELOPER_PROMPTS_WINDOW_MS,
+  isQuestionKind,
   plainText,
   relayedReplyText,
   REQUEST_TURN_ANSWER_CHARS,
@@ -19,7 +21,7 @@ import {
   type RequestSender,
   type ValidAgentRequest,
 } from '../api/agent-requests';
-import { speaksRequestOutcome } from '../api/announcements';
+import { asksToTellDeveloper, speaksRequestOutcome } from '../api/announcements';
 import type { ToolOutcome } from '../api/tools';
 
 /** Who a spoken sentence is about, and what it asks of the developer, if anything. */
@@ -93,6 +95,28 @@ export interface AgentRequestHost {
    * their own words, typed in its terminal or chat input. Never what Maestro sent it.
    */
   developerWroteSince(conversationId: string, since: number): boolean;
+  /**
+   * The prompts the developer wrote to this agent themselves after `since` (epoch ms), oldest
+   * first: their own words in its terminal or chat input, never what Maestro sent it.
+   */
+  developerPromptsSince(
+    conversationId: string,
+    since: number
+  ): readonly { readonly text: string; readonly at: number }[];
+  /**
+   * Stops a running agent's session without asking the developer (the conversation is kept).
+   * Only for agents the asking agent itself started; resolves what happened, in a sentence.
+   */
+  stop(conversationId: string): Promise<string>;
+  /** Traces a request refused on arrival, for the diagnostics. */
+  traceRefusal(detail: {
+    readonly reason: string;
+    readonly agent: string;
+    readonly kind: string;
+    readonly requestId: string;
+    /** Refusals of the same agent left out since the last one traced. */
+    readonly suppressed?: number;
+  }): void;
   /** Writes one line of what happened to the conductor's turn log, with what was asked. */
   record(entry: {
     said: string;
@@ -146,6 +170,12 @@ const MAX_WATCHED_AGENTS = 50;
 export const OVERRULE_MS = 15 * 60_000;
 const MAX_DENIED = 20;
 const MAX_WATCHES_PER_AGENT = 4;
+const MAX_SPAWNED_PER_AGENT = 20;
+/** At most one refusal per agent is written to the log and trace in this time. */
+export const REFUSAL_NOTE_MS = 60_000;
+
+/** What a second answer_request for the request just settled in the same turn returns. */
+export const ALREADY_SETTLED = 'Already settled by your earlier call; say nothing about it.';
 
 const ACCEPTED_TAIL =
   'The answer will arrive in this conversation as a message starting with "[Maestro reply". Finish what you can and end your turn; do not poll.';
@@ -205,6 +235,15 @@ export class AgentRequestDesk {
   private readonly missed = new Map<string, { readonly sentence: string; readonly at: number }>();
   /** The request a model turn is deciding right now; that turn may settle no other. */
   private decidingId: string | null = null;
+  /** The request the running model turn already settled: a second call for it is not news. */
+  private settledInTurn: string | null = null;
+  /**
+   * Agents each agent started through its approved spawn_agent requests, by the asking agent's
+   * conversation: the conductor may stop those, and only those, when answering its question.
+   */
+  private readonly spawned = new Map<string, string[]>();
+  /** When each agent's last refusal was noted, and how many since were left out. */
+  private readonly refusalsNoted = new Map<string, { at: number; suppressed: number }>();
   /**
    * Requests denied lately, by id: the developer may still overrule a denial ("approve it after
    * all"), which once could not be undone at all.
@@ -251,16 +290,20 @@ export class AgentRequestDesk {
     // slip under them.
     const admitted = this.admit(request);
     if ('ack' in admitted) {
+      this.noteRefused(request, admitted.ack.message);
       await acknowledge(admitted.ack).catch(() => false);
       return;
     }
-    const { valid, targetId } = admitted;
+    const { valid, targetId, slot } = admitted;
     const from = request.from.conversationId;
     try {
       const unavailable = await this.missingProvider(valid);
       const ack = unavailable ? refuse(unavailable) : { accepted: true, message: accepted(valid) };
+      if (unavailable) this.noteRefused(request, unavailable);
       const delivered = await acknowledge(ack).catch(() => false);
       if (delivered && ack.accepted) this.accept(valid, targetId);
+      // Maestro's own refusal, or a verdict the agent never got, does not count against it.
+      else this.refund(from, slot);
     } finally {
       const left = (this.admitting.get(from) ?? 1) - 1;
       if (left > 0) this.admitting.set(from, left);
@@ -268,9 +311,60 @@ export class AgentRequestDesk {
     }
   }
 
+  /**
+   * A refusal on arrival goes to the turn log and the trace: refused requests, a rate limit
+   * above all, once left no mark anywhere.
+   */
+  private noteRefused(request: AgentRequest, reason: string): void {
+    // An agent in a loop is refused again and again: its first refusal is noted, then at most
+    // one a minute, which counts the ones left out.
+    const from = request.from.conversationId;
+    const last = this.refusalsNoted.get(from);
+    if (last && this.now() - last.at < REFUSAL_NOTE_MS) {
+      last.suppressed += 1;
+      return;
+    }
+    this.refusalsNoted.delete(from);
+    this.refusalsNoted.set(from, { at: this.now(), suppressed: 0 });
+    while (this.refusalsNoted.size > MAX_WATCHED_AGENTS) {
+      const oldest = this.refusalsNoted.keys().next().value;
+      if (oldest === undefined) break;
+      this.refusalsNoted.delete(oldest);
+    }
+    const skipped = last?.suppressed ?? 0;
+    const noted = skipped
+      ? `${reason} (${skipped} more refused request${skipped === 1 ? '' : 's'} from this agent not logged.)`
+      : reason;
+    const entry = this.host.entryFor(from);
+    const agent = entry ? this.host.sender(entry).name : from;
+    const kind = plainText(request.kind).slice(0, 40);
+    this.host.record({
+      said: `[request ${request.id}] ${agent}: ${kind}`,
+      tool: 'agent_request',
+      outcome: 'refused',
+      reply: noted,
+    });
+    this.host.traceRefusal({
+      reason,
+      agent,
+      kind,
+      requestId: request.id,
+      ...(skipped ? { suppressed: skipped } : {}),
+    });
+  }
+
+  /** Gives back the window slot a request took. */
+  private refund(from: string, slot: number): void {
+    const attempts = this.attempts.get(from);
+    const at = attempts?.indexOf(slot) ?? -1;
+    if (!attempts || at < 0) return;
+    attempts.splice(at, 1);
+    if (attempts.length === 0) this.attempts.delete(from);
+  }
+
   private admit(
     request: AgentRequest
-  ): { ack: AgentRequestAck } | { valid: ValidAgentRequest; targetId?: string } {
+  ): { ack: AgentRequestAck } | { valid: ValidAgentRequest; targetId?: string; slot: number } {
     if (!this.host.enabled()) {
       return {
         ack: refuse(
@@ -324,9 +418,10 @@ export class AgentRequestDesk {
         ack: refuse('Too many requests in a short time. Wait a few minutes before asking again.'),
       };
     }
-    this.attempts.set(from, [...recent, this.now()]);
+    const slot = this.now();
+    this.attempts.set(from, [...recent, slot]);
     this.admitting.set(from, pending + 1);
-    return { valid, ...(target ? { targetId: target.conversationId } : {}) };
+    return { valid, slot, ...(target ? { targetId: target.conversationId } : {}) };
   }
 
   /** Why the provider a request needs cannot be used, or null. */
@@ -426,15 +521,21 @@ export class AgentRequestDesk {
     if (this.host.canDecide()) {
       open.state = 'deciding';
       this.decidingId = view.id;
+      this.settledInTurn = null;
       closing = await this.host
         .decide(view)
         .catch((error: unknown) => {
           log.warn('conductor: deciding an agent request failed', { error, id: view.id });
           return '';
         })
-        .finally(() => (this.decidingId = null));
+        .finally(() => {
+          this.decidingId = null;
+          this.settledInTurn = null;
+        });
     }
     const from = open.valid.request.from.conversationId;
+    // A question said short is shown whole.
+    const shown = open.valid.spec.shown?.(view.sender.name, open.valid.payload) ?? view.spoken;
     if (this.open.get(view.id) !== open) {
       // Settled in the turn: the model's sentence says how, or the fixed one does. A routine
       // one is shown and not said; the decision is the same either way.
@@ -443,16 +544,19 @@ export class AgentRequestDesk {
         kind: view.kind,
         status: open.ended,
         words: `${view.body} ${sentence}`,
+        request: view.body,
       });
-      this.host.say(sentence, undefined, {
+      // An agent that asked for the developer to be told is heard asking, then the answer: the
+      // answer alone once left the developer with no idea what was asked.
+      const withQuestion = speak && open.ended === 'answered' && asksToTellDeveloper(view.body);
+      this.host.say(withQuestion ? `${view.spoken} ${sentence}` : sentence, undefined, {
         source: 'request',
         agent: from,
+        ...(withQuestion && shown !== view.spoken ? { shown: `${shown} ${sentence}` } : {}),
         ...(speak ? {} : { speak: false }),
       });
       return;
     }
-    // A question said short is shown whole.
-    const shown = open.valid.spec.shown?.(view.sender.name, open.valid.payload) ?? view.spoken;
     if (!this.host.canDecide()) {
       // No model to decide it, so only the developer can, and they answer what they see.
       this.ask(
@@ -483,9 +587,19 @@ export class AgentRequestDesk {
     id: string,
     decision: 'approve' | 'deny' | 'answer',
     message: string | undefined,
-    inRequestTurn: boolean
+    inRequestTurn: boolean,
+    stopAgents?: readonly string[]
   ): Promise<ToolOutcome> {
-    return (await this.resolve(id, decision, message, inRequestTurn)).outcome;
+    // The model sometimes settles its request twice in one round. The second call changes
+    // nothing, and must not read as a failure it then explains to the developer.
+    if (inRequestTurn && this.settledInTurn !== null && !this.find(id)) {
+      const wanted = id.trim().toLowerCase();
+      const settled = this.settledInTurn.trim().toLowerCase();
+      if (wanted === settled || `r-${wanted}` === settled) {
+        return { content: ALREADY_SETTLED };
+      }
+    }
+    return (await this.resolve(id, decision, message, inRequestTurn, stopAgents)).outcome;
   }
 
   /**
@@ -527,7 +641,8 @@ export class AgentRequestDesk {
     id: string,
     decision: 'approve' | 'deny' | 'answer',
     message: string | undefined,
-    inRequestTurn: boolean
+    inRequestTurn: boolean,
+    stopAgents?: readonly string[]
   ): Promise<{ outcome: ToolOutcome; spoken: string }> {
     const refused = (content: string) => ({
       outcome: { content, isError: true },
@@ -578,15 +693,40 @@ export class AgentRequestDesk {
       ? words.slice(0, asksConductor ? REQUEST_TURN_ANSWER_CHARS : REQUEST_TURN_NOTE_CHARS)
       : words;
 
+    const stopping = (stopAgents ?? []).map((name) => plainText(name).trim()).filter(Boolean);
+    if (stopping.length > 0 && spec.action) {
+      return refused(
+        `stop_agents only goes with an answer to a question; ${request.id} is a ${request.kind} request.`
+      );
+    }
+
     if (asksConductor) {
+      // An approval of a question once read as done ("Approved. Relay the note to LAND") while
+      // nothing was sent: a question takes an answer and nothing else.
+      if (decision !== 'answer') {
+        return refused(
+          `\`${request.id}\` is a question: use answer, with your answer as message. Approving or denying it does nothing.`
+        );
+      }
       if (!note) {
         return refused(`${request.id} is a question: use answer, with the answer as message.`);
       }
+      const stops = this.stoppable(request.from.conversationId, stopping);
+      if (!stops.ok) return refused(stops.error);
       open.verdict = 'I answered it.';
       open.closing = answeredLine(sender.name, note);
-      this.settle(open, { status: 'answered', by, detail: note });
+      // Off the open list before anything is stopped: a second answer cannot settle it again.
+      this.close(open);
+      const stopped = await this.stopAll(stops.ids);
+      this.reply(open, {
+        status: 'answered',
+        by,
+        detail: stopped ? `${note}\n\n(${stopped})` : note,
+      });
       return {
-        outcome: { content: `Passed the answer to ${sender.name}.` },
+        outcome: {
+          content: `Passed the answer to ${sender.name}.${stopped ? ` ${stopped}` : ''}`,
+        },
         spoken: `Told ${sender.name}.`,
       };
     }
@@ -596,9 +736,15 @@ export class AgentRequestDesk {
           `${request.id} is a question for the developer: use answer, with their own words.`
         );
       }
-      this.settle(open, { status: 'answered', detail: note });
+      const stops = this.stoppable(request.from.conversationId, stopping);
+      if (!stops.ok) return refused(stops.error);
+      this.close(open);
+      const stopped = await this.stopAll(stops.ids);
+      this.reply(open, { status: 'answered', detail: stopped ? `${note}\n\n(${stopped})` : note });
       return {
-        outcome: { content: `Passed the developer's answer to ${sender.name}.` },
+        outcome: {
+          content: `Passed the developer's answer to ${sender.name}.${stopped ? ` ${stopped}` : ''}`,
+        },
         spoken: `Told ${sender.name}.`,
       };
     }
@@ -664,6 +810,9 @@ export class AgentRequestDesk {
         },
         spoken: `That failed: ${result.content}`,
       };
+    }
+    if (action.tool === 'spawn_agent' && result.subject) {
+      this.noteSpawned(request.from.conversationId, result.subject.conversationId);
     }
     const watching = Boolean(spec.reportBack?.(payload) && result.subject);
     if (watching && result.subject) {
@@ -806,6 +955,7 @@ export class AgentRequestDesk {
     this.open.clear();
     this.denied.clear();
     this.watches.clear();
+    this.spawned.clear();
   }
 
   private view(open: OpenRequest): OpenRequestView | null {
@@ -815,6 +965,13 @@ export class AgentRequestDesk {
     const sender = this.host.sender(entry);
     const target = open.targetId ? this.host.entryFor(open.targetId) : undefined;
     const targetName = target ? this.host.sender(target).name : undefined;
+    const developerPrompts = this.host.developerPromptsSince(
+      request.from.conversationId,
+      this.now() - DEVELOPER_PROMPTS_WINDOW_MS
+    );
+    const stoppable = isQuestionKind(kind)
+      ? this.spawnedBy(request.from.conversationId).map((agent) => this.host.sender(agent).name)
+      : [];
     return {
       id: request.id,
       kind,
@@ -826,6 +983,8 @@ export class AgentRequestDesk {
       spoken: spec.spoken(sender.name, payload, targetName),
       body: spec.body(payload, targetName),
       ...(request.reason ? { reason: request.reason } : {}),
+      ...(developerPrompts.length > 0 ? { developerPrompts } : {}),
+      ...(stoppable.length > 0 ? { stoppable } : {}),
     };
   }
 
@@ -914,6 +1073,7 @@ export class AgentRequestDesk {
     if (open.timer) clearTimeout(open.timer);
     open.timer = null;
     this.open.delete(open.valid.request.id);
+    if (open.valid.request.id === this.decidingId) this.settledInTurn = this.decidingId;
   }
 
   private reply(open: OpenRequest, outcome: RequestOutcome): void {
@@ -931,6 +1091,65 @@ export class AgentRequestDesk {
           agent: request.from.conversationId,
         });
       });
+  }
+
+  private noteSpawned(requesterId: string, conversationId: string): void {
+    const started = [...(this.spawned.get(requesterId) ?? []), conversationId].slice(
+      -MAX_SPAWNED_PER_AGENT
+    );
+    this.spawned.delete(requesterId);
+    this.spawned.set(requesterId, started);
+    while (this.spawned.size > MAX_WATCHED_AGENTS) {
+      const oldest = this.spawned.keys().next().value;
+      if (oldest === undefined) break;
+      this.spawned.delete(oldest);
+    }
+  }
+
+  /** The agents this agent started through its own spawn_agent requests, still on the canvas. */
+  private spawnedBy(requesterId: string): AgentTileEntry[] {
+    return (this.spawned.get(requesterId) ?? []).flatMap(
+      (conversationId) => this.host.entryFor(conversationId) ?? []
+    );
+  }
+
+  /**
+   * The agents named in stop_agents, when every one of them was started by this agent's own
+   * approved spawn_agent request. Any other agent refuses the whole call: nothing is stopped.
+   */
+  private stoppable(
+    requesterId: string,
+    names: readonly string[]
+  ): { ok: true; ids: string[] } | { ok: false; error: string } {
+    if (names.length === 0) return { ok: true, ids: [] };
+    const own = this.spawnedBy(requesterId);
+    const ids: string[] = [];
+    const others: string[] = [];
+    for (const name of names) {
+      const entry = this.host.agentNamed(name);
+      if (entry && own.some((candidate) => candidate.conversationId === entry.conversationId)) {
+        if (!ids.includes(entry.conversationId)) ids.push(entry.conversationId);
+      } else {
+        others.push(name);
+      }
+    }
+    if (others.length === 0) return { ok: true, ids };
+    const allowed = own.map((entry) => this.host.sender(entry).name);
+    return {
+      ok: false,
+      error: `Nothing was stopped and the request is still open: stop_agents may name only agents this agent started through its own spawn_agent requests, and ${others.map((name) => `"${name}"`).join(', ')} ${others.length === 1 ? 'is' : 'are'} not one. ${allowed.length > 0 ? `It started: ${allowed.join(', ')}.` : 'It started none that are still on the canvas.'} Answer without stop_agents, or name only those.`,
+    };
+  }
+
+  /** Stops each agent; one sentence of what happened, or '' for none. */
+  private async stopAll(ids: readonly string[]): Promise<string> {
+    const results: string[] = [];
+    for (const id of ids) {
+      results.push(
+        await this.host.stop(id).catch((error: unknown) => `Stopping failed: ${reason(error)}`)
+      );
+    }
+    return results.join(' ');
   }
 
   private watch(conversationId: string, watch: Watch): void {

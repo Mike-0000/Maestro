@@ -4,7 +4,7 @@ import { isGeneratedTaskName } from '@core/features/tasks/api/generated-task-nam
 import type { ConductorDecision } from '@core/primitives/agents/api/conductor-decisions';
 import { LOOP_THRESHOLD, type ObservedAction } from '../../api/chat-conductor/observer';
 import { CHAT_NOTHING_NEW } from '../../api/chat-conductor/prompt';
-import type { ConductorTaskThread } from '../../api/chat-conductor/thread';
+import { emptyTaskThread, type ConductorTaskThread } from '../../api/chat-conductor/thread';
 import {
   CHAT_CONDUCTOR_MARK,
   CHAT_EVENT_MARK,
@@ -2542,5 +2542,156 @@ describe('board notes', () => {
     const results = h.calls.at(-1)!.at(-1)!.content as Anthropic.Beta.BetaToolResultBlockParam[];
     expect(JSON.stringify(results[0]!.content)).toContain('Not on the board: \\"nope\\"');
     expect(h.session.board.notes).toEqual([]);
+  });
+});
+
+describe('what the conductor is held to on events', () => {
+  const twoChats = [
+    { id: 'conv-1', name: 'Zeus', providerId: 'claude' },
+    { id: 'conv-2', name: 'Hera', providerId: 'claude' },
+  ];
+
+  async function followingTwo() {
+    const h = harness({ chats: twoChats });
+    h.replies.push(says(text('Caught up.')));
+    await h.session.attach();
+    await h.idle();
+    h.calls.length = 0;
+    return h;
+  }
+
+  const lastResult = (h: ReturnType<typeof harness>) =>
+    JSON.stringify((h.calls.at(-1)!.at(-1)!.content as unknown[])[0] ?? null);
+
+  it("puts the status's age and the events since to every event, and saves it", async () => {
+    const h = await following();
+    h.replies.push(
+      says(tool('set_status', { state: 'working', headline: 'Waiting on the host handshake' })),
+      says(text(CHAT_NOTHING_NEW))
+    );
+    h.agentIs(working);
+    h.agentIs(finished('Starting the handshake.'));
+    await h.idle();
+    expect(h.saved.at(-1)?.statusSince).toEqual({ at: '2026-11-10T12:00:00.000Z', events: 0 });
+
+    h.replies.push(says(text(CHAT_NOTHING_NEW)));
+    h.agentIs(working);
+    h.agentIs(finished('The handshake is verified.'));
+    await h.idle();
+    const turn = lastUserText(h.calls.at(-1)!);
+    expect(turn).toContain(
+      `Your status reads "Waiting on the host handshake" (working), set under a minute ago over 1 event. ${CHAT_NOTHING_NEW} only if it is still true; otherwise set_status first.`
+    );
+    expect(h.saved.at(-1)?.statusSince?.events).toBe(1);
+  });
+
+  it('reads a status saved before its age was kept as of unknown age', async () => {
+    const h = harness({
+      thread: {
+        ...emptyTaskThread('task-1', true),
+        entries: [{ kind: 'conductor', id: 'e1', at: '2026-11-10T11:00:00Z', text: 'Hi.' }],
+        status: { state: 'working', headline: 'Old headline' },
+      },
+    });
+    h.replies.push(says(text(CHAT_NOTHING_NEW)));
+    await h.session.attach();
+    h.agentIs(working);
+    h.agentIs(finished('Done.'));
+    await h.idle();
+    const turn = lastUserText(h.calls.at(-1)!);
+    expect(turn).toContain('Your status reads "Old headline" (working). ');
+    expect(turn).not.toContain('ago over');
+  });
+
+  it('lists the steps it owes from its notes on an event', async () => {
+    const h = await following();
+    h.replies.push(
+      says(tool('update_notes', { notes: 'Owed: run /push once Zeus reports the fixes done' })),
+      says(text('Noted.'))
+    );
+    h.session.send('Once it is finished, use the slash push skill.');
+    await h.idle();
+    h.replies.push(says(text('Pushing now.')));
+    h.agentIs(working);
+    h.agentIs(finished('All fixes done. Nothing is committed or pushed.'));
+    await h.idle();
+    const turn = lastUserText(h.calls.at(-1)!);
+    expect(turn).toContain(
+      'Steps you owe (from your notes):\n- run /push once Zeus reports the fixes done\nIf this event makes one due, do it now.'
+    );
+  });
+
+  it('refuses to steer a chat against what the developer just typed to it, quoting it', async () => {
+    const h = await followingTwo();
+    // The developer types to Hera; then Zeus's event comes, and the conductor turns on Hera.
+    h.agent.receivedPrompts.mockImplementation(async (chatId: string) =>
+      chatId === 'conv-2'
+        ? { prompts: [{ text: 'Go ahead and correct the bugs', by: 'developer' }], cursor: 50 }
+        : { prompts: [], cursor: 50 }
+    );
+    h.replies.push(
+      says(tool('interrupt_agent', { chat: 'Hera', reason: 'against_instruction' })),
+      says(text('Left Hera alone.'))
+    );
+    h.chatIs('conv-1', working);
+    h.chatIs('conv-1', finished('Review done: Hera should stop.'));
+    await h.idle();
+    expect(h.agent.interrupt).not.toHaveBeenCalled();
+    expect(lastResult(h)).toContain('\\"Go ahead and correct the bugs\\"');
+    expect(h.session.entries.at(-2)).toMatchObject({
+      kind: 'action',
+      status: 'refused',
+      summary: expect.stringContaining('the developer had just told that agent what to do'),
+    });
+  });
+
+  it('refuses the same in the chat whose event showed the prompt', async () => {
+    const h = await following();
+    h.received.push({ text: 'Rewrite the parser from scratch', by: 'developer' });
+    h.replies.push(
+      says(tool('interrupt_agent', { reason: 'leaving_task' })),
+      says(text('Left it.'))
+    );
+    h.agentIs(working);
+    h.agentIs(finished('Rewriting the parser.'));
+    await h.idle();
+    expect(h.agent.interrupt).not.toHaveBeenCalled();
+    expect(lastResult(h)).toContain('Rewrite the parser from scratch');
+  });
+
+  it('lets answer through only when the agent asked something', async () => {
+    const h = await following();
+    const answer = says(
+      tool('send_to_agent', { message: 'Use the second one.', reason: 'answer' })
+    );
+    h.replies.push(answer, says(text('Held.')));
+    h.agentIs(working);
+    h.agentIs(finished('Nothing is committed or pushed.'));
+    await h.idle();
+    expect(h.agent.send).not.toHaveBeenCalled();
+    expect(lastResult(h)).toContain('answer is only for replying to a question the agent asked');
+
+    h.replies.push(answer, says(text('Answered.')));
+    h.agentIs(working);
+    h.agentIs(finished('Two ways work. Which should I take, the first or the second?'));
+    await h.idle();
+    expect(h.agent.send).toHaveBeenCalledTimes(1);
+  });
+
+  it('marks a draft in the input box as unsent on events', async () => {
+    const h = await following();
+    h.agent.finishedReport.mockResolvedValue({
+      text: "● Waiting.\n❯ push it when it's done\n  ⏵⏵ bypass permissions on",
+      truncated: false,
+      appUrls: [],
+      source: 'terminal-tail',
+    } as never);
+    h.replies.push(says(text(CHAT_NOTHING_NEW)));
+    h.agentIs(working);
+    h.agentIs({ status: 'completed', report: null, notification: null });
+    await h.idle();
+    const turn = lastUserText(h.calls.at(-1)!);
+    expect(turn).toContain("❯ push it when it's done [unsent text in the input box");
+    expect(turn).not.toContain('done [not from you');
   });
 });

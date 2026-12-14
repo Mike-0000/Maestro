@@ -41,7 +41,12 @@ import {
   type ObservedAction,
 } from '../../api/chat-conductor/observer';
 import { CHAT_NOTHING_NEW } from '../../api/chat-conductor/prompt';
-import { STEER_TOOLS, type SteerReason } from '../../api/chat-conductor/steer';
+import {
+  agentAsked,
+  ASKED_TAIL_CHARS,
+  STEER_TOOLS,
+  type SteerReason,
+} from '../../api/chat-conductor/steer';
 import { taskRenameRefusal } from '../../api/chat-conductor/task-name';
 import {
   adoptChatThreads,
@@ -84,7 +89,11 @@ import {
   type SubmittedPrompt,
 } from '../../api/chat-conductor/turns';
 import { gateYoloStatus } from '../../api/chat-conductor/yolo';
-import { markInputLines, type InputLineLabels } from '../../api/completion-follow-up';
+import {
+  markInputLines,
+  UNSENT_INPUT_LABEL,
+  type InputLineLabels,
+} from '../../api/completion-follow-up';
 import { cleanTerminalOutput } from '../../api/terminal-text';
 import {
   agentEventSignal,
@@ -193,11 +202,26 @@ export type ReceivedPrompts = {
   readonly unreadable?: string;
 };
 
+/** How Maestro's own relays to an agent start: another agent's words, not the developer's. */
+const MAESTRO_RELAY = /^\s*\[(?:maestro|reply from agent|message from agent)\b/i;
+
+/**
+ * The prompts from others that carry the developer's direction, as text for the steer gate (see
+ * `gateSteer`): Maestro's relays of agents' words left out, an unreadable one said so.
+ */
+function developerPromptTexts(prompts: readonly SubmittedPrompt[]): string[] {
+  return prompts.flatMap((prompt) => {
+    if (prompt.text === null) return ['(a prompt whose text could not be read)'];
+    return MAESTRO_RELAY.test(prompt.text) || !prompt.text.trim() ? [] : [prompt.text];
+  });
+}
+
 /** How input lines in the raw output are marked for a conductor. */
 const CHAT_INPUT_LABELS: InputLineLabels = {
   sent: '[sent by you]',
   maestro: '[sent by Maestro]',
-  other: "[not from you: the developer's, typed by them or passed on by Maestro]",
+  other: "[not from you, and sent: the developer's, typed by them or passed on by Maestro]",
+  unsent: UNSENT_INPUT_LABEL,
 };
 
 /**
@@ -270,7 +294,7 @@ export interface TaskAgentPort {
    */
   restart(
     chatId: string,
-    input: { account?: string; prompt?: string },
+    input: { account?: string; prompt?: string; despiteLimit?: boolean },
     onLateFailure: (message: string) => void
   ): Promise<string>;
   /** Ends a chat agent's session; the conversation is kept. */
@@ -648,6 +672,14 @@ export class ChatConductorSession {
   private unattendedActions = 0;
   /** Per chat, when the conductor messaged its agent on its own since the developer last wrote. */
   private readonly steerSent = new Map<string, number[]>();
+  /** When the status was last set (ms); null when not known, as for one saved before this. */
+  private statusSetAt: number | null = null;
+  /** Chat events the conductor had turns for since the status was set. */
+  private eventsSinceStatus = 0;
+  /** Per chat, the end of its agent's last final reply: whether it asked something (steer.ts). */
+  private readonly lastReplies = new Map<string, string>();
+  /** Per chat, the prompts from others the running event turn was shown, for the steer gate. */
+  private readonly turnPrompts = new Map<string, string[]>();
   private readonly developerQueue: DeveloperMessage[] = [];
   /** The newest event of each chat that has not had its turn yet. */
   private readonly pendingEvents = new Map<string, PendingEvent>();
@@ -799,6 +831,7 @@ export class ChatConductorSession {
         this.messages = merged.messages;
         this.notes = merged.notes;
         this.status = merged.status;
+        this.restoreStatusSince(merged);
         this.board = merged.board ?? emptyBoard();
         // A task with no saved thread starts from the YOLO setting; a saved one keeps its own.
         this.yolo = thread ? merged.yolo === true : (this.ports.defaultYolo?.() ?? false);
@@ -842,6 +875,14 @@ export class ChatConductorSession {
       // Already adopted: the next load skips them and tries the delete again.
       this.ports.warn('task conductor: adopted chat threads could not be removed', { error });
     }
+  }
+
+  /** A saved status's age; one saved without it (an older build) has none known. */
+  private restoreStatusSince(thread: ConductorTaskThread): void {
+    const since = thread.status ? thread.statusSince : undefined;
+    const at = since ? Date.parse(since.at) : Number.NaN;
+    this.statusSetAt = Number.isFinite(at) ? at : null;
+    this.eventsSinceStatus = since && Number.isFinite(at) ? since.events : 0;
   }
 
   private restoreChats(thread: ConductorTaskThread): void {
@@ -1136,6 +1177,10 @@ export class ChatConductorSession {
     this.pendingAttach = false;
     this.unattendedActions = 0;
     this.steerSent.clear();
+    this.statusSetAt = null;
+    this.eventsSinceStatus = 0;
+    this.lastReplies.clear();
+    this.turnPrompts.clear();
     // An emptied thread stays empty until the developer asks for something.
     this.caughtUp = true;
     this.messages = [];
@@ -1362,6 +1407,7 @@ export class ChatConductorSession {
     }
     if (signal.kind === 'error') return { kind: 'error', chat, output: await output(), ...prompts };
     const report = snapshot.report ?? (await agent.finishedReport(chatId).catch(() => null));
+    this.lastReplies.set(chatId, (report?.text ?? '').slice(-ASKED_TAIL_CHARS));
     const terminal = report?.source === 'terminal-tail';
     return {
       kind: 'finished',
@@ -1408,10 +1454,45 @@ export class ChatConductorSession {
     const prompts = received.prompts.filter(
       (prompt) => prompt.text === null || !sentByConductor(prompt.text, state.sentToAgent)
     );
+    const shown = this.turnPrompts.get(chatId) ?? [];
+    this.turnPrompts.set(chatId, [...shown, ...developerPromptTexts(prompts)]);
     return {
       ...(prompts.length > 0 ? { prompts } : {}),
       ...(received.unreadable ? { promptsUnreadable: received.unreadable } : {}),
     };
+  }
+
+  /** Whether a chat's agent asked something the conductor could answer (see `agentAsked`). */
+  private agentAskedIn(chatId: string): boolean {
+    const kind = this.chatState(chatId).lastEventKey?.split(':')[0] ?? null;
+    const snapshot = this.ports.agent.snapshot(chatId);
+    return agentAsked({
+      lastEventKind:
+        snapshot?.status === 'awaiting-input' && !snapshot.report ? 'awaiting-input' : kind,
+      lastReply: this.lastReplies.get(chatId) ?? snapshot?.report?.text ?? null,
+    });
+  }
+
+  /**
+   * What the developer (or Maestro for them) sent a chat's agent since the conductor's last turn:
+   * what the running event turn was shown, and what came in since its chat's last event, read
+   * without moving the cursor so the chat's next event still shows it.
+   */
+  private async developerPromptsTo(chatId: string): Promise<string[]> {
+    const state = this.chatState(chatId);
+    const shown = this.turnPrompts.get(chatId) ?? [];
+    let unseen: SubmittedPrompt[] = [];
+    // Never read before: there is no "since" to read from, and all of its history is not news.
+    if (state.promptCursor === null) return shown;
+    try {
+      const received = await this.ports.agent.receivedPrompts(chatId, state.promptCursor);
+      unseen = received.prompts.filter(
+        (prompt) => prompt.text === null || !sentByConductor(prompt.text, state.sentToAgent)
+      );
+    } catch {
+      // Unreadable now: the gate goes by what the turn was shown.
+    }
+    return [...shown, ...developerPromptTexts(unseen)];
   }
 
   /** Raw terminal text with its input lines marked by who typed them, as far as it can tell. */
@@ -1583,12 +1664,28 @@ export class ChatConductorSession {
   private async runEventTurn(events: readonly ChatEvent[], epoch: number): Promise<TurnEnd> {
     this.turnStatuses = [];
     this.turnAnswered.clear();
-    return this.runTurn(
-      'event',
-      chatEventTurnText(events, this.facts()),
-      chatEventLabel(events),
-      epoch
-    );
+    if (this.status) this.eventsSinceStatus += events.length;
+    const facts = this.facts();
+    try {
+      return await this.runTurn(
+        'event',
+        chatEventTurnText(events, {
+          ...facts,
+          ...(this.status && this.statusSetAt !== null
+            ? {
+                statusAge: {
+                  ms: this.ports.now().getTime() - this.statusSetAt,
+                  events: this.eventsSinceStatus,
+                },
+              }
+            : {}),
+        }),
+        chatEventLabel(events),
+        epoch
+      );
+    } finally {
+      this.turnPrompts.clear();
+    }
   }
 
   /**
@@ -1918,7 +2015,14 @@ export class ChatConductorSession {
     const target = parsed.success && CHAT_TOOLS.has(name) ? this.resolveChat(chatInput) : null;
     const chat = target && !('error' in target) ? target : null;
     const words = actionWords(name, use.input, chat?.name ?? null);
+    const steering = trigger === 'event' && STEER_TOOLS.has(name);
     const gate = gateChatTool({
+      ...(chat && steering
+        ? {
+            agentAsked: this.agentAskedIn(chat.id),
+            developerPrompts: await this.developerPromptsTo(chat.id),
+          }
+        : {}),
       tool: name,
       trigger,
       autonomy: this.autonomy,
@@ -2105,6 +2209,7 @@ export class ChatConductorSession {
               ? { account: restart.account ?? restart.claude_account }
               : {}),
             ...(restart.prompt ? { prompt: this.toAgent(chatId, restart.prompt) } : {}),
+            ...(restart.despite_limit ? { despiteLimit: true } : {}),
           },
           lateFailure
         );
@@ -2308,6 +2413,8 @@ export class ChatConductorSession {
         }
         const status = { state, headline };
         runInAction(() => (this.status = status));
+        this.statusSetAt = this.ports.now().getTime();
+        this.eventsSinceStatus = 0;
         if (trigger === 'event') {
           this.turnStatuses.push({
             ...status,
@@ -2357,6 +2464,14 @@ export class ChatConductorSession {
       messages: this.messages,
       notes: this.notes,
       status: this.status,
+      ...(this.status && this.statusSetAt !== null
+        ? {
+            statusSince: {
+              at: new Date(this.statusSetAt).toISOString(),
+              events: this.eventsSinceStatus,
+            },
+          }
+        : {}),
       autonomy: this.autonomy,
       ...(this.yolo ? { yolo: true } : {}),
       chats: Object.fromEntries(

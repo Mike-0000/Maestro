@@ -1,4 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
+import type { ClaudeAccountUsage } from '@core/features/claude-accounts/api/types';
+import { accountLimitRefusal } from '@core/features/claude-accounts/contributions/browser/conductor-accounts';
 import {
   restartChatAgent,
   stopChatAgent,
@@ -21,7 +23,7 @@ function control(overrides: Partial<SessionControlDeps> = {}) {
       fromAccountId: 'primary',
       toAccountId: 'a1',
       restarted: true,
-      followUpSent: false,
+      followUp: 'none',
       ...data,
     },
   });
@@ -52,7 +54,7 @@ function control(overrides: Partial<SessionControlDeps> = {}) {
           : { ok: false, message: `No Claude account matches "${reference}".` },
     move: vi.fn(async (_accountId: string, prompt: string | undefined) => {
       steps.push('move');
-      return moved({ followUpSent: prompt !== undefined });
+      return moved({ followUp: prompt !== undefined ? 'confirmed' : 'none' });
     }),
     describeMoveError: (error, target, previous) =>
       `Couldn't continue on ${target} (${error.type}); was on ${previous}.`,
@@ -149,7 +151,7 @@ describe('restartChatAgent', () => {
       vi.fn()
     );
     expect(prompted.deps.move).toHaveBeenCalledWith('a1', 'Carry on.');
-    expect(sent).toContain('The prompt was sent.');
+    expect(sent).toContain('The prompt was sent and the agent started on it.');
     expect(prompted.steps).toEqual(['move']);
   });
 
@@ -162,10 +164,27 @@ describe('restartChatAgent', () => {
     );
 
     const unsent = control();
-    unsent.deps.move = vi.fn(async () => unsent.moved({ followUpSent: false }));
-    expect(
-      await restartChatAgent(unsent.deps, { account: 'Work', prompt: 'Carry on.' }, vi.fn())
-    ).toContain('The prompt was not delivered');
+    unsent.deps.move = vi.fn(async () => unsent.moved({ followUp: 'failed' }));
+    const failed = await restartChatAgent(
+      unsent.deps,
+      { account: 'Work', prompt: 'Carry on.' },
+      vi.fn()
+    );
+    expect(failed).toContain('The prompt was not sent: send it with send_to_agent.');
+    expect(failed).not.toContain('The prompt was sent');
+
+    // Typed and submitted, but the agent never showed it took it: never reported as sent.
+    const unconfirmed = control();
+    unconfirmed.deps.move = vi.fn(async () => unconfirmed.moved({ followUp: 'typed-unconfirmed' }));
+    const typed = await restartChatAgent(
+      unconfirmed.deps,
+      { account: 'Work', prompt: 'Carry on.' },
+      vi.fn()
+    );
+    expect(typed).toContain(
+      'The prompt was typed into the agent, but it did not show that it received it: check with read_chat before sending it again.'
+    );
+    expect(typed).not.toContain('The prompt was sent');
   });
 
   it('changes nothing for an account it cannot use', async () => {
@@ -190,6 +209,127 @@ describe('restartChatAgent', () => {
     await expect(restartChatAgent(failed.deps, { account: 'Work' }, vi.fn())).rejects.toThrow(
       "Couldn't continue on Work (account-signed-out); was on Primary."
     );
+  });
+
+  describe('an account at its limit', () => {
+    const NOW = Date.parse('2026-12-13T10:00:00Z');
+    const HOUR = 3_600_000;
+    function usage(
+      fiveHour: { usedPercent: number; resetsInHours: number } | null,
+      sevenDay: { usedPercent: number; resetsInHours: number } | null
+    ): ClaudeAccountUsage {
+      const window = (w: { usedPercent: number; resetsInHours: number } | null) =>
+        w
+          ? {
+              usedPercent: w.usedPercent,
+              resetsAt: new Date(NOW + w.resetsInHours * HOUR).toISOString(),
+            }
+          : null;
+      return {
+        accountId: 'a1',
+        status: 'fresh',
+        snapshot: {
+          fetchedAt: new Date(NOW).toISOString(),
+          subscriptionType: 'max',
+          fiveHour: window(fiveHour),
+          sevenDay: window(sevenDay),
+        },
+      } as ClaudeAccountUsage;
+    }
+
+    /** Deps refusing by the account's usage, as the app wires them (list_accounts' figures). */
+    const limitedBy = (known: ClaudeAccountUsage | undefined) => ({
+      limitRefusal: (account: { label: string }) => accountLimitRefusal(account.label, known, NOW),
+    });
+
+    it('refuses a move to an account whose weekly window is nearly used up', async () => {
+      const full = control(
+        limitedBy(
+          usage({ usedPercent: 0, resetsInHours: 4 }, { usedPercent: 99, resetsInHours: 17.5 })
+        )
+      );
+      await expect(
+        restartChatAgent(full.deps, { account: 'Work', prompt: 'Carry on.' }, vi.fn())
+      ).rejects.toThrow(
+        'Work is at 99% of its weekly limit (resets in 17 hr): pick another account or ask the developer.'
+      );
+      expect(full.deps.move).not.toHaveBeenCalled();
+      expect(full.steps).toEqual([]);
+    });
+
+    it('refuses on the 5-hour window too, from 98%', async () => {
+      const full = control(
+        limitedBy(
+          usage({ usedPercent: 98, resetsInHours: 2 }, { usedPercent: 40, resetsInHours: 90 })
+        )
+      );
+      await expect(restartChatAgent(full.deps, { account: 'Work' }, vi.fn())).rejects.toThrow(
+        'Work is at 98% of its 5-hour limit (resets in 2 hr)'
+      );
+      expect(full.deps.move).not.toHaveBeenCalled();
+    });
+
+    it('moves when usage is unknown, below the bar, or the full window has reset', async () => {
+      for (const known of [
+        undefined,
+        { accountId: 'a1', status: 'error', snapshot: null } as unknown as ClaudeAccountUsage,
+        usage({ usedPercent: 97, resetsInHours: 2 }, { usedPercent: 90, resetsInHours: 50 }),
+        usage({ usedPercent: 100, resetsInHours: -1 }, null),
+      ]) {
+        const ok = control(limitedBy(known));
+        await restartChatAgent(ok.deps, { account: 'Work' }, vi.fn());
+        expect(ok.deps.move).toHaveBeenCalledWith('a1', undefined);
+      }
+      // No usage source at all (the default deps): allowed as before.
+      const bare = control();
+      await restartChatAgent(bare.deps, { account: 'Work' }, vi.fn());
+      expect(bare.deps.move).toHaveBeenCalled();
+    });
+
+    it('moves to a full account when the developer asked for it anyway (despite_limit)', async () => {
+      const asked = control(limitedBy(usage(null, { usedPercent: 99, resetsInHours: 17 })));
+      await restartChatAgent(
+        asked.deps,
+        { account: 'Work', prompt: 'Carry on.', despiteLimit: true },
+        vi.fn()
+      );
+      expect(asked.deps.move).toHaveBeenCalledWith('a1', 'Carry on.');
+
+      // The refusal says how to override, and for whom.
+      const refused = control(limitedBy(usage(null, { usedPercent: 99, resetsInHours: 17 })));
+      await expect(restartChatAgent(refused.deps, { account: 'Work' }, vi.fn())).rejects.toThrow(
+        'Only if the developer named this account in their own words and wants it anyway, call again with despite_limit.'
+      );
+    });
+
+    it('treats old figures without a reset time as unknown, fresh ones as known', async () => {
+      const noReset = (status: 'stale' | 'fresh') =>
+        ({
+          accountId: 'a1',
+          status,
+          snapshot: {
+            fetchedAt: new Date(NOW - 30 * HOUR).toISOString(),
+            subscriptionType: 'max',
+            fiveHour: null,
+            sevenDay: { usedPercent: 99, resetsAt: null },
+          },
+        }) as ClaudeAccountUsage;
+      const stale = control(limitedBy(noReset('stale')));
+      await restartChatAgent(stale.deps, { account: 'Work' }, vi.fn());
+      expect(stale.deps.move).toHaveBeenCalled();
+
+      const fresh = control(limitedBy(noReset('fresh')));
+      await expect(restartChatAgent(fresh.deps, { account: 'Work' }, vi.fn())).rejects.toThrow(
+        'Work is at 99% of its weekly limit: pick another account'
+      );
+    });
+
+    it('still restarts in place on the account it already runs on', async () => {
+      const same = control(limitedBy(usage(null, { usedPercent: 99, resetsInHours: 17 })));
+      expect(await restartChatAgent(same.deps, { account: 'Primary' }, vi.fn())).toContain(
+        'already runs on Primary'
+      );
+    });
   });
 
   it('restarts in place when asked for the account the agent is already on', async () => {

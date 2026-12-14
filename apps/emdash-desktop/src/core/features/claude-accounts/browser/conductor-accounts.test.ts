@@ -67,6 +67,44 @@ describe('claudeAccountContextLines', () => {
     expect(lines[3]).toBe('- Side Project: not signed in, cannot be used');
   });
 
+  it('warns off an account with any window near its limit, even when the 5-hour one is empty', () => {
+    const near = {
+      ...snapshot,
+      fiveHour: null,
+      sevenDay: { ...snapshot.sevenDay, usedPercent: 99 },
+    };
+    const lines = claudeAccountContextLines(
+      state,
+      usage([
+        { accountId: 'primary', status: 'fresh', snapshot: near },
+        { accountId: 'a1', status: 'fresh', snapshot: { ...snapshot, sevenDay: null } },
+      ]),
+      NOW
+    );
+    expect(lines[1]).toBe(
+      '- Primary (default, Pro plan): 5-hour 0% used (no window open); weekly 99% used, resets in 3 days; near its limit; do not move a chat here'
+    );
+    expect(lines[2]).not.toContain('near its limit');
+    const listed = claudeAccountListLines(
+      state,
+      usage([
+        {
+          accountId: 'a1',
+          status: 'fresh',
+          snapshot: {
+            ...snapshot,
+            fiveHour: { usedPercent: 95, resetsAt: '2026-11-10T14:30:00Z' },
+          },
+        },
+      ]),
+      NOW,
+      'a1'
+    );
+    expect(listed.find((line) => line.startsWith('- Work'))).toContain(
+      'near its limit; do not move a chat here'
+    );
+  });
+
   it('says so when usage has not loaded', () => {
     const lines = claudeAccountContextLines(state, usage([]), NOW);
     expect(lines[1]).toBe('- Primary (default, Max plan): usage unknown');
@@ -245,7 +283,9 @@ describe('agent diagnostics', () => {
     expect(lines[1]).toBe(
       'Account: Work (dev@example.com, Plus plan, signed in, ChatGPT sign-in).'
     );
-    expect(text).toContain('Usage: weekly 100% used, resets in 3 days.');
+    expect(text).toContain(
+      'Usage: weekly 100% used, resets in 3 days; near its limit; do not move a chat here.'
+    );
     expect(text).toContain('Session: thread thread-9, model gpt-5.5-codex.');
     expect(text).toContain(
       'Rollout file: /home/dev/.codex/sessions/2026/11/10/rollout-x-thread-9.jsonl'

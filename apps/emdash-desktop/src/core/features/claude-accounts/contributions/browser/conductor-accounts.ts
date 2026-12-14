@@ -1,5 +1,5 @@
 import type { MoveClaudeAccountError } from '@core/features/conversations/api/claude-account-move';
-import type { ClaudeAccount } from '../../api/types';
+import type { ClaudeAccount, ClaudeAccountUsage } from '../../api/types';
 import type { ConversationAccountFields } from '../../browser/account-model';
 import type { AccountsUiCopy } from '../../browser/accounts-ui-copy';
 import type { ClaudeAccountsStore } from '../../browser/claude-accounts-store';
@@ -15,6 +15,7 @@ import {
   conversationAccountId,
   moveClaudeAccountErrorCopy,
 } from '../../browser/conversation-move-model';
+import { formatResetsIn, formatUsagePercent } from '../../browser/usage-model';
 import {
   accountsProvider,
   accountsProviderOf,
@@ -84,6 +85,61 @@ export function resolveClaudeAccountChoice(reference: string): ClaudeAccountChoi
 /** The signed-in ChatGPT account a reference from the conductor means, or why none can be used. */
 export function resolveCodexAccountChoice(reference: string): AccountChoice {
   return resolveAccountChoice('codex', reference);
+}
+
+/** A usage window this full leaves no room for a chat moved onto the account. */
+export const MOVE_BLOCK_PERCENT = 98;
+
+/**
+ * Why a chat may not be moved onto an account for its usage: one of its windows (5-hour or
+ * weekly) is at or past MOVE_BLOCK_PERCENT and has not reset yet. Null when it has room, and
+ * when usage is unknown (a move is then allowed).
+ */
+export function accountLimitRefusal(
+  label: string,
+  usage: ClaudeAccountUsage | undefined,
+  now: number
+): string | null {
+  const snapshot = usage?.snapshot;
+  if (!snapshot) return null;
+  const full = [
+    { name: '5-hour', window: snapshot.fiveHour },
+    { name: 'weekly', window: snapshot.sevenDay },
+  ]
+    .flatMap(({ name, window }) => {
+      if (!window || window.usedPercent < MOVE_BLOCK_PERCENT) return [];
+      // A window whose reset has passed is a new, empty one by now.
+      const resetsAt = window.resetsAt ? Date.parse(window.resetsAt) : Number.NaN;
+      // Old figures with no reset time may describe a window long over: as good as unknown.
+      if (Number.isNaN(resetsAt)) return usage?.status === 'stale' ? [] : [{ name, window }];
+      return resetsAt > now ? [{ name, window }] : [];
+    })
+    // The fullest window is the one to name.
+    .sort((a, b) => b.window.usedPercent - a.window.usedPercent)[0];
+  if (!full) return null;
+  const resets = formatResetsIn(full.window.resetsAt, now);
+  return `${label} is at ${formatUsagePercent(full.window.usedPercent)} of its ${full.name} limit${resets ? ` (${resets})` : ''}: pick another account or ask the developer.`;
+}
+
+/**
+ * {@link accountLimitRefusal} for an account of a provider, from the usage its store holds (the
+ * figures list_accounts shows); asks for newer figures in the background. Null when the store
+ * is not up.
+ */
+export function moveLimitRefusal(
+  providerId: AccountsProviderId,
+  account: { id: string; label: string },
+  now: number
+): string | null {
+  let usage: ClaudeAccountUsage | undefined;
+  try {
+    const store = storeFor(providerId);
+    store.refreshUsageIfStale();
+    usage = store.usage.get(account.id);
+  } catch {
+    return null;
+  }
+  return accountLimitRefusal(account.label, usage, now);
 }
 
 type ChatConversation = ConversationAccountFields;

@@ -25,6 +25,37 @@ import { launchInstallWorker, requestInstallWorkerCancel } from './coordinator/i
 
 type Coordinator = ReturnType<typeof createCoordinator>;
 
+const EXPECTED_REPOSITORY_ERRORS = [
+  'not a git repository',
+  'unable to read current working directory',
+  'repository folder is unavailable',
+];
+
+/**
+ * Whether a failure only says the folder is not a reachable Git checkout (a plain folder, a
+ * removed folder, an offline network share), which needs no attention. A missing or unreachable
+ * folder fails the coordinator's probe before Git starts, so a bare `spawn git ENOENT` means Git
+ * itself is missing and stays a warning.
+ */
+export function isExpectedRepositoryError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const { code, message, stderr } = error as {
+    code?: unknown;
+    message?: unknown;
+    stderr?: unknown;
+  };
+  if (code === 'REPOSITORY_UNAVAILABLE') return true;
+  const text = `${typeof message === 'string' ? message : ''}\n${
+    typeof stderr === 'string' ? stderr : ''
+  }`.toLocaleLowerCase();
+  return EXPECTED_REPOSITORY_ERRORS.some((fragment) => text.includes(fragment));
+}
+
+function logReconcileFailure(message: string, error: unknown, context: Record<string, unknown>) {
+  if (isExpectedRepositoryError(error)) log.debug(message, { ...context, error });
+  else log.warn(message, { ...context, error });
+}
+
 const INPUT_DB_BUSY_TIMEOUT_MS = 100;
 const INPUT_DB_RETRY_FOR_MS = 30_000;
 const SLOW_INPUT_RECORDING_MS = 1_000;
@@ -912,7 +943,9 @@ export function createLocalUpdateService(
       const heldGate = await readInstallTargetGate(stateRoot);
       if (heldGate) {
         await completeInstallResults(heldGate.repositoryPath).catch((error) => {
-          log.warn('local updates: install result reconciliation failed', { projectId, error });
+          logReconcileFailure('local updates: install result reconciliation failed', error, {
+            projectId,
+          });
         });
       }
       await assertInstallTargetAvailable();
@@ -1027,6 +1060,16 @@ export function createLocalUpdateService(
       .where(and(isNull(projects.deletedAt), liveWorkspaces(), eq(workspaces.location, 'local')));
     for (const project of localProjects) {
       if (!project.path) continue;
+      // Folders that are not Git checkouts or do not answer (an offline network share) cannot take
+      // part in local updates; skip them before anything else starts Git in them.
+      const identified = await coordinator.repositoryIdentity(project.path).then(
+        () => true,
+        (error: unknown) => {
+          logReconcileFailure('local updates: project skipped', error, { projectId: project.id });
+          return false;
+        }
+      );
+      if (!identified) continue;
       await completeInstallResults(project.path).catch((error) => {
         log.warn('local updates: install result reconciliation failed', {
           projectId: project.id,

@@ -132,6 +132,14 @@ export const conductorTaskThreadSchema = z.object({
   messages: z.custom<Anthropic.Beta.BetaMessageParam[]>((value) => Array.isArray(value)),
   notes: z.string(),
   status: chatConductorStatusSchema.nullable(),
+  /**
+   * When the status was set, and how many chat events had turns since, so a stale headline is put
+   * to the conductor. Absent in threads saved before it existed: the age is then not known.
+   */
+  statusSince: z
+    .object({ at: z.string(), events: z.number().int().nonnegative() })
+    .optional()
+    .catch(undefined),
   autonomy: z.boolean(),
   /**
    * YOLO mode: the developer delegated every decision of the task (see yolo.ts). Implies autonomy.

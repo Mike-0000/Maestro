@@ -1,13 +1,16 @@
 import { LOCAL_HOST_REF } from '@emdash/core/primitives/host/api';
-import type { TuiSessionState } from '@emdash/core/runtimes/tui-agents/api';
+import type { TuiAgentState, TuiSessionState } from '@emdash/core/runtimes/tui-agents/api';
 import { ok } from '@emdash/shared';
 import { describe, expect, it, vi } from 'vitest';
 import {
   createCodexAccountMoveRuntime,
   createOmpAccountMoveRuntime,
+  PROMPT_RECEIPT_TIMEOUT_MS,
   RESUME_QUIET_MS,
   RESUME_SETTLE_MS,
   RESUME_TIMEOUT_MS,
+  reportsPromptStart,
+  waitForPromptReceipt,
   waitForTerminalSession,
 } from './claude-account-move-runtime';
 
@@ -86,6 +89,162 @@ describe('waitForTerminalSession', () => {
     const { result } = await run((now) => state({ lastOutputAt: now }));
 
     expect(result.success).toBe(true);
+  });
+
+  it('waits for the session-start report of a resume that is quiet while it loads', async () => {
+    // The real case: the resumed Claude Code drew nothing for many seconds, then reported
+    // its session at 12 s. Quiet output alone would have called it ready at 4 s.
+    const reportAt = 12_000;
+    let now = 0;
+    const clock = { now: () => now, sleep: async (ms: number) => void (now += ms) };
+    const result = await waitForTerminalSession(
+      async () =>
+        state({
+          lastOutputAt: now >= reportAt ? reportAt : 500,
+          sessionReportedAt: now >= reportAt ? reportAt : undefined,
+        }),
+      true,
+      clock,
+      'Claude Code',
+      { awaitSessionReport: true }
+    );
+
+    expect(result.success).toBe(true);
+    expect(now).toBeGreaterThanOrEqual(reportAt + RESUME_QUIET_MS);
+  });
+
+  it('ignores the report the replaced process left, whatever the host clock says', async () => {
+    // The host's clock runs an hour ahead: its timestamps say nothing next to this one's.
+    const skew = 3_600_000;
+    let now = 0;
+    const clock = { now: () => now, sleep: async (ms: number) => void (now += ms) };
+    const stale = await waitForTerminalSession(
+      async () => state({ startedAt: skew, sessionReportedAt: skew + 100 }),
+      true,
+      clock,
+      'Claude Code',
+      { awaitSessionReport: true, previousReportAt: skew + 100 }
+    );
+    // Not ready until the timeout, where a running session is still accepted.
+    expect(stale.success).toBe(true);
+    expect(now).toBeGreaterThanOrEqual(RESUME_TIMEOUT_MS);
+
+    now = 0;
+    const fresh = await waitForTerminalSession(
+      async () =>
+        state({
+          startedAt: skew,
+          lastOutputAt: skew + 50,
+          sessionReportedAt: now >= 6_000 ? skew - 99_000 : skew + 100,
+        }),
+      true,
+      clock,
+      'Claude Code',
+      { awaitSessionReport: true, previousReportAt: skew + 100 }
+    );
+    // A new report counts even when its stamp reads earlier, and quiet is timed here.
+    expect(fresh.success).toBe(true);
+    expect(now).toBeGreaterThanOrEqual(6_000);
+    expect(now).toBeLessThan(RESUME_TIMEOUT_MS);
+  });
+});
+
+function agent(overrides: Partial<TuiAgentState> = {}): TuiAgentState {
+  return { conversationId: 'c1', status: 'idle', updatedAt: 0, ...overrides };
+}
+
+describe('waitForPromptReceipt', () => {
+  /** `before` is the state read just before Enter; the clock moves only when the waiter sleeps. */
+  function receipt(
+    timeline: (waited: number) => TuiAgentState | undefined,
+    before: TuiAgentState | undefined = agent({
+      status: 'completed',
+      source: 'hook',
+      updatedAt: 500,
+    })
+  ) {
+    let now = 0;
+    return waitForPromptReceipt(async () => timeline(now), before, {
+      now: () => now,
+      sleep: async (ms) => {
+        now += ms;
+      },
+    }).then((received) => ({ received, waited: now }));
+  }
+
+  it("confirms once the agent's own hook starts a turn after Enter", async () => {
+    const { received, waited } = await receipt((now) =>
+      now >= 2_000
+        ? agent({ status: 'working', source: 'hook', updatedAt: 3_000 })
+        : agent({ status: 'completed', source: 'hook', updatedAt: 500 })
+    );
+
+    expect(received).toBe(true);
+    expect(waited).toBeGreaterThanOrEqual(2_000);
+    expect(waited).toBeLessThan(PROMPT_RECEIPT_TIMEOUT_MS);
+  });
+
+  it('compares with the state before Enter, not with this clock', async () => {
+    // The host's clock is far behind: its new state is stamped "earlier" than anything here.
+    const { received } = await receipt(
+      () => agent({ status: 'working', source: 'hook', updatedAt: 10 }),
+      agent({ status: 'idle', source: 'hook', updatedAt: 5 })
+    );
+    expect(received).toBe(true);
+  });
+
+  it('does not confirm on the busy state Maestro sets itself, nor on unchanged or idle hooks', async () => {
+    const before = agent({ status: 'working', source: 'hook', updatedAt: 900 });
+    for (const state of [
+      agent({ status: 'working', source: 'input', updatedAt: 1_000 }),
+      // Still the very state from before Enter.
+      before,
+      agent({
+        status: 'awaiting-input',
+        source: 'hook',
+        notificationType: 'idle_prompt',
+        updatedAt: 2_000,
+      }),
+      undefined,
+    ]) {
+      const { received, waited } = await receipt(() => state, before);
+      expect(received).toBe(false);
+      expect(waited).toBeGreaterThanOrEqual(PROMPT_RECEIPT_TIMEOUT_MS);
+    }
+  });
+
+  it('counts a turn that already ended, or stopped on a permission prompt', async () => {
+    expect(
+      (await receipt(() => agent({ status: 'completed', source: 'hook', updatedAt: 1_500 })))
+        .received
+    ).toBe(true);
+    expect(
+      (
+        await receipt(() =>
+          agent({
+            status: 'awaiting-input',
+            source: 'hook',
+            notificationType: 'permission_prompt',
+            updatedAt: 1_500,
+          })
+        )
+      ).received
+    ).toBe(true);
+    // With no state at all before Enter, any hook turn is new.
+    expect(
+      (await receipt(() => agent({ status: 'working', source: 'hook', updatedAt: 1 }), undefined))
+        .received
+    ).toBe(true);
+  });
+});
+
+describe('reportsPromptStart', () => {
+  it('waits only for agents whose hooks report a submitted prompt', () => {
+    expect(reportsPromptStart('claude')).toBe(true);
+    expect(reportsPromptStart('oh-my-pi')).toBe(true);
+    // Codex reports no prompt start: its follow-up is unconfirmed at once, with no wait.
+    expect(reportsPromptStart('codex')).toBe(false);
+    expect(reportsPromptStart('no-such-agent')).toBe(false);
   });
 });
 
@@ -177,7 +336,7 @@ describe('createCodexAccountMoveRuntime', () => {
         fromAccountId: 'primary',
         toAccountId: 'codex-1',
         restarted: true,
-        followUpSent: false,
+        followUp: 'none',
       })
     );
     // Only the Codex field changes; a Claude field is left as it was.
@@ -278,7 +437,7 @@ describe('createOmpAccountMoveRuntime', () => {
         fromAccountId: 'primary',
         toAccountId: plus,
         restarted: true,
-        followUpSent: false,
+        followUp: 'none',
       })
     );
     expect(h.updateConfig).toHaveBeenCalledWith({

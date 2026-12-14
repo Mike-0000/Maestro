@@ -11,6 +11,7 @@ import {
   currentFocus,
   focusedConversationId,
   seedWorkbenchView,
+  titleAlias,
   workingStatus,
 } from './roster';
 
@@ -202,6 +203,23 @@ describe('other titles', () => {
       b: { name: 'Cedar', title: 'vesper' },
     });
     expect(titles(canvas)).toEqual({ Bravo: undefined, Cedar: undefined });
+  });
+
+  it('answers to the part of its title before a colon when that names it alone', () => {
+    const canvas = titled({
+      a: { name: 'Sparrow', title: 'LAND: Add social features' },
+      b: { name: 'Cedar', title: 'Shop: checkout' },
+      c: { name: 'Kilo', title: 'shop: refunds' },
+      d: { name: 'Lima', title: 'Cedar: notes' },
+    });
+    const byName = Object.fromEntries(buildRoster(canvas).map((entry) => [entry.name, entry]));
+    expect(titleAlias(canvas, canvas.agentEntries[0]!)).toBe('LAND');
+    expect(byName.Sparrow?.formerly).toEqual(['LAND']);
+    // Shared by two titles, or another agent's name: no alias.
+    expect(titleAlias(canvas, canvas.agentEntries[1]!)).toBeUndefined();
+    expect(titleAlias(canvas, canvas.agentEntries[2]!)).toBeUndefined();
+    expect(titleAlias(canvas, canvas.agentEntries[3]!)).toBeUndefined();
+    expect(byName.Cedar?.formerly).toBeUndefined();
   });
 
   it('warns the conductor about names that differ only by number', () => {

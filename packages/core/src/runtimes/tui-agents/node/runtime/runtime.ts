@@ -1007,6 +1007,16 @@ export class TuiAgentsRuntime {
       next.lastOutputAt = activity.lastOutputAt;
     }
     produceCell(this.sessionsList.states.list, (draft) => {
+      // The agent's session-start report belongs to the process it came from: kept while the
+      // same process runs, dropped for a new one.
+      const reportedAt = draft[state.conversationId]?.sessionReportedAt;
+      if (
+        next.sessionReportedAt === undefined &&
+        reportedAt !== undefined &&
+        draft[state.conversationId]?.startedAt === next.startedAt
+      ) {
+        next.sessionReportedAt = reportedAt;
+      }
       draft[state.conversationId] = next;
     });
   }

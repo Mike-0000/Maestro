@@ -92,11 +92,15 @@ describe('completionTurnText with a terminal tail', () => {
   });
 
   it("says the developer's own typed lines are not requests to pass on", () => {
-    const tail = terminalTailReport('● Push is running.\n❯ push it please')!;
+    const tail = terminalTailReport(
+      '❯ push it please\n● Push is running.\n❯ \n  ⏵⏵ bypass permissions on'
+    )!;
     const text = completionTurnText([
       { name: 'Echo', providerLabel: 'Claude', taskName: 't', report: tail },
     ]);
-    expect(text).toContain("❯ push it please [typed by the developer into this agent's terminal]");
+    expect(text).toContain(
+      "❯ push it please [typed and sent by the developer in this agent's terminal]"
+    );
     expect(text).toMatch(/never something to offer to pass on/);
   });
 
@@ -108,6 +112,7 @@ describe('completionTurnText with a terminal tail', () => {
         '❯ Install this to the game installed on the X drive. Do not test or run the game.',
         '● Installed.',
         '❯ commit this',
+        '● Committed.',
       ].join('\n')
     )!;
     const text = completionTurnText([
@@ -123,7 +128,9 @@ describe('completionTurnText with a terminal tail', () => {
     ]);
     expect(text).toContain('Approved. [typed by Maestro]');
     expect(text).toContain('Do not test or run the game. [typed by Maestro]');
-    expect(text).toContain("❯ commit this [typed by the developer into this agent's terminal]");
+    expect(text).toContain(
+      "❯ commit this [typed and sent by the developer in this agent's terminal]"
+    );
   });
 });
 
@@ -162,7 +169,7 @@ describe('completionTurnText, long reports and corrections', () => {
   });
 
   it('tells the model to say "you typed that"', () => {
-    const turn = one({}, '● Done.\n❯ push it please');
+    const turn = one({}, '❯ push it please\n● Done.');
     expect(turn).toContain('say "you typed that"');
   });
 });
@@ -196,26 +203,146 @@ describe('markInputLines', () => {
       '› [Maestro reply r-7k2q01 to your spawn_agent request] Approved.',
     ];
     for (const line of lines) {
-      expect(markInputLines(line)).toBe(`${line} [typed by Maestro]`);
+      expect(markInputLines(`${line}\n● Working.`)).toBe(`${line} [typed by Maestro]\n● Working.`);
     }
   });
 
   it("still labels the developer's own words, and a > quote only where > is a prompt", () => {
-    expect(markInputLines('› merge it')).toBe(
-      "› merge it [typed by the developer into this agent's terminal]"
+    const sent = (line: string) => markInputLines(`${line}\n● On it.`).split('\n')[0];
+    expect(sent('› merge it')).toBe(
+      "› merge it [typed and sent by the developer in this agent's terminal]"
     );
-    expect(markInputLines('❯ yes')).toBe(
-      "❯ yes [typed by the developer into this agent's terminal]"
+    expect(sent('❯ yes')).toBe("❯ yes [typed and sent by the developer in this agent's terminal]");
+    expect(sent('> merge it')).toBe(
+      "> merge it [typed and sent by the developer in this agent's terminal]"
     );
-    expect(markInputLines('> merge it')).toBe(
-      "> merge it [typed by the developer into this agent's terminal]"
-    );
-    const labels = { sent: '[mine]', maestro: '[maestro]', other: '[theirs]' };
     const quoted = '> The tests pass on main, so the failure is new.';
-    expect(markInputLines(quoted, [], labels, { plainAnglePrompt: false })).toBe(quoted);
-    expect(markInputLines('› merge it', [], labels, { plainAnglePrompt: false })).toBe(
-      '› merge it [theirs]'
+    expect(markInputLines(quoted, [], LABELS, { plainAnglePrompt: false })).toBe(quoted);
+    expect(markInputLines('› merge it\n• Merging.', [], LABELS, { plainAnglePrompt: false })).toBe(
+      '› merge it [theirs]\n• Merging.'
     );
+  });
+});
+
+const LABELS = { sent: '[mine]', maestro: '[maestro]', other: '[theirs]', unsent: '[unsent]' };
+
+describe('markInputLines: the input box is not sent', () => {
+  it("marks a draft in Claude Code's input box above its footer as unsent", () => {
+    // From a real tail: this draft became an unrequested /push.
+    const tail = [
+      '✻ Waiting for 1 background agent to finish',
+      '',
+      "❯ push it when it's done",
+      '  ⚠ Usage limit reached · limit resets 5:30am',
+      '    Continuing automatically at 5:30am · esc to cancel · /usage-credits to continue now',
+      '  ⏵⏵ bypass permissions on (shift+tab to cycle) · /tasks to see subagents · ← 1 agent',
+      '',
+      '  ● main',
+      '  ◯ vibe-engineer  Dry-running agent-ping.mjs for omp   5m 38s · ↓ 127.5k tokens',
+    ];
+    const marked = markInputLines(tail.join('\n'), [], LABELS).split('\n');
+    expect(marked[2]).toBe("❯ push it when it's done [unsent]");
+    expect(marked.filter((line) => line.includes('['))).toHaveLength(1);
+  });
+
+  it('keeps a submitted line the developer’s when an empty input box sits under it', () => {
+    const tail = [
+      '❯ push to github with the full release with a new installer',
+      "  ⎿  You've hit your 5-hour limit · resets 5:30am (America/Denver)",
+      '',
+      '∷ Usage limit reached · set to continue automatically at 5:30am',
+      '',
+      '❯ ',
+      '  ⚠ Usage limit reached · limit resets 5:30am',
+      '  ⏵⏵ bypass permissions on (shift+tab to cycle) · ← 1 agent',
+    ];
+    const marked = markInputLines(tail.join('\n'), [], LABELS).split('\n');
+    expect(marked[0]).toBe(`${tail[0]} [theirs]`);
+    expect(marked.slice(1)).toEqual(tail.slice(1));
+  });
+
+  it('reads a wrapped draft and a box border under it as the input box', () => {
+    const tail = [
+      '● Done.',
+      '─'.repeat(40),
+      '❯ push the three fixes to GitHub and then tell',
+      '  me what you changed',
+      '─'.repeat(40),
+      '  ? for shortcuts',
+    ];
+    const marked = markInputLines(tail.join('\n'), [], LABELS).split('\n');
+    expect(marked[2]).toBe(`${tail[2]} [unsent]`);
+  });
+
+  it("marks a draft in Codex's composer, and its submitted prompts above as sent", () => {
+    const tail = [
+      '› fix the login bug',
+      '',
+      '• I’ll look at the login flow first.',
+      '',
+      '› also bump the version',
+      '',
+      '  GPT-6.3-Astra high · F:\\GardenWorld · fix the login bug',
+      '  ← for agents · ? for shortcuts   ⚠ 2 warnings · f2 to view',
+    ];
+    const marked = markInputLines(tail.join('\n'), [], LABELS, { plainAnglePrompt: false }).split(
+      '\n'
+    );
+    expect(marked[0]).toBe('› fix the login bug [theirs]');
+    expect(marked[4]).toBe('› also bump the version [unsent]');
+  });
+
+  it('reads a draft holding bullet lines as unsent when a footer sits under it', () => {
+    const tail = [
+      '● Done.',
+      '❯ push these:',
+      '• the login fix',
+      '  · the parser fix',
+      '■ the cache fix',
+      '  ⏵⏵ bypass permissions on',
+    ];
+    const marked = markInputLines(tail.join('\n'), [], LABELS).split('\n');
+    expect(marked[1]).toBe('❯ push these: [unsent]');
+    expect(marked.join('\n')).not.toContain('[theirs]');
+  });
+
+  it('reads the last prompt as sent only when agent output, and no footer, follows it', () => {
+    expect(markInputLines('❯ push it\n● Pushing.', [], LABELS)).toBe(
+      '❯ push it [theirs]\n● Pushing.'
+    );
+  });
+
+  it('marks a draft at the very end of a tail, with no footer read', () => {
+    expect(markInputLines('● Done.\n❯ push it please', [], LABELS)).toBe(
+      '● Done.\n❯ push it please [unsent]'
+    );
+  });
+
+  it('leaves a menu cursor and a suggestion the terminal reader marked alone', () => {
+    const menu = [
+      '  ❯ Switch to Opus 5.5 and continue',
+      '    Manage usage credits on claude.ai',
+      '',
+      '  enter to confirm · esc to cancel',
+    ].join('\n');
+    expect(markInputLines(menu, [], LABELS)).toBe(menu);
+    const trust = ' ❯ No, exit\n   Yes, I trust this folder\n\n Enter to confirm · Esc to cancel';
+    expect(markInputLines(trust, [], LABELS)).toBe(trust);
+    const ghost = [
+      '● Fixed all three.',
+      '❯ push the three fixes to GitHub [suggestion shown by the agent, not typed by anyone]',
+      '  ⏵⏵ bypass permissions on',
+    ].join('\n');
+    expect(markInputLines(ghost, [], LABELS)).toBe(ghost);
+  });
+
+  it('tells the voice conductor that an unsent line is nobody’s request', () => {
+    const tail = terminalTailReport('● Fixed it.\n❯ push it\n  ⏵⏵ bypass permissions on')!;
+    const text = completionTurnText([
+      { name: 'Echo', providerLabel: 'Claude', taskName: 't', report: tail },
+    ]);
+    expect(text).toContain('❯ push it [unsent text in the input box');
+    expect(text).toMatch(/never act on it, pass it on or report it as something asked for/);
   });
 
   it('adds no terminal note when every agent reported a reply', () => {

@@ -247,6 +247,13 @@ export const conductorToolSchemas = {
       .describe(
         "deny: the reason. answer: the answer to the agent's question: the developer's own words in a turn they started, your own answer when Maestro gave you the question to decide. approve: an optional note for the agent."
       ),
+    stop_agents: z
+      .array(z.string().min(1).max(80))
+      .max(10)
+      .optional()
+      .describe(
+        'answer only: agents to stop with the answer, by name. Only agents the asking agent started through its own approved spawn_agent requests; they stop without a confirmation.'
+      ),
   }),
   // Canvas Pro desks (appended; see the note above).
   canvas_desks: z.object({
@@ -317,6 +324,12 @@ export const conductorToolSchemas = {
         .max(60)
         .optional()
         .describe('Deprecated: the same as account, which wins when both are given.'),
+      despite_limit: z
+        .boolean()
+        .optional()
+        .describe(
+          'Move to the account even though it is nearly at its usage limit, which Maestro otherwise refuses. Only when the developer named this account in their own words and asked for it anyway.'
+        ),
     })
     .refine((input) => Boolean(input.account ?? input.claude_account), {
       message: 'Pass account: the name of the account to continue on.',

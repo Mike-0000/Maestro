@@ -5,8 +5,10 @@ import {
   parseAgentWindowNameSlot,
 } from '@core/features/conversations/api/agent-window-names';
 import {
+  defaultTitleAvoidance,
   formatConversationTitleForDisplay,
   nextDefaultConversationTitle,
+  setDefaultTitleAvoidance,
 } from '@core/features/conversations/api/browser/conversation-title-utils';
 
 describe('nextDefaultConversationTitle', () => {
@@ -38,6 +40,31 @@ describe('nextDefaultConversationTitle', () => {
     const all = AGENT_WINDOW_NAMES.map((title) => ({ title }));
     expect(nextDefaultConversationTitle(all)).toBe('Atlas 2');
     expect(nextDefaultConversationTitle([...all, { title: 'Atlas 2' }])).toBe('Bravo 2');
+  });
+
+  it('skips names to avoid while other words are free', () => {
+    expect(nextDefaultConversationTitle([], ['Atlas', 'Bravo'])).toBe('Cedar');
+    expect(nextDefaultConversationTitle([{ title: 'Cedar' }], ['Atlas', 'Bravo'])).toBe('Delta');
+  });
+
+  it('reuses avoided names in the given order once the roster is exhausted', () => {
+    const rest = AGENT_WINDOW_NAMES.filter((name) => name !== 'Tango' && name !== 'Umber').map(
+      (title) => ({ title })
+    );
+    expect(nextDefaultConversationTitle(rest, ['Umber', 'Tango'])).toBe('Umber');
+    expect(nextDefaultConversationTitle([...rest, { title: 'Umber' }], ['Umber', 'Tango'])).toBe(
+      'Tango'
+    );
+    const all = AGENT_WINDOW_NAMES.map((title) => ({ title }));
+    expect(nextDefaultConversationTitle(all, ['Atlas 2'])).toBe('Bravo 2');
+  });
+
+  it('reads names to avoid from the registered source', () => {
+    expect(defaultTitleAvoidance()).toEqual([]);
+    const stop = setDefaultTitleAvoidance(() => ['Atlas']);
+    expect(nextDefaultConversationTitle([], defaultTitleAvoidance())).toBe('Bravo');
+    stop();
+    expect(defaultTitleAvoidance()).toEqual([]);
   });
 });
 

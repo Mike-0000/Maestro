@@ -102,6 +102,20 @@ describe('canvasBoardSchema', () => {
     expect(canvasBoardSchema.safeParse(badMode).status).not.toBe('ok');
   });
 
+  it('loads v5 boards with or without retired spoken names', () => {
+    const v5 = { ...v2, ...v4Defaults, version: '5', mode: 'classic', browsers: {} };
+    // Saved before retired names were kept: loads as is, with no record of any.
+    const parsed = canvasBoardSchema.safeParse(v5);
+    expect(parsed).toEqual({ status: 'ok', data: v5 });
+    const withRetired = {
+      ...v5,
+      retiredSpokenNames: { Tango: { at: 1_000, conversationId: 'c1' } },
+    };
+    expect(canvasBoardSchema.safeParse(withRetired)).toEqual({ status: 'ok', data: withRetired });
+    const bad = { ...v5, retiredSpokenNames: { Tango: 5 } };
+    expect(canvasBoardSchema.safeParse(bad).status).not.toBe('ok');
+  });
+
   it('keeps v3 browsers', () => {
     const v3 = {
       ...v2,

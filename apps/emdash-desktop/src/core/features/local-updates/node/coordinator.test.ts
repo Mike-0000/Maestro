@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { afterEach, describe, expect, it } from 'vitest';
 import { REQUIRED_BUILD_CHECKS } from './coordinator/build-validation.mjs';
-import { createCoordinator } from './coordinator/coordinator.mjs';
+import { createCoordinator, probeRepositoryPath } from './coordinator/coordinator.mjs';
 import { acquireDispatchLease } from './coordinator/install-target-gate.mjs';
 
 const exec = promisify(execFile);
@@ -826,3 +826,64 @@ describe(
     });
   }
 );
+
+describe('repository folders that do not answer', () => {
+  it('fails fast without starting Git when the folder probe times out, then retries later', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'chorus-unreachable-'));
+    temporaryDirectories.push(root);
+    let time = 0;
+    const gitCalls: string[] = [];
+    const probes: string[] = [];
+    const counted = createCoordinator({
+      stateRoot: join(root, 'state'),
+      now: () => time,
+      git: async (cwd) => {
+        gitCalls.push(cwd);
+        throw new Error('git should not run');
+      },
+      // An offline share: stat never settles, so only the probe timeout ends the wait.
+      probePath: (path) => {
+        probes.push(path);
+        return probeRepositoryPath(path, 20, () => new Promise(() => {}));
+      },
+    });
+    const sharePath = join(root, 'offline-share');
+
+    await expect(counted.status(sharePath)).rejects.toMatchObject({
+      code: 'REPOSITORY_UNAVAILABLE',
+    });
+    await expect(counted.status(sharePath)).rejects.toMatchObject({
+      code: 'REPOSITORY_UNAVAILABLE',
+    });
+    expect(probes).toHaveLength(1);
+    expect(gitCalls).toEqual([]);
+
+    time = 60_000;
+    await expect(counted.status(sharePath)).rejects.toThrow('unavailable');
+    expect(probes).toHaveLength(2);
+  });
+
+  it('rejects a missing folder without starting Git', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'chorus-missing-'));
+    temporaryDirectories.push(root);
+    const gitCalls: string[] = [];
+    const counted = createCoordinator({
+      stateRoot: join(root, 'state'),
+      git: async (cwd) => {
+        gitCalls.push(cwd);
+        return '';
+      },
+    });
+
+    await expect(counted.status(join(root, 'gone'))).rejects.toMatchObject({
+      code: 'REPOSITORY_UNAVAILABLE',
+    });
+    expect(gitCalls).toEqual([]);
+  });
+
+  it('resolves for a folder that answers', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'chorus-probe-'));
+    temporaryDirectories.push(root);
+    await expect(probeRepositoryPath(root)).resolves.toBeUndefined();
+  });
+});

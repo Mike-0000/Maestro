@@ -152,7 +152,9 @@ export function spawnPeers(
 export function toRosterAgent(canvas: CanvasStore, entry: AgentTileEntry): RosterAgent {
   const name = canvas.spokenName(entry.conversationId);
   const title = otherTitle(canvas, entry);
-  const formerly = formerNames(canvas, entry);
+  // The roster's other names only resolve what is said; the title's lead ("LAND") is one of them.
+  const alias = titleAlias(canvas, entry);
+  const formerly = [...formerNames(canvas, entry), ...(alias ? [alias] : [])];
   const createdAt = epoch(entry.createdAt);
   const agent: RosterAgent = {
     id: entry.conversationId,
@@ -192,6 +194,31 @@ function isSoleName(canvas: CanvasStore, entry: AgentTileEntry, label: string): 
 function otherTitle(canvas: CanvasStore, entry: AgentTileEntry): string | undefined {
   const title = entry.conversationTitle.trim();
   return isSoleName(canvas, entry, title) ? title : undefined;
+}
+
+/** The part of a title before its colon: "LAND" for "LAND: Add social features". */
+function titlePrefix(title: string): string | undefined {
+  const colon = title.indexOf(':');
+  if (colon <= 0) return undefined;
+  const prefix = title.slice(0, colon).trim();
+  return prefix && prefix.length <= 40 ? prefix : undefined;
+}
+
+/**
+ * The part of the conversation's title before a colon, when it names this agent alone: agents
+ * call another by it ("relay the note to LAND" for "LAND: Add social features"). Undefined when
+ * the title has no such part, or when it is the agent's own name, or could mean another agent.
+ */
+export function titleAlias(canvas: CanvasStore, entry: AgentTileEntry): string | undefined {
+  const prefix = titlePrefix(entry.conversationTitle.trim());
+  if (!prefix || !isSoleName(canvas, entry, prefix)) return undefined;
+  const key = normalizeSpoken(prefix);
+  const shared = canvas.agentEntries.some((other) => {
+    if (other.conversationId === entry.conversationId) return false;
+    const theirs = titlePrefix(other.conversationTitle.trim());
+    return theirs !== undefined && normalizeSpoken(theirs) === key;
+  });
+  return shared ? undefined : prefix;
 }
 
 /** Names the agent was renamed from this session that still mean it and nobody else. */

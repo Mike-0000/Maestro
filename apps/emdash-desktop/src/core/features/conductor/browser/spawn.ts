@@ -1,5 +1,8 @@
 import { getAgentsClient } from '@core/features/agents/api/browser/client';
-import { nextDefaultConversationTitle } from '@core/features/conversations/api/browser/conversation-title-utils';
+import {
+  defaultTitleAvoidance,
+  nextDefaultConversationTitle,
+} from '@core/features/conversations/api/browser/conversation-title-utils';
 import { conversationRegistry } from '@core/features/conversations/api/browser/stores/conversation-registry';
 import { PROJECT_LIVE_ACCESS_REQUIRED_MESSAGE } from '@core/features/projects/api/attachments';
 import {
@@ -203,7 +206,7 @@ export async function spawnAgentTask(request: SpawnRequest): Promise<SpawnResult
       initialConversation: {
         id: conversationId,
         provider: agent.id,
-        title: request.title ?? nextDefaultConversationTitle([]),
+        title: request.title ?? nextDefaultConversationTitle([], defaultTitleAvoidance()),
         autoApprove: false,
         type: 'pty',
         ...(prompt && canDeliverPrompt ? { initialPrompt: prompt } : {}),
@@ -281,7 +284,8 @@ export async function addAgentChat(request: AddChatRequest): Promise<AddChatResu
   const title =
     request.title?.trim() ||
     nextDefaultConversationTitle(
-      Array.from(manager.conversations.values(), (conversation) => conversation.data)
+      Array.from(manager.conversations.values(), (conversation) => conversation.data),
+      defaultTitleAvoidance()
     );
   await manager.createConversation({
     id,

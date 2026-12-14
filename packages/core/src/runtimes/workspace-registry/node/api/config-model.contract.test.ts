@@ -16,6 +16,7 @@ import { ScriptsRuntime } from '#runtimes/scripts/node/runtime';
 // oxlint-disable-next-line emdash/core-module-boundaries -- see above
 import { ChildProcessPtySpawner } from '#runtimes/scripts/node/script-test-support';
 import { workspaceRegistryContract } from '#runtimes/workspace-registry/api';
+import { readWorkspaceConfig } from '#runtimes/workspace-registry/node/config-model';
 import {
   workspaceRegistryStore,
   type WorkspaceRegistryDb,
@@ -182,6 +183,63 @@ describe('workspace registry config live model', () => {
     expect((await listRecords())['ws-booted']).toMatchObject({
       observedStatus: 'present',
       config: { scripts: { setup: true }, parseError: false },
+    });
+  });
+
+  it('answers a project while another project config read hangs, and recovers it later', async () => {
+    const fastPath = path.join(root, 'fast');
+    const slowPath = path.join(root, 'slow');
+    await fs.mkdir(fastPath, { recursive: true });
+    await fs.mkdir(slowPath, { recursive: true });
+    await writeConfig(fastPath, { scripts: { setup: 'fast setup' } });
+    await writeConfig(slowPath, { scripts: { setup: 'slow setup' } });
+    for (const [workspaceId, workspacePath] of [
+      ['ws-fast', fastPath],
+      ['ws-slow', slowPath],
+    ]) {
+      expect(
+        (await wire.client.createWorkspace({ workspaceId, path: workspacePath })).success
+      ).toBe(true);
+    }
+
+    // Reboot with the slow workspace's read held, like an offline network share.
+    let releaseSlow: () => void = () => {};
+    const slowGate = new Promise<void>((resolve) => {
+      releaseSlow = resolve;
+    });
+    wire.dispose();
+    runtime.dispose();
+    runtime = new WorkspaceRegistryRuntime({
+      attachments: new LocalAttachmentStore(path.join(root, 'attachments')),
+      handle,
+      clock,
+      scripts: scriptsWire.client,
+      configReadWaitMs: 1_500,
+      readConfig: async (workspacePath) => {
+        if (path.resolve(workspacePath) === path.resolve(slowPath)) await slowGate;
+        return readWorkspaceConfig(workspacePath);
+      },
+    });
+    wire = createTestWire(workspaceRegistryContract, createWorkspaceRegistryController(runtime));
+
+    const started = Date.now();
+    const fast = await wire.client.getProjectConfig({ workspaceId: 'ws-fast' });
+    expect(Date.now() - started).toBeLessThan(1_000);
+    expect(fast).toMatchObject({
+      success: true,
+      data: { resolved: { setup: { value: 'fast setup', from: 'team' } } },
+    });
+
+    // The held project still answers once the wait runs out, without its team layer yet.
+    const waiting = await wire.client.getProjectConfig({ workspaceId: 'ws-slow' });
+    expect(waiting.success).toBe(true);
+    if (waiting.success) expect(waiting.data.resolved.setup?.value).toBeUndefined();
+
+    releaseSlow();
+    const recovered = await wire.client.getProjectConfig({ workspaceId: 'ws-slow' });
+    expect(recovered).toMatchObject({
+      success: true,
+      data: { resolved: { setup: { value: 'slow setup', from: 'team' } } },
     });
   });
 

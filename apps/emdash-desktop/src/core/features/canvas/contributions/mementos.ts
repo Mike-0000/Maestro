@@ -188,6 +188,14 @@ const canvasBoardV5Schema = canvasBoardV4Schema.extend({
    * until a document is opened.
    */
   docs: z.record(z.string(), canvasDocSchema).optional(),
+  /**
+   * Spoken names of agents that left recently, keyed by name: when, and which conversation held
+   * it. Kept from new agents for a while so nothing meant for the old agent reaches a newcomer.
+   * Absent on boards saved before it existed.
+   */
+  retiredSpokenNames: z
+    .record(z.string(), z.object({ at: z.number(), conversationId: z.string() }))
+    .optional(),
 });
 
 export const DEFAULT_LAYOUT_SETTINGS = {

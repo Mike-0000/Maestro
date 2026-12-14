@@ -18,7 +18,10 @@ import {
   OmpAccountSelect,
   useOmpAccountPicker,
 } from '@core/features/claude-accounts/contributions/browser/omp-account-picker';
-import { nextDefaultConversationTitle } from '@core/features/conversations/api/browser/conversation-title-utils';
+import {
+  defaultTitleAvoidance,
+  nextDefaultConversationTitle,
+} from '@core/features/conversations/api/browser/conversation-title-utils';
 import { conversationRegistry } from '@core/features/conversations/api/browser/stores/conversation-registry';
 import { useEffectiveProvider } from '@core/features/conversations/api/browser/use-effective-provider';
 import { providerPreferencesMemento } from '@core/features/conversations/contributions/mementos';
@@ -105,7 +108,8 @@ export const CreateConversationModal = observer(function CreateConversationModal
   const skipPermissions =
     showAutoApproveToggle && (autoApproveOverride ?? taskSettings.autoApproveByDefault);
   const title = nextDefaultConversationTitle(
-    Array.from(conversationMgr?.conversations.values() ?? [], (conversation) => conversation.data)
+    Array.from(conversationMgr?.conversations.values() ?? [], (conversation) => conversation.data),
+    defaultTitleAvoidance()
   );
 
   const handleProviderChange = useCallback(

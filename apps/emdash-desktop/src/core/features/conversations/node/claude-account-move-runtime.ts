@@ -4,10 +4,11 @@ import {
   LOCAL_HOST_REF,
   type SerializedHostRef,
 } from '@emdash/core/primitives/host/api';
-import type { TuiSessionState } from '@emdash/core/runtimes/tui-agents/api';
+import type { TuiAgentState, TuiSessionState } from '@emdash/core/runtimes/tui-agents/api';
 import { err, ok, type Result } from '@emdash/shared';
 import type { Logger } from '@emdash/shared/logger';
 import { and, eq } from 'drizzle-orm';
+import { getPlugin } from '@core/features/agents/api/node/plugin-registry';
 import type { CodexAccountLaunchResolver } from '@core/features/claude-accounts/api/node/codex-launch';
 import type { ClaudeAccountLaunchResolver } from '@core/features/claude-accounts/api/node/launch';
 import type { OmpAccountLaunchResolver } from '@core/features/claude-accounts/api/node/omp-launch';
@@ -48,6 +49,7 @@ import {
   type ClaudeMoveConversation,
   type ClaudeSessionRestartMode,
   type LinkedClaudeMoveConversation,
+  type PromptDelivery,
 } from './claude-account-move';
 import { conversationWireEvents } from './event-host';
 import { resolveConversationHostClient } from './host-mutation';
@@ -66,6 +68,8 @@ export const RESUME_TIMEOUT_MS = 30_000;
 const RESUME_POLL_MS = 250;
 /** Between typing a prompt into a terminal agent and pressing Enter. */
 const SUBMIT_DELAY_MS = 150;
+/** Longest wait, after Enter, for a terminal agent to show it took the prompt. */
+export const PROMPT_RECEIPT_TIMEOUT_MS = 15_000;
 /**
  * After stopping a terminal session outside Windows: the runtime ends its tmux session in the
  * background, and a resume that found it still there would attach to the old process.
@@ -121,6 +125,11 @@ type MoveRuntimeProvider<L extends AccountLaunch> = {
   accounts: { prepare(launch: L): Promise<void> } & ClaudeAccountMovePorts['accounts'];
   /** The extra account the resolved launch runs under; undefined for the primary account. */
   launchOf(target: ConversationRuntimeTarget): L | undefined;
+  /**
+   * Whether a (re)started terminal session counts as ready only once the agent reported it
+   * through its session-start hook. Claude Code reports it when it has loaded, resumes included.
+   */
+  awaitsSessionReport: boolean;
 };
 
 /** The mover against the real conversation index, terminal runtime and chat runtime. */
@@ -132,6 +141,7 @@ export function createClaudeAccountMoveRuntime(
       provider: CLAUDE_ACCOUNT_MOVE_PROVIDER,
       accounts: options.claudeAccounts,
       launchOf: (target) => target.claudeAccount,
+      awaitsSessionReport: true,
     })
   );
 }
@@ -148,6 +158,8 @@ export function createCodexAccountMoveRuntime(
       provider: CODEX_ACCOUNT_MOVE_PROVIDER,
       accounts: options.codexAccounts,
       launchOf: (target) => target.codexAccount,
+      // When Codex runs its SessionStart hook is not pinned down; quiet output decides.
+      awaitsSessionReport: false,
     })
   );
 }
@@ -166,6 +178,7 @@ export function createOmpAccountMoveRuntime(
       provider: OMP_ACCOUNT_MOVE_PROVIDER,
       accounts: options.ompAccounts,
       launchOf: (target) => target.ompAccount,
+      awaitsSessionReport: false,
     })
   );
 }
@@ -214,7 +227,7 @@ type SessionPort = {
   sendPrompt(
     conversation: LinkedClaudeMoveConversation,
     text: string
-  ): Promise<Result<void, string>>;
+  ): Promise<Result<PromptDelivery, string>>;
 };
 
 async function loadConversation<L extends AccountLaunch>(
@@ -325,9 +338,23 @@ export async function waitForTerminalSession(
   read: () => Promise<TuiSessionState | undefined>,
   resuming: boolean,
   clock: { now(): number; sleep(ms: number): Promise<void> },
-  agentName = 'Claude Code'
+  agentName = 'Claude Code',
+  ready: {
+    /**
+     * For an agent that reports its session through a session-start hook (Claude Code): wait
+     * for a report other than `previousReportAt`, the one the session state held before the
+     * restart. Quiet output alone does not show a resume has loaded: Claude Code can sit silent
+     * for many seconds before it reads input.
+     */
+    awaitSessionReport?: boolean;
+    previousReportAt?: number;
+  } = {}
 ): Promise<Result<void, string>> {
   const startedAt = clock.now();
+  // Output quiet is timed on this clock, from when the runtime's figure last moved: the
+  // runtime's own timestamps may come from a host whose clock differs.
+  let seenOutputAt: number | undefined;
+  let outputMovedAt = startedAt;
   for (;;) {
     const state = await read();
     const elapsed = clock.now() - startedAt;
@@ -335,9 +362,16 @@ export async function waitForTerminalSession(
       return err(`${agentName} could not find the saved session under the new account`);
     }
     if (state?.status === 'exited') return err('The session exited right after starting');
-    if (state?.status === 'running' && elapsed >= RESUME_SETTLE_MS) {
-      const quietFor = clock.now() - (state.lastOutputAt ?? state.startedAt);
-      if (quietFor >= RESUME_QUIET_MS) return ok();
+    if (state?.lastOutputAt !== seenOutputAt) {
+      seenOutputAt = state?.lastOutputAt;
+      outputMovedAt = clock.now();
+    }
+    const reported =
+      !ready.awaitSessionReport ||
+      (state?.sessionReportedAt !== undefined &&
+        state.sessionReportedAt !== ready.previousReportAt);
+    if (state?.status === 'running' && elapsed >= RESUME_SETTLE_MS && reported) {
+      if (clock.now() - outputMovedAt >= RESUME_QUIET_MS) return ok();
     }
     if (elapsed >= RESUME_TIMEOUT_MS) {
       // Still drawing after the timeout, but running and not replaced: it did resume.
@@ -347,6 +381,57 @@ export async function waitForTerminalSession(
     }
     await clock.sleep(RESUME_POLL_MS);
   }
+}
+
+/**
+ * Waits for the agent to show that it took a submitted prompt: one of its own hooks moving it
+ * into a turn (Claude Code's UserPromptSubmit), or ending or failing one, after `before`, the
+ * agent state read just before Enter. Compared with that state rather than a time, so a host
+ * whose clock differs cannot hide or fake the sign. The state Maestro sets itself on Enter
+ * (`source: 'input'`) proves nothing: Enter reaches the terminal whether or not the agent reads
+ * it. False when no such sign came in time.
+ */
+export async function waitForPromptReceipt(
+  read: () => Promise<TuiAgentState | undefined>,
+  before: TuiAgentState | undefined,
+  clock: { now(): number; sleep(ms: number): Promise<void> }
+): Promise<boolean> {
+  const startedAt = clock.now();
+  for (;;) {
+    const state = await read();
+    if (state && showsPromptTaken(state, before)) return true;
+    if (clock.now() - startedAt >= PROMPT_RECEIPT_TIMEOUT_MS) return false;
+    await clock.sleep(RESUME_POLL_MS);
+  }
+}
+
+/** True for an agent whose hooks report a submitted prompt (its `start` event). */
+export function reportsPromptStart(providerId: string): boolean {
+  try {
+    const hooks = getPlugin(providerId).capabilities.hooks;
+    return hooks.kind !== 'none' && hooks.supportedEvents.includes('start');
+  } catch {
+    return false;
+  }
+}
+
+/** The runtime publishes a new state object only on a change, stamped on its own clock. */
+function changedSince(state: TuiAgentState, before: TuiAgentState | undefined): boolean {
+  if (!before) return true;
+  return (
+    state.updatedAt !== before.updatedAt ||
+    state.status !== before.status ||
+    state.source !== before.source
+  );
+}
+
+function showsPromptTaken(state: TuiAgentState, before: TuiAgentState | undefined): boolean {
+  if (state.source !== 'hook' || !changedSince(state, before)) return false;
+  if (state.status === 'working' || state.status === 'completed' || state.status === 'error') {
+    return true;
+  }
+  // A permission prompt comes from a turn; the idle reminder only says it waits for input.
+  return state.status === 'awaiting-input' && state.notificationType !== 'idle_prompt';
 }
 
 /** Terminal (PTY) sessions: stopped and resumed through the task's conversation provider. */
@@ -399,6 +484,8 @@ function terminalSessions<L extends AccountLaunch>(
       const task = options.taskSessions.getTask(conversation.taskId);
       if (!task) return err('The task is not open');
       try {
+        // The session-start report the state holds now belongs to the process being replaced.
+        const before = await sessionState(conversation).catch(() => undefined);
         if (mode === 'restart' || mode === 'stop') {
           await task.conversations.stopSession(conversation.conversationId);
           if (platform !== 'win32') await sleep(TMUX_STOP_GRACE_MS);
@@ -425,7 +512,11 @@ function terminalSessions<L extends AccountLaunch>(
           () => sessionState(conversation).catch(() => undefined),
           resuming,
           { now, sleep },
-          context.provider.agentName
+          context.provider.agentName,
+          // A session another start brought up may have reported before this launch.
+          context.awaitsSessionReport && started.outcome !== 'attached'
+            ? { awaitSessionReport: true, previousReportAt: before?.sessionReportedAt }
+            : {}
         );
       } catch (error) {
         return err(errorMessage(error));
@@ -445,12 +536,29 @@ function terminalSessions<L extends AccountLaunch>(
         conversation.projectId,
         conversation.taskId
       );
+      const agentState = async () => {
+        const snapshot = await client.data.tuiAgents.agentStates
+          .state(undefined, 'list')
+          .snapshot();
+        return snapshot.data[conversationId];
+      };
+      // Only an agent whose hooks report a submitted prompt can show it took one.
+      const confirmable = reportsPromptStart(conversation.providerId);
+      const before = confirmable ? await agentState().catch(() => undefined) : undefined;
       try {
         const entered = await client.data.tuiAgents.sendInput({ conversationId, data: '\r' });
-        return entered.success ? ok() : err(entered.error.type);
+        if (!entered.success) return err(entered.error.type);
       } finally {
         release?.();
       }
+      if (!confirmable) return ok('unconfirmed');
+      // Written to the terminal is not read by the agent: a session still loading drops it.
+      const received = await waitForPromptReceipt(
+        () => agentState().catch(() => undefined),
+        before,
+        { now, sleep }
+      );
+      return ok(received ? 'confirmed' : 'unconfirmed');
     },
   };
 }
@@ -542,7 +650,8 @@ function chatSessions<L extends AccountLaunch>(
           },
           { timeoutMs: 0 }
         );
-        return sent.success ? ok() : err(sent.error.message ?? sent.error.type);
+        // The chat runtime accepted the prompt into the session's protocol: it reached the agent.
+        return sent.success ? ok('confirmed' as const) : err(sent.error.message ?? sent.error.type);
       } finally {
         release?.();
       }

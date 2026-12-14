@@ -18,6 +18,7 @@ import type {
   MoveClaudeAccountInput,
   MoveClaudeAccountResult,
   MoveCodexAccountError,
+  MoveFollowUpDelivery,
   MoveOmpAccountError,
 } from '@core/features/conversations/api/claude-account-move';
 
@@ -120,6 +121,9 @@ export type LinkedClaudeMoveConversation = ClaudeMoveConversation & {
   taskId: string;
 };
 
+/** How far a submitted follow-up got: taken by the agent, or only submitted to it. */
+export type PromptDelivery = 'confirmed' | 'unconfirmed';
+
 export type ClaudeAccountMovePorts = {
   load(conversationId: string): Promise<ClaudeMoveConversation | null>;
   accounts: {
@@ -153,10 +157,14 @@ export type ClaudeAccountMovePorts = {
       accountId: string,
       mode: ClaudeSessionRestartMode
     ): Promise<Result<void, string>>;
+    /**
+     * Types the prompt into the session and submits it. `confirmed` once the agent showed it
+     * took it; `unconfirmed` when it was submitted but the agent showed nothing in time.
+     */
     sendPrompt(
       conversation: LinkedClaudeMoveConversation,
       text: string
-    ): Promise<Result<void, string>>;
+    ): Promise<Result<PromptDelivery, string>>;
   };
   onMoved?(moved: ClaudeAccountMoved): void;
   logger: Pick<Logger, 'info' | 'warn'>;
@@ -260,10 +268,9 @@ export class ClaudeAccountMover<E extends AnyMoveAccountError = MoveClaudeAccoun
       return err(await this.restore(linked, fromAccountId, restoreMode, restarted.error));
     }
 
-    let followUpSent = false;
+    let followUpDelivery: MoveFollowUpDelivery = followUp ? 'failed' : 'none';
     if (followUp && mode !== 'refresh') {
       const sent = await this.ports.session.sendPrompt(linked, followUp);
-      followUpSent = sent.success;
       if (!sent.success) {
         this.ports.logger.warn(
           `${this.provider.logPrefix}: the follow-up after a move did not reach the agent`,
@@ -272,6 +279,14 @@ export class ClaudeAccountMover<E extends AnyMoveAccountError = MoveClaudeAccoun
             error: sent.error,
           }
         );
+      } else if (sent.data === 'unconfirmed') {
+        followUpDelivery = 'typed-unconfirmed';
+        this.ports.logger.warn(
+          `${this.provider.logPrefix}: the agent did not show it took the follow-up after a move`,
+          { conversationId }
+        );
+      } else {
+        followUpDelivery = 'confirmed';
       }
     }
 
@@ -295,7 +310,7 @@ export class ClaudeAccountMover<E extends AnyMoveAccountError = MoveClaudeAccoun
       fromAccountId,
       toAccountId: target.id,
       restarted: mode !== 'refresh',
-      followUpSent,
+      followUp: followUpDelivery,
     });
   }
 

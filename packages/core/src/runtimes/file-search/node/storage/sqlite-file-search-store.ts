@@ -22,6 +22,9 @@ import type { FileSearchDb } from './store';
 
 type RootRow = typeof registeredRoots.$inferSelect;
 
+/** Rows per multi-row INSERT: 5 bound variables each, well under SQLite's variable limit. */
+const INSERT_CHUNK_ROWS = 1_000;
+
 type PathRow = {
   relativePath: string;
   kind: string;
@@ -269,23 +272,28 @@ export class SqliteFileSearchStore implements RootCatalogStore, PathIndexStore {
     generation: number,
     entries: readonly PathIndexEntry[]
   ): void {
-    if (entries.length === 0) return;
-    this.handle.db
-      .insert(pathEntries)
-      .values(
-        entries.map((entry) => ({
-          rootId,
-          generation,
-          relativePath: entry.path,
-          name: portableRelativePathBasename(entry.path),
-          kind: entry.kind,
-        }))
-      )
-      .onConflictDoUpdate({
-        target: [pathEntries.rootId, pathEntries.generation, pathEntries.relativePath],
-        set: { name: sql`excluded.name`, kind: sql`excluded.kind` },
-      })
-      .run();
+    // Callers run this inside a transaction; chunking keeps each multi-row INSERT under
+    // SQLite's bound-variable limit (SQLITE_MAX_VARIABLE_NUMBER, 32,766 by default) no matter
+    // how many entries a build batch or replace-subtree patch carries.
+    for (let start = 0; start < entries.length; start += INSERT_CHUNK_ROWS) {
+      const chunk = entries.slice(start, start + INSERT_CHUNK_ROWS);
+      this.handle.db
+        .insert(pathEntries)
+        .values(
+          chunk.map((entry) => ({
+            rootId,
+            generation,
+            relativePath: entry.path,
+            name: portableRelativePathBasename(entry.path),
+            kind: entry.kind,
+          }))
+        )
+        .onConflictDoUpdate({
+          target: [pathEntries.rootId, pathEntries.generation, pathEntries.relativePath],
+          set: { name: sql`excluded.name`, kind: sql`excluded.kind` },
+        })
+        .run();
+    }
   }
 
   private deleteSubtree(rootId: number, generation: number, subtree: PortableRelativePath): void {

@@ -41,6 +41,8 @@ vi.mock('@core/primitives/logging/browser/logger', () => ({
 }));
 
 const MINUTE = 60_000;
+/** How long a freed name is kept from newcomers. */
+const RETIRED = 12 * 60 * MINUTE;
 
 function memento(initial: CanvasBoardState): MementoHandle<CanvasBoardState> {
   const box = observable.box(initial, { deep: false });
@@ -278,8 +280,24 @@ describe('when a name is free again', () => {
     // Straight away the archive could still be refused and undone.
     expect(store.claimSpokenName('soon')).toBe('Cedar');
     vi.advanceTimersByTime(MINUTE);
-    expect(store.claimSpokenName('later')).toBe('Atlas');
-    expect(store.state.spokenNames).toEqual({ b: 'Bravo', soon: 'Cedar', later: 'Atlas' });
+    // Freed, but kept from newcomers: requests and commands may still name the agent that left.
+    expect(store.claimSpokenName('later')).toBe('Delta');
+    expect(store.state.spokenNames).toEqual({ b: 'Bravo', soon: 'Cedar', later: 'Delta' });
+    expect(Object.keys(store.state.retiredSpokenNames ?? {})).toEqual(['Atlas']);
+    vi.advanceTimersByTime(RETIRED);
+    expect(store.claimSpokenName('much later')).toBe('Atlas');
+    expect(store.state.retiredSpokenNames).toEqual({});
+    store.dispose();
+  });
+
+  it('hands a freed name to a newcomer once every other word is in use', () => {
+    const { store, addAgent, archive } = world();
+    addAgent('gone');
+    archive('gone');
+    vi.advanceTimersByTime(MINUTE);
+    for (let i = 1; i < 26; i++) store.claimSpokenName(`n${i}`);
+    expect(Object.values(store.state.spokenNames)).not.toContain('Atlas');
+    expect(store.claimSpokenName('last')).toBe('Atlas');
     store.dispose();
   });
 
@@ -292,7 +310,9 @@ describe('when a name is free again', () => {
     removeConversation('b');
     expect(store.claimSpokenName('soon')).toBe('Delta');
     vi.advanceTimersByTime(MINUTE);
-    expect([store.claimSpokenName('x'), store.claimSpokenName('y')]).toEqual(['Atlas', 'Bravo']);
+    expect([store.claimSpokenName('x'), store.claimSpokenName('y')]).toEqual(['Echo', 'Falcon']);
+    vi.advanceTimersByTime(RETIRED);
+    expect([store.claimSpokenName('v'), store.claimSpokenName('w')]).toEqual(['Atlas', 'Bravo']);
     store.dispose();
   });
 
@@ -323,7 +343,8 @@ describe('when a name is free again', () => {
       { id: 'keep', title: 'Cedar 2' },
     ]);
     addAgent('fresh');
-    expect(names()).toEqual({ keep: 'Cedar 2', fresh: 'Atlas' });
+    // When they left is not known: their names are kept from newcomers from now on.
+    expect(names()).toEqual({ keep: 'Cedar 2', fresh: 'Delta' });
     expect(Object.keys(store.state.spokenNames).sort()).toEqual(['fresh', 'keep']);
     store.dispose();
   });
@@ -337,7 +358,7 @@ describe('when a name is free again', () => {
     expect(store.claimSpokenName('early')).toBe('Delta');
     finishLoading();
     addAgent('fresh');
-    expect(names()).toEqual({ here: 'Cedar', fresh: 'Atlas' });
+    expect(names()).toEqual({ here: 'Cedar', fresh: 'Echo' });
     expect(Object.keys(store.state.spokenNames).sort()).toEqual(['early', 'fresh', 'here']);
     // Freed from long ago: nobody the developer could still be talking to.
     expect(store.departedNames).toEqual([]);
@@ -355,7 +376,9 @@ describe('when a name is free again', () => {
     finishLoading();
     expect(store.claimSpokenName('new')).toBe('Delta');
     setListLoaded('slow', true);
-    expect(store.claimSpokenName('next')).toBe('Atlas');
+    // Freed now, and kept from newcomers for a while.
+    expect(store.claimSpokenName('next')).toBe('Echo');
+    expect(Object.keys(store.state.retiredSpokenNames ?? {})).toEqual(['Atlas']);
     expect(names()).toEqual({ quick: 'Bravo', slow: 'Cedar' });
     store.dispose();
   });
@@ -368,7 +391,8 @@ describe('when a name is free again', () => {
     expect(store.claimSpokenName('one')).toBe('Bravo');
     // The project is removed from the app: now nothing can hold the name.
     runInAction(() => projects.delete('p2'));
-    expect(store.claimSpokenName('two')).toBe('Atlas');
+    expect(store.claimSpokenName('two')).toBe('Cedar');
+    expect(Object.keys(store.state.retiredSpokenNames ?? {})).toEqual(['Atlas']);
     store.dispose();
   });
 
@@ -408,10 +432,27 @@ describe('when a name is free again', () => {
     archive('first');
     vi.advanceTimersByTime(MINUTE);
     addAgent('second');
-    expect(names()).toEqual({ other: 'Bravo', second: 'Atlas' });
-    // Its name went to "second" while it was away: the one already here keeps it.
+    // A newcomer does not get the name of the agent that just left...
+    expect(names()).toEqual({ other: 'Bravo', second: 'Cedar' });
+    // ...which takes it back when it returns.
     unarchive('first');
-    expect(names()).toEqual({ first: 'Cedar', other: 'Bravo', second: 'Atlas' });
+    expect(names()).toEqual({ first: 'Atlas', other: 'Bravo', second: 'Cedar' });
+    expect(store.state.retiredSpokenNames).toEqual({});
+    archive('first');
+    vi.advanceTimersByTime(MINUTE);
+    addAgent('third');
+    vi.advanceTimersByTime(RETIRED);
+    addAgent('fourth');
+    expect(names()).toEqual({ other: 'Bravo', second: 'Cedar', third: 'Delta', fourth: 'Atlas' });
+    // Its name went to "fourth" while it was away: the one already here keeps it.
+    unarchive('first');
+    expect(names()).toEqual({
+      first: 'Echo',
+      other: 'Bravo',
+      second: 'Cedar',
+      third: 'Delta',
+      fourth: 'Atlas',
+    });
     store.dispose();
   });
 
@@ -435,10 +476,10 @@ describe('when a name is free again', () => {
     addAgent('only');
     removeTask('only');
     vi.advanceTimersByTime(MINUTE);
-    expect(store.claimSpokenName('next')).toBe('Atlas');
-    addAgent('again', 'Bravo');
+    expect(store.claimSpokenName('next')).toBe('Bravo');
+    addAgent('again', 'Cedar');
     runInAction(() => projects.delete('p1'));
-    expect(store.departedNames).toContain('Bravo');
+    expect(store.departedNames).toContain('Cedar');
     store.dispose();
   });
 

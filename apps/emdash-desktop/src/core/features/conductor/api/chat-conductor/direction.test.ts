@@ -79,7 +79,7 @@ describe("the conductor's mark", () => {
       '❯ Publish this, go with your recommendations',
       '❯ [Pasted text #1 +4 lines]',
     ].join('\n');
-    const labels = { sent: '[mine]', maestro: '[maestro]', other: '[theirs]' };
+    const labels = { sent: '[mine]', maestro: '[maestro]', other: '[theirs]', unsent: '[unsent]' };
     expect(markInputLines(tail, [], labels).split('\n')).toEqual([
       `❯ ${CHAT_CONDUCTOR_MARK.slice(0, 70)} [mine]`,
       '❯ Publish this, go with your recommendations [theirs]',
@@ -91,9 +91,9 @@ describe("the conductor's mark", () => {
   it('knows its mark wrapped short by a narrow terminal, but not a few words of it', () => {
     expect(startsWithConductorMark(CHAT_CONDUCTOR_MARK.slice(0, 28))).toBe(true);
     expect(startsWithConductorMark(CHAT_CONDUCTOR_MARK.slice(0, 12))).toBe(false);
-    const labels = { sent: '[mine]', maestro: '[maestro]', other: '[theirs]' };
+    const labels = { sent: '[mine]', maestro: '[maestro]', other: '[theirs]', unsent: '[unsent]' };
     const wrapped = `❯ ${CHAT_CONDUCTOR_MARK.slice(0, 30)}`;
-    expect(markInputLines(wrapped, [], labels)).toBe(`${wrapped} [mine]`);
+    expect(markInputLines(`${wrapped}\n● On it.`, [], labels)).toBe(`${wrapped} [mine]\n● On it.`);
   });
 });
 

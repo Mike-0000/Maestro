@@ -121,7 +121,8 @@ export class TuiAgentStates {
     if (event.kind === 'ignore') return;
     this.hookCounts.set(conversationId, (this.hookCounts.get(conversationId) ?? 0) + 1);
     if (event.kind === 'session') {
-      this.setProviderSessionId(conversationId, event.providerSessionId);
+      // A session-start report: the agent is up, even when it resumed under the same id.
+      this.setProviderSessionId(conversationId, event.providerSessionId, this.now());
       return;
     }
     if (event.kind === 'subagent') {
@@ -409,11 +410,18 @@ export class TuiAgentStates {
     this.setStatus(conversationId, { providerId, status: 'working', source: 'input' });
   }
 
-  setProviderSessionId(conversationId: string, providerSessionId: string): void {
+  /** `reportedAt`: when the agent reported its session as started (a session-start hook). */
+  setProviderSessionId(
+    conversationId: string,
+    providerSessionId: string,
+    reportedAt?: number
+  ): void {
     let changed = false;
     produceCell(this.sessions.states.list, (draft) => {
       const session = draft[conversationId];
-      if (!session || session.sessionId === providerSessionId) return;
+      if (!session) return;
+      if (reportedAt !== undefined) session.sessionReportedAt = reportedAt;
+      if (session.sessionId === providerSessionId) return;
       session.sessionId = providerSessionId;
       changed = true;
     });
