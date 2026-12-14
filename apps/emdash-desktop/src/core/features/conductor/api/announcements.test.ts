@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import {
+  AnnouncedLedger,
+  announcedKey,
   announcementText,
+  ANNOUNCED_KEYS_MAX,
   batchSource,
   planNoticeSource,
   speaksRequestOutcome,
@@ -211,6 +214,91 @@ describe('speaksRequestOutcome', () => {
     ]) {
       expect(speaksRequestOutcome({ kind: 'ask_conductor', status: 'answered', words })).toBe(true);
     }
+  });
+
+  it('says a request that asks for the developer to be told, or is blocked', () => {
+    for (const request of [
+      'Question for you, the conductor: Please notify the developer that shutdown failed.',
+      'Question for you, the conductor: Can you let the developer know?',
+      'Question for you, the conductor: The shutdown is stuck.',
+      'Question for you, the conductor: I am blocked on the login.',
+    ]) {
+      expect(
+        speaksRequestOutcome({ kind: 'ask_conductor', status: 'answered', words: '', request })
+      ).toBe(true);
+    }
+    expect(
+      speaksRequestOutcome({
+        kind: 'ask_conductor',
+        status: 'answered',
+        words: '',
+        request: 'Question for you, the conductor: Tabs or spaces?',
+      })
+    ).toBe(false);
+  });
+});
+
+describe('AnnouncedLedger', () => {
+  const memory = () => {
+    let value: string | null = null;
+    return { read: () => value, write: (next: string) => (value = next) };
+  };
+  const done = { conversationId: 'c1', status: 'completed', notificationType: null };
+
+  it('remembers announced states across a restart while the agent stays in them', () => {
+    const storage = memory();
+    new AnnouncedLedger(storage).add(announcedKey(done));
+    const restarted = new AnnouncedLedger(storage);
+    expect(restarted.has(announcedKey(done))).toBe(true);
+    expect(restarted.has(announcedKey({ ...done, conversationId: 'c2' }))).toBe(false);
+    restarted.keepOnly('c1', announcedKey(done));
+    expect(restarted.has(announcedKey(done))).toBe(true);
+    restarted.keepOnly('c1', announcedKey({ ...done, status: 'working' }));
+    expect(new AnnouncedLedger(storage).has(announcedKey(done))).toBe(false);
+  });
+
+  it('forgets a state the agent left for any other, not only for working', () => {
+    const ledger = new AnnouncedLedger(memory());
+    const prompt = {
+      conversationId: 'c1',
+      status: 'awaiting-input',
+      notificationType: 'permission_prompt',
+    };
+    ledger.add(announcedKey(prompt));
+    // Interrupted to idle, then the same kind of prompt again: news again.
+    ledger.keepOnly('c1', announcedKey({ ...prompt, status: 'idle', notificationType: null }));
+    expect(ledger.has(announcedKey(prompt))).toBe(false);
+    // Another agent's state is untouched, and so is one whose id begins the same.
+    ledger.add('c1x|completed|');
+    ledger.add(announcedKey(prompt));
+    ledger.keepOnly('c1', 'c1|working|');
+    expect(ledger.has('c1x|completed|')).toBe(true);
+  });
+
+  it('keeps what another window added when it writes', () => {
+    const storage = memory();
+    const one = new AnnouncedLedger(storage);
+    const two = new AnnouncedLedger(storage);
+    one.add('a|completed|');
+    two.add('b|completed|');
+    expect(one.has('b|completed|')).toBe(true);
+    one.keepOnly('b', 'b|working|');
+    expect(two.has('a|completed|')).toBe(true);
+    expect(two.has('b|completed|')).toBe(false);
+  });
+
+  it('keeps the newest keys only, and survives bad or missing storage', () => {
+    const storage = memory();
+    const ledger = new AnnouncedLedger(storage);
+    for (let i = 0; i <= ANNOUNCED_KEYS_MAX; i++) ledger.add(`c${i}|completed|`);
+    const restarted = new AnnouncedLedger(storage);
+    expect(restarted.has('c0|completed|')).toBe(false);
+    expect(restarted.has(`c${ANNOUNCED_KEYS_MAX}|completed|`)).toBe(true);
+    storage.write('not json');
+    expect(new AnnouncedLedger(storage).has('c1|completed|')).toBe(false);
+    const sessionOnly = new AnnouncedLedger(null);
+    sessionOnly.add('k');
+    expect(sessionOnly.has('k')).toBe(true);
   });
 });
 

@@ -171,6 +171,8 @@ export type DesktopControllerContext = {
   readonly ompAccountMoves: Pick<OmpAccountMover, 'move'>;
   /** `ompAccounts.diagnose`: what Maestro can tell about one Oh My Pi conversation. */
   readonly ompDiagnostics: Parameters<typeof createOmpAccountsWireController>[2];
+  /** Oh My Pi's agent directory, from the environment its CLI runs with (`sessionTranscript`). */
+  readonly ompAgentDir: () => Promise<string>;
   readonly browserOperations: BrowserOperations;
   /** Chorus browser-control MCP servers for local ACP sessions (resolved in main). */
   readonly sessionMcpServers?: SessionMcpServersResolver;
@@ -359,11 +361,12 @@ export const desktopNodeControllers = {
     },
   },
   ompAccounts: {
-    create: ({ ompAccounts, ompUsage, ompDiagnostics, scope }) => {
+    create: ({ ompAccounts, ompUsage, ompDiagnostics, ompAgentDir, scope }) => {
       const { controller, dispose } = createOmpAccountsWireController(
         ompAccounts,
         ompUsage,
-        ompDiagnostics
+        ompDiagnostics,
+        ompAgentDir
       );
       scope.add(dispose);
       return controller;

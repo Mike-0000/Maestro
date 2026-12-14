@@ -2,8 +2,10 @@ import type Anthropic from '@anthropic-ai/sdk';
 import { describe, expect, it } from 'vitest';
 import { CONTEXT_OMITTED, dropStaleContexts } from '../history';
 import { CHAT_CONDUCTOR_SYSTEM_PROMPT, CHAT_NOTHING_NEW } from './prompt';
+import { agentAsked } from './steer';
 import { CHAT_ACTING_TOOLS, chatConductorToolDefinitions, chatConductorToolSchemas } from './tools';
 import {
+  ageWords,
   CHAT_EVENT_MARK,
   CHAT_EVENT_OUTPUT_CHARS,
   CHAT_EVENT_REPLY_CHARS,
@@ -16,6 +18,7 @@ import {
   gateChatTool,
   isChatEventTurnStart,
   MAX_UNATTENDED_ACTIONS,
+  owedSteps,
   storeChatHistory,
   type ChatEvent,
   type ChatFacts,
@@ -333,7 +336,7 @@ describe('chat turn texts', () => {
     expect(text).toContain('In the chat "Atlas", the agent finished a turn.');
     expect(text).toContain('In the chat "Bravo", the agent finished a turn.');
     expect(text).toContain('<agent-output kind="final-reply" chat="Bravo">');
-    expect(text.split(CHAT_NOTHING_NEW)).toHaveLength(2);
+    expect(text.split(`answer with exactly ${CHAT_NOTHING_NEW}`)).toHaveLength(2);
     expect(isChatEventTurnStart({ role: 'user', content: text })).toBe(true);
     expect(
       chatEventLabel([
@@ -599,6 +602,7 @@ describe('gateChatTool steering limits', () => {
     trigger: 'event' as const,
     autonomy: true,
     unattendedActionsLeft: 5,
+    agentAsked: true,
     now,
   };
 
@@ -682,6 +686,119 @@ describe('gateChatTool steering limits', () => {
         unattendedActionsLeft: 0,
         steerSent: [now - minute, now - 2 * minute, now - 3 * minute],
         now,
+      })
+    ).toEqual({ allowed: true });
+  });
+});
+
+describe('what an event turn holds the conductor to', () => {
+  it('lists the steps it owes from its notes next to the NOTHING_NEW sentence', () => {
+    const notes = [
+      'Goal: fix the bugs, then push.',
+      'Owed: run /push once Bravo reports the fixes done',
+      '- owed: tell the developer the push result',
+    ].join('\n');
+    expect(owedSteps(notes)).toEqual([
+      'run /push once Bravo reports the fixes done',
+      'tell the developer the push result',
+    ]);
+    const text = chatEventTurnText([finished], { ...facts, notes });
+    const owed = text.indexOf('Steps you owe (from your notes):');
+    expect(owed).toBeGreaterThan(text.indexOf('</agent-output>'));
+    expect(text).toContain('- run /push once Bravo reports the fixes done');
+    expect(text).toContain('If this event makes one due, do it now.');
+    expect(text).toContain(`and no step you owe is due, answer with exactly ${CHAT_NOTHING_NEW}`);
+    expect(text.indexOf(`answer with exactly ${CHAT_NOTHING_NEW}`)).toBeGreaterThan(owed);
+    expect(chatEventTurnText([finished], facts)).not.toContain('Steps you owe');
+  });
+
+  it("puts the status's age to the model, and asks for a fresh one when it no longer holds", () => {
+    const text = chatEventTurnText([finished], {
+      ...facts,
+      status: { state: 'working', headline: 'Waiting on a verified host handshake' },
+      statusAge: { ms: 95 * 60_000, events: 13 },
+    });
+    expect(text).toContain(
+      `Your status reads "Waiting on a verified host handshake" (working), set 1 h 35 min ago over 13 events. ${CHAT_NOTHING_NEW} only if it is still true; otherwise set_status first.`
+    );
+    const waiting = chatEventTurnText(
+      [{ kind: 'awaiting-input', chat: 'Bravo', notification: null, output: '' }],
+      { ...facts, statusAge: { ms: 30_000, events: 1 } }
+    );
+    expect(waiting).toContain('set under a minute ago over 1 event. If it no longer holds');
+    expect(waiting).not.toContain(CHAT_NOTHING_NEW);
+    expect(chatEventTurnText([finished], { ...facts, status: null })).not.toContain(
+      'Your status reads'
+    );
+    expect(ageWords(3 * 24 * 3_600_000)).toBe('3 days');
+    expect(ageWords(2 * 3_600_000)).toBe('2 h');
+  });
+});
+
+describe('steering against the developer, and answers nobody asked for', () => {
+  const now = 1_000_000_000;
+  const onEvent = {
+    trigger: 'event' as const,
+    autonomy: true,
+    unattendedActionsLeft: 5,
+    now,
+    steerSent: [],
+  };
+
+  it('refuses answer when the agent asked nothing, and offers it only when it did', () => {
+    const unasked = gateChatTool({ ...onEvent, tool: 'send_to_agent', steerReason: 'answer' });
+    expect(unasked.allowed).toBe(false);
+    if (!unasked.allowed) expect(unasked.reason).toContain('answer is only for replying');
+    const bare = gateChatTool({ ...onEvent, tool: 'send_to_agent' });
+    if (!bare.allowed) expect(bare.reason).not.toContain('answer');
+    const asked = gateChatTool({ ...onEvent, tool: 'send_to_agent', agentAsked: true });
+    if (!asked.allowed) expect(asked.reason).toContain('(answer)');
+    expect(
+      gateChatTool({
+        ...onEvent,
+        tool: 'send_to_agent',
+        steerReason: 'answer',
+        agentAsked: true,
+      })
+    ).toEqual({ allowed: true });
+  });
+
+  it('knows a question from the end of a reply or a wait on input', () => {
+    expect(agentAsked({ lastEventKind: 'awaiting-input', lastReply: null })).toBe(true);
+    expect(agentAsked({ lastEventKind: 'finished', lastReply: 'Done. Want me to push?' })).toBe(
+      true
+    );
+    expect(
+      agentAsked({ lastEventKind: 'finished', lastReply: `Why? ${'x'.repeat(700)} Done.` })
+    ).toBe(false);
+    expect(agentAsked({ lastEventKind: 'finished', lastReply: 'Nothing is pushed.' })).toBe(false);
+  });
+
+  it('refuses to steer against a prompt the developer just sent the agent, quoting it', () => {
+    for (const steerReason of ['against_instruction', 'looping', 'leaving_task'] as const) {
+      const refused = gateChatTool({
+        ...onEvent,
+        tool: 'interrupt_agent',
+        steerReason,
+        developerPrompts: ['Go ahead and correct the bugs'],
+      });
+      expect(refused.allowed).toBe(false);
+      if (!refused.allowed) expect(refused.reason).toContain('"Go ahead and correct the bugs"');
+    }
+    expect(
+      gateChatTool({
+        ...onEvent,
+        tool: 'interrupt_agent',
+        steerReason: 'destructive',
+        developerPrompts: ['Go ahead and correct the bugs'],
+      })
+    ).toEqual({ allowed: true });
+    expect(
+      gateChatTool({
+        ...onEvent,
+        tool: 'interrupt_agent',
+        steerReason: 'looping',
+        developerPrompts: [],
       })
     ).toEqual({ allowed: true });
   });

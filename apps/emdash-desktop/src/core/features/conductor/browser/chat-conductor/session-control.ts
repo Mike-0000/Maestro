@@ -44,10 +44,23 @@ export type SessionControlDeps = {
   move(accountId: string, followUpPrompt: string | undefined): Promise<MoveOutcome>;
   /** One sentence on why a move failed. */
   describeMoveError(error: MoveError, target: string, previous: string): string;
+  /**
+   * Why the account cannot take a moved chat for its usage (a 5-hour or weekly window nearly
+   * used up), from the figures list_accounts reads; null when it has room or usage is unknown.
+   */
+  limitRefusal?(account: Account): string | null;
 };
 
 /** `account` names an account of the agent's own provider. */
-export type RestartInput = { account?: string; prompt?: string };
+export type RestartInput = {
+  account?: string;
+  prompt?: string;
+  /**
+   * Move even to an account nearly at its usage limit: only when the developer named the
+   * account in their own words and asked for it anyway.
+   */
+  despiteLimit?: boolean;
+};
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -136,17 +149,36 @@ export async function restartChatAgent(
     const restarted = await restartInPlace(deps, input.prompt, onLateFailure);
     return `The agent already runs on ${target.label}. ${restarted}`;
   }
+  // Checked before anything stops: a chat moved onto a spent account stalls at once.
+  const refusal = input.despiteLimit ? null : (deps.limitRefusal?.(target) ?? null);
+  if (refusal) {
+    throw new Error(
+      `${refusal} Nothing was changed. Only if the developer named this account in their own words and wants it anyway, call again with despite_limit.`
+    );
+  }
   const wasRunning = deps.running();
   const moved = await deps.move(target.id, input.prompt);
   if (!moved.success) {
     throw new Error(deps.describeMoveError(moved.error, target.label, current.label));
   }
-  const { restarted, followUpSent } = moved.data;
+  const { restarted, followUp } = moved.data;
   const where = restarted
     ? `${wasRunning ? 'Stopped the session and resumed' : 'Started'} the conversation on ${target.label} (it was on ${current.label}).`
     : `The chat now runs on ${target.label} (it was on ${current.label}). Its session was not running and was not started: it starts on ${target.label} the next time.`;
   if (!input.prompt) return where;
-  return `${where} ${followUpSent ? 'The prompt was sent.' : 'The prompt was not delivered: send it with send_to_agent.'}`;
+  return `${where} ${followUpOutcome(followUp)}`;
+}
+
+function followUpOutcome(followUp: MoveClaudeAccountResult['followUp']): string {
+  switch (followUp) {
+    case 'confirmed':
+      return 'The prompt was sent and the agent started on it.';
+    case 'typed-unconfirmed':
+      return 'The prompt was typed into the agent, but it did not show that it received it: check with read_chat before sending it again.';
+    case 'none':
+    case 'failed':
+      return 'The prompt was not sent: send it with send_to_agent.';
+  }
 }
 
 /** Ends the chat's agent session and keeps its conversation. */

@@ -48,8 +48,16 @@ const PII_PATTERNS: Array<[RegExp, RedactionReplacement]> = [
   [/\b(git|hg|svn)@([A-Za-z0-9.-]+\.[A-Za-z]{2,})\b/g, '$1@[REDACTED_HOST]'],
   [/\b(?:[A-F0-9]{2}:){5}[A-F0-9]{2}\b/gi, '[REDACTED_MAC]'],
   [/\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g, '[REDACTED_EMAIL]'],
+  // IPv6, full form: exactly 8 groups (clock times like 02:27:00 have only 3).
+  [/\b(?:[A-F0-9]{1,4}:){7}[A-F0-9]{1,4}\b/gi, '[REDACTED_IP]'],
+  // IPv6, compressed form: must contain `::` and at least one digit, with no word char or colon
+  // directly around it, so `std::fs::read`, `Foo::bar` and `a::b` stay. An optional dotted IPv4
+  // tail covers mapped forms like `::ffff:1.2.3.4`. Runs before the IPv4 rule for that reason.
+  [
+    /(?<![\w:])(?=[A-F0-9:.]*\d)(?:[A-F0-9]{1,4}(?::[A-F0-9]{1,4}){0,6})?::(?:[A-F0-9]{1,4}(?::[A-F0-9]{1,4}){0,6})?(?::?\d{1,3}(?:\.\d{1,3}){3})?(?![\w:]|\.\d)/gi,
+    '[REDACTED_IP]',
+  ],
   [/\b(?:\d{1,3}\.){3}\d{1,3}\b/g, '[REDACTED_IP]'],
-  [/\b(?:[A-F0-9]{1,4}:){2,7}[A-F0-9]{1,4}\b/gi, '[REDACTED_IP]'],
   [/\/Users\/[^\s/]+/gi, '/Users/[REDACTED_USER]'],
   [/\/home\/[^\s/]+/g, '/home/[REDACTED_USER]'],
   [/[A-Z]:\\Users\\[^\s\\]+/gi, (match) => `${match.slice(0, 9)}[REDACTED_USER]`],

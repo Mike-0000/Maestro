@@ -116,6 +116,11 @@ export type ChatFacts = {
   yolo?: boolean;
   notes: string;
   status: ChatConductorStatus | null;
+  /**
+   * How long ago the status was set, in ms, and how many chat events came since, this turn's
+   * included. Absent when not known (a status saved before Maestro tracked it).
+   */
+  statusAge?: { ms: number; events: number };
   now: string;
   unattendedActionsLeft: number;
   /** The observer's running summary of each chat it has seen act (observer.ts). */
@@ -399,17 +404,71 @@ export function chatEventTurnText(events: readonly ChatEvent[], facts: ChatFacts
     const prompts = promptsBlock(event);
     return [lead, ...(prompts ? [prompts] : []), ...rest];
   });
+  const owed = owedSteps(facts.notes);
+  const owedText =
+    owed.length > 0
+      ? `Steps you owe (from your notes):\n${owed.map((step) => `- ${step}`).join('\n')}\nIf this event makes one due, do it now.`
+      : null;
+  const mayStayQuiet = !attached && events.every((event) => event.kind === 'finished');
+  const status = attached ? null : statusCheck(facts, mayStayQuiet);
   const closing = attached
     ? 'Catch the developer up on where this task stands and on anything waiting for them. read_chat shows more when this is not enough to tell.'
-    : events.every((event) => event.kind === 'finished')
-      ? `If this changes nothing for the developer and calls for no step from you, answer with exactly ${CHAT_NOTHING_NEW}.`
+    : mayStayQuiet
+      ? `If this changes nothing for the developer and calls for no step from you${owed.length > 0 ? ', and no step you owe is due' : ''}, answer with exactly ${CHAT_NOTHING_NEW}.`
       : null;
   return [
     chatContextBlock(facts),
     `${CHAT_EVENT_MARK} ${opening}`,
     ...sections,
+    ...(status ? [status] : []),
+    ...(owedText ? [owedText] : []),
     ...(closing ? [closing] : []),
   ].join('\n\n');
+}
+
+/** Most owed steps listed on an event; each is cut to a line. */
+const OWED_MAX = 8;
+
+/**
+ * The steps the conductor took on for later, from the lines of its notes that start with "Owed:"
+ * (as a bullet too). Once it told an agent "the conductor will handle the push afterwards" and
+ * then answered NOTHING_NEW when the agent finished.
+ */
+export function owedSteps(notes: string): string[] {
+  return notes
+    .split('\n')
+    .flatMap((line) => {
+      const match = /^\s*(?:[-*•]\s*)?owed:\s*(.+)$/i.exec(line);
+      return match?.[1]?.trim() ? [oneLine(match[1], 300)] : [];
+    })
+    .slice(0, OWED_MAX);
+}
+
+/** "12 min", "3 h 5 min", "2 days": how long ago, for the status check. */
+export function ageWords(ms: number): string {
+  const minutes = Math.max(0, Math.floor(ms / 60_000));
+  if (minutes < 1) return 'under a minute';
+  if (minutes < 60) return `${minutes} min`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 48) return minutes % 60 ? `${hours} h ${minutes % 60} min` : `${hours} h`;
+  return `${Math.floor(hours / 24)} days`;
+}
+
+/**
+ * The status line put to the model on every event: a headline once outlived 13 events after the
+ * agent said the opposite, since nothing asked whether it was still true.
+ */
+function statusCheck(facts: ChatFacts, mayStayQuiet: boolean): string | null {
+  if (!facts.status) return null;
+  const headline = oneLine(facts.status.headline, 300).replace(/"/g, "'");
+  const age = facts.statusAge
+    ? `, set ${ageWords(facts.statusAge.ms)} ago over ${facts.statusAge.events} ${facts.statusAge.events === 1 ? 'event' : 'events'}`
+    : '';
+  return `Your status reads "${headline}" (${facts.status.state})${age}. ${
+    mayStayQuiet
+      ? `${CHAT_NOTHING_NEW} only if it is still true; otherwise set_status first.`
+      : 'If it no longer holds, set_status first.'
+  }`;
 }
 
 /** The user message for a turn the developer started: the context block, then their words. */
@@ -531,6 +590,10 @@ export function gateChatTool(input: {
   steerReason?: SteerReason;
   /** Times of the conductor's earlier own messages to the target chat since the developer wrote. */
   steerSent?: readonly number[];
+  /** The target's agent asked something (see `agentAsked` in steer.ts); false when not known. */
+  agentAsked?: boolean;
+  /** What the developer sent the target's agent since the conductor's last turn. */
+  developerPrompts?: readonly string[];
   now?: number;
 }): { allowed: true } | { allowed: false; reason: string; why?: string } {
   if (!CHAT_ACTING_TOOLS.has(input.tool as ChatConductorToolName)) return { allowed: true };
@@ -562,6 +625,8 @@ export function gateChatTool(input: {
       reason: input.steerReason,
       sent: input.steerSent ?? [],
       now: input.now ?? Date.now(),
+      agentAsked: input.agentAsked === true,
+      ...(input.developerPrompts ? { developerPrompts: input.developerPrompts } : {}),
     });
   }
   return { allowed: true };

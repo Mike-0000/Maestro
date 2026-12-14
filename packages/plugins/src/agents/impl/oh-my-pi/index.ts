@@ -63,7 +63,9 @@ export const plugin = definePlugin(
     hooks: {
       kind: 'plugin',
       scope: 'global',
-      supportedEvents: ['session', 'stop'],
+      // 'start' comes from the root session's agent_start, so "working" follows omp's own turns
+      // rather than any Enter typed into its terminal (menus, selectors).
+      supportedEvents: ['session', 'start', 'stop'],
     },
     hostDependency: {
       id: 'oh-my-pi',

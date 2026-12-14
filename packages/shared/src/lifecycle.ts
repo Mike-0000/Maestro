@@ -22,8 +22,16 @@ export function toPendingLease<T>(leasePromise: Promise<Lease<T>>): PendingLease
   return {
     ready: async () => (await leasePromise).value,
     release: once(async () => {
+      let lease: Lease<T>;
       try {
-        await (await leasePromise).release();
+        lease = await leasePromise;
+      } catch {
+        // Nothing was acquired, so there is nothing to release. The acquisition error
+        // reaches whoever awaits ready(); logging it here would misreport it as a release failure.
+        return;
+      }
+      try {
+        await lease.release();
       } catch (error) {
         log.warn('pending lease release failed', { error });
       }

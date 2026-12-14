@@ -177,5 +177,16 @@ describe('toPendingLease', () => {
       expect(calls[0]?.level).toBe('warn');
       expect(calls[0]?.fields?.error).toBeInstanceOf(Error);
     });
+
+    it('releases a lease whose acquisition failed silently, leaving the error to ready()', async () => {
+      const { logger, calls } = createStubLogger();
+      setRootLogger(logger);
+
+      const pending = toPendingLease<string>(Promise.reject(new Error('not a git repository')));
+
+      await expect(pending.release()).resolves.toBeUndefined();
+      await expect(pending.ready()).rejects.toThrow('not a git repository');
+      expect(calls).toHaveLength(0);
+    });
   });
 });

@@ -14,9 +14,12 @@ import {
   isLegacySpokenName,
   nextFreeAnchor,
   placeTiles,
+  recentlyRetiredNames,
   rectContains,
   rectsOverlap,
   resolveBrowserTileMode,
+  RETIRED_NAME_TTL_MS,
+  retireSpokenNames,
   spokenNameKey,
   TILE_GAP,
   viewportRect,
@@ -122,6 +125,41 @@ describe('spoken names', () => {
     expect(assignSpokenName(undefined, [...all, 'Atlas 2'])).toBe('Bravo 2');
     // "Atlas" is free again while Atlas 2 lives on: the lowest free name.
     expect(assignSpokenName(undefined, [...all.slice(1), 'Atlas 2'])).toBe('Atlas');
+  });
+
+  it('keeps recently retired names from newcomers while other words are free', () => {
+    expect(assignSpokenName(undefined, [], ['Atlas'])).toBe('Bravo');
+    // The task view titled a new chat after an agent that just closed: the canvas avoids it.
+    expect(assignSpokenName('Tango', ['Atlas'], ['Tango'])).toBe('Bravo');
+    // A retired numbered name keeps its word clear too.
+    expect(assignSpokenName(undefined, [], ['Atlas 2'])).toBe('Bravo');
+  });
+
+  it('reuses retired names, oldest first, once every other word is in use', () => {
+    const others = AGENT_WINDOW_NAMES.filter((name) => name !== 'Tango' && name !== 'Umber');
+    expect(assignSpokenName(undefined, others, ['Umber', 'Tango'])).toBe('Umber');
+    expect(assignSpokenName(undefined, [...others, 'Umber'], ['Umber', 'Tango'])).toBe('Tango');
+    // Every word in use: numbers skip a retired numbered name.
+    expect(assignSpokenName(undefined, AGENT_WINDOW_NAMES, ['Atlas 2'])).toBe('Bravo 2');
+  });
+
+  it('tracks retired names for twelve hours', () => {
+    const hour = 60 * 60_000;
+    let retired = retireSpokenNames(undefined, [{ conversationId: 'c1', name: 'Tango' }], 0);
+    retired = retireSpokenNames(retired, [{ conversationId: 'c2', name: 'Umber' }], hour);
+    expect(recentlyRetiredNames(retired, 2 * hour)).toEqual(['Tango', 'Umber']);
+    // An agent back from the archive may take its own name back.
+    expect(recentlyRetiredNames(retired, 2 * hour, 'c1')).toEqual(['Umber']);
+    // Tango expires first; pruning drops it on the next write.
+    expect(recentlyRetiredNames(retired, RETIRED_NAME_TTL_MS)).toEqual(['Umber']);
+    expect(Object.keys(retireSpokenNames(retired, [], RETIRED_NAME_TTL_MS))).toEqual(['Umber']);
+    expect(assignSpokenName(undefined, [], recentlyRetiredNames(retired, 13 * hour))).toBe('Atlas');
+    // Retiring a name again restarts its clock under the latest holder.
+    retired = retireSpokenNames(retired, [{ conversationId: 'c3', name: 'tango' }], 3 * hour);
+    expect(retired).toEqual({
+      Umber: { at: hour, conversationId: 'c2' },
+      tango: { at: 3 * hour, conversationId: 'c3' },
+    });
   });
 
   it('compares names without case, spacing, or punctuation, in any script', () => {

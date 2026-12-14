@@ -7,6 +7,7 @@ import type {
   OmpAccountsEvent,
   OmpAccountsState,
   OmpDiagnostics,
+  OmpSessionTranscript,
 } from './omp-types';
 
 export const ompAccountsDomain = 'ompAccounts' as const;
@@ -84,6 +85,26 @@ export const ompAccountsContract = defineContract({
       events: z.number().int().min(0).max(50).optional(),
     }),
     output: z.custom<OmpDiagnostics>(),
+  }),
+  /**
+   * The recent messages of a local Oh My Pi conversation's root session file, for the chat
+   * conductor: what was typed to the agent and its text replies. The session is found from the
+   * recorded `sessionId` (a sub-agent's file is followed up to its root), else as the newest root
+   * session in `cwd` started after `startedAt` that is none of `exclude`. Only files below Oh My
+   * Pi's `sessions` folder are read.
+   */
+  sessionTranscript: procedure({
+    input: z.object({
+      sessionId: z.string().min(1).max(4096).optional(),
+      cwd: z.string().min(1).max(4096).optional(),
+      startedAt: z.string().max(64).optional(),
+      exclude: z.array(z.string().min(1).max(4096)).max(50).optional(),
+      /** Only messages after this time (ISO). */
+      since: z.string().max(64).optional(),
+      /** Default 200. */
+      limit: z.number().int().min(1).max(500).optional(),
+    }),
+    output: z.custom<OmpSessionTranscript>(),
   }),
 });
 

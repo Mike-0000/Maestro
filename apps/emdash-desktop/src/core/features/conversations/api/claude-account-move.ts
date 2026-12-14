@@ -19,9 +19,19 @@ export type MoveClaudeAccountResult = {
   toAccountId: string;
   /** True when a session was started on the new account; false when none was running. */
   restarted: boolean;
-  /** True when the follow-up prompt reached the session. */
-  followUpSent: boolean;
+  /** What became of the follow-up prompt. */
+  followUp: MoveFollowUpDelivery;
 };
+
+/**
+ * What became of a move's follow-up prompt:
+ * - `none`: none was asked for;
+ * - `confirmed`: the agent showed it took the prompt (a turn started on it);
+ * - `typed-unconfirmed`: the prompt was typed and submitted, but the agent showed no sign of
+ *   taking it in time: it may have been lost (a session still loading drops typed input);
+ * - `failed`: it was not sent (no session was started, or writing to it failed).
+ */
+export type MoveFollowUpDelivery = 'none' | 'confirmed' | 'typed-unconfirmed' | 'failed';
 
 export type MoveClaudeAccountError =
   | { type: 'conversation-not-found'; conversationId: string }

@@ -8,7 +8,7 @@ import type { AgentRequest } from '../api/agent-requests';
 import { ANNOUNCEMENT_TTL_MS } from '../api/calls';
 import { DEFAULT_CONDUCTOR_SETTINGS, type ConductorStatus, type TraceEvent } from '../api/contract';
 import { CodexNotStartedError } from './agent-io';
-import { HEARD_MS } from './agent-requests';
+import { ALREADY_SETTLED, HEARD_MS } from './agent-requests';
 import type * as AgentPort from './chat-conductor/agent-port';
 import { ConductorStore, type ConductorVoicePort } from './conductor-store';
 import { DeliveryHeldError, emitDelivery } from './delivery-lane';
@@ -824,10 +824,10 @@ describe('a question not yet told', () => {
 });
 
 describe('a request turn that does more than settle', () => {
-  it('keeps a valid history after a round of several calls and the round cap', async () => {
+  it('ends the turn on a round that settles beside a read, with a valid history', async () => {
     const { store, receive } = await setup();
     const asked = request('ask_conductor', { question: 'Tabs or spaces?' });
-    // Round 1 settles beside a read, so the turn goes on; then it reads until the cap.
+    // Round 1 settles beside a read: settled, so the turn ends there and reads no further.
     mocks.runTurn.mockResolvedValueOnce(
       toolUses(
         {
@@ -840,7 +840,7 @@ describe('a request turn that does more than settle', () => {
     mocks.runTurn.mockResolvedValue(toolUses({ name: 'list_agents', input: {} }));
     await receive(asked);
     await vi.waitFor(() => expect(store.reply).toBe('Told Zulu: Spaces.'));
-    expect(mocks.runTurn).toHaveBeenCalledTimes(4);
+    expect(mocks.runTurn).toHaveBeenCalledTimes(1);
     const history = store['history'];
     expect(history.at(-1)).toEqual({
       role: 'assistant',
@@ -860,6 +860,31 @@ describe('a request turn that does more than settle', () => {
           : [];
       expect(answered).toEqual(expect.arrayContaining(ids));
     });
+    store.dispose();
+  });
+});
+
+describe('settling a request twice in one round', () => {
+  it('takes the repeat as already settled and ends the turn on the first answer', async () => {
+    const { store, receive } = await setup();
+    const asked = request('ask_conductor', { question: 'Tabs or spaces?' });
+    const answer = {
+      name: 'answer_request',
+      input: { request_id: asked.id, decision: 'answer', message: 'Spaces.' },
+    };
+    mocks.runTurn.mockResolvedValueOnce(
+      toolUses(answer, { ...answer, input: { ...answer.input, message: 'Tabs.' } })
+    );
+    await receive(asked);
+    await vi.waitFor(() => expect(store.reply).toBe('Told Zulu: Spaces.'));
+    expect(mocks.runTurn).toHaveBeenCalledTimes(1);
+    const results = store['history'].flatMap((message) =>
+      typeof message.content === 'string'
+        ? []
+        : message.content.flatMap((block) => (block.type === 'tool_result' ? [block] : []))
+    );
+    expect(results.at(-1)).toMatchObject({ content: ALREADY_SETTLED });
+    expect(results.at(-1)).not.toHaveProperty('is_error');
     store.dispose();
   });
 });

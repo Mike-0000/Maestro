@@ -131,6 +131,57 @@ describe('SqliteFileSearchStore', () => {
     expect(() => store.searchPaths('root-key', 'core*', ['file'], 20)).not.toThrow();
   });
 
+  it('applies a replace-subtree patch larger than one SQL statement can bind', () => {
+    const store = createStore();
+    const root = store.upsertRoot({ rootKey: 'root-key', rootPath: '/workspace' }).root;
+    publish(store, root.id, [
+      { path: relative('big'), kind: 'directory' },
+      { path: relative('big/stale.ts'), kind: 'file' },
+    ]);
+
+    const entries = manyFiles('big', LARGE_ENTRY_COUNT);
+    store.applyPublishedPatches(root.id, [
+      {
+        kind: 'replace-subtree',
+        path: relative('big'),
+        entries: [{ path: relative('big'), kind: 'directory' }, ...entries],
+      },
+    ]);
+
+    const result = store.searchPaths('root-key', '', ['file'], LARGE_ENTRY_COUNT + 10);
+    expect(result.kind).toBe('ready');
+    if (result.kind !== 'ready') return;
+    expect(result.hits).toHaveLength(LARGE_ENTRY_COUNT);
+    expect(result.hits.some((hit) => hit.path === 'big/stale.ts')).toBe(false);
+    expect(store.searchPaths('root-key', 'file-06999', ['file'], 5)).toEqual({
+      kind: 'ready',
+      hits: [{ path: 'big/file-06999.ts', kind: 'file' }],
+    });
+  });
+
+  it('publishes a build whose append batch and final patch exceed one statement', () => {
+    const store = createStore();
+    const root = store.upsertRoot({ rootKey: 'root-key', rootPath: '/workspace' }).root;
+    const build = store.beginBuild(root.id);
+    build.append(manyFiles('appended', LARGE_ENTRY_COUNT));
+    build.publish([
+      {
+        kind: 'replace-subtree',
+        path: relative('patched'),
+        entries: manyFiles('patched', LARGE_ENTRY_COUNT),
+      },
+    ]);
+
+    const result = store.searchPaths('root-key', '', ['file'], LARGE_ENTRY_COUNT * 3);
+    expect(result.kind).toBe('ready');
+    if (result.kind !== 'ready') return;
+    expect(result.hits).toHaveLength(LARGE_ENTRY_COUNT * 2);
+    expect(store.searchPaths('root-key', 'patched file-06999', ['file'], 5)).toEqual({
+      kind: 'ready',
+      hits: [{ path: 'patched/file-06999.ts', kind: 'file' }],
+    });
+  });
+
   it('escapes wildcard characters when deleting a subtree', () => {
     const store = createStore();
     const root = store.upsertRoot({ rootKey: 'root-key', rootPath: '/workspace' }).root;
@@ -151,6 +202,19 @@ describe('SqliteFileSearchStore', () => {
     });
   });
 });
+
+/** More rows than one 5-variable-per-row INSERT can bind under SQLite's 32,766 limit. */
+const LARGE_ENTRY_COUNT = 7_000;
+
+function manyFiles(
+  directory: string,
+  count: number
+): Array<{ path: PortableRelativePath; kind: 'file' }> {
+  return Array.from({ length: count }, (_, index) => ({
+    path: relative(`${directory}/file-${String(index).padStart(5, '0')}.ts`),
+    kind: 'file' as const,
+  }));
+}
 
 function createStore(): SqliteFileSearchStore {
   const handle = fileSearchStore.open(':memory:');

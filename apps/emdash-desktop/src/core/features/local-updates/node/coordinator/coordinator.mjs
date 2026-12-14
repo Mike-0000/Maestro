@@ -1,6 +1,6 @@
 import { execFile as execFileCallback } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { lstat, mkdir } from 'node:fs/promises';
+import { lstat, mkdir, stat } from 'node:fs/promises';
 import { dirname, isAbsolute, join as joinPath, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { promisify } from 'node:util';
@@ -14,22 +14,56 @@ const LIFECYCLE_WITHDRAWALS = new Set(['archived', 'deleted']);
 const REPOSITORY_IDENTITY_TTL_MS = 5 * 60_000;
 /** How long preparing a candidate waits for submitted input to finish being recorded. */
 const PREPARE_DISPATCH_WAIT_MS = 60_000;
+/**
+ * How long a repository folder may take to answer before it counts as unreachable. On Windows,
+ * starting Git with an unreachable network folder as its working directory blocks the calling
+ * thread until SMB gives up (about 20 s), so the folder is checked off-thread first.
+ */
+export const REPOSITORY_PROBE_TIMEOUT_MS = 2_500;
+/** How long a folder that did not answer is skipped before it is probed again. */
+const UNREACHABLE_RETRY_MS = 60_000;
 
 export function createCoordinator({
   stateRoot = defaultStateRoot(),
   git = runGit,
+  probePath = probeRepositoryPath,
   runValidation = validateIntegratedCandidate,
   busyTimeoutMs = 15_000,
   now = Date.now,
 } = {}) {
   /** Every call needs this, and each lookup starts two Git processes. */
   const repositoryIdentities = new Map();
+  /** Folders whose probe timed out, so repeated calls do not each tie up a threadpool thread. */
+  const unreachablePaths = new Map();
+  const pathProbes = new Map();
+
+  async function assertReachable(resolvedPath) {
+    const known = unreachablePaths.get(resolvedPath);
+    if (known && known.until > now()) throw known.error;
+    unreachablePaths.delete(resolvedPath);
+    let probe = pathProbes.get(resolvedPath);
+    if (!probe) {
+      probe = Promise.resolve()
+        .then(() => probePath(resolvedPath))
+        .finally(() => pathProbes.delete(resolvedPath));
+      pathProbes.set(resolvedPath, probe);
+    }
+    try {
+      await probe;
+    } catch (error) {
+      if (error?.timedOut) {
+        unreachablePaths.set(resolvedPath, { error, until: now() + UNREACHABLE_RETRY_MS });
+      }
+      throw error;
+    }
+  }
 
   async function repositoryIdentity(worktreePath) {
     const resolvedPath = resolve(worktreePath);
     if (!isAbsolute(resolvedPath)) throw new Error('Repository path must be absolute.');
     const cached = repositoryIdentities.get(resolvedPath);
     if (cached && cached.expiresAt > now()) return cached.identity;
+    await assertReachable(resolvedPath);
     const identity = await readRepositoryIdentity(resolvedPath);
     repositoryIdentities.set(resolvedPath, {
       identity,
@@ -1416,6 +1450,42 @@ function isGitHubRemote(remote) {
 function candidateWorktreePath(stateRoot, repositoryId, candidateId) {
   const slug = createHash('sha256').update(candidateId).digest('hex').slice(0, 12);
   return resolve(stateRoot, '..', '..', 'Worktrees', repositoryId.slice(0, 12), slug);
+}
+
+function repositoryUnavailable(path, reason, timedOut = false) {
+  const error = new Error(`Repository folder is unavailable: ${path} (${reason}).`);
+  error.code = 'REPOSITORY_UNAVAILABLE';
+  error.timedOut = timedOut;
+  return error;
+}
+
+/**
+ * Checks on the threadpool that a folder exists and answers within `timeoutMs`, so Git is never
+ * started with an unreachable working directory (which would block this thread on Windows).
+ */
+export async function probeRepositoryPath(
+  path,
+  timeoutMs = REPOSITORY_PROBE_TIMEOUT_MS,
+  statPath = stat
+) {
+  let timer;
+  const timeout = new Promise((_resolve, reject) => {
+    timer = setTimeout(
+      () => reject(repositoryUnavailable(path, `no answer within ${timeoutMs} ms`, true)),
+      timeoutMs
+    );
+    timer.unref?.();
+  });
+  // Promise.race keeps handling the stat after a timeout, so a late failure is not unhandled.
+  const checked = statPath(path).catch((error) => {
+    throw repositoryUnavailable(path, error?.code ?? String(error));
+  });
+  try {
+    const stats = await Promise.race([checked, timeout]);
+    if (!stats.isDirectory()) throw repositoryUnavailable(path, 'not a folder');
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 async function runGit(cwd, args) {

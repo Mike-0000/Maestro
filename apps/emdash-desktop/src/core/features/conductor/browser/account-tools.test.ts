@@ -262,6 +262,36 @@ describe('move_agent_account', () => {
     expect(requestPending.mock.calls[0]![0]).toBe('Move Atlas to the Work Claude account');
     expect(mocks.restart).toHaveBeenCalledWith('conv-9', { account: 'Work' }, expect.any(Function));
   });
+
+  it('reports the refusal of an account at its limit as an error', async () => {
+    // The voice tool moves through the same restartChatAgent as the chat conductor, which
+    // refuses the account (see session-control.test.ts); the refusal reaches the model as is.
+    const { store } = setup();
+    withAgent(store, { providerId: 'claude' } as Partial<AgentTileEntry>);
+    const refusal =
+      'Work 2 is at 99% of its weekly limit (resets in 17 hr): pick another account or ask the developer. Nothing was changed.';
+    mocks.restart.mockRejectedValueOnce(new Error(refusal));
+    const outcome = await store['executeTool']('move_agent_account', {
+      agent: 'Atlas',
+      account: 'Work 2',
+    });
+    expect(outcome).toMatchObject({ content: refusal, isError: true });
+  });
+
+  it('passes despite_limit on to the move (left out otherwise, as above)', async () => {
+    const { store } = setup();
+    withAgent(store, { providerId: 'claude' } as Partial<AgentTileEntry>);
+    await store['executeTool']('move_agent_account', {
+      agent: 'Atlas',
+      account: 'Work 2',
+      despite_limit: true,
+    });
+    expect(mocks.restart).toHaveBeenLastCalledWith(
+      'conv-9',
+      { account: 'Work 2', despiteLimit: true },
+      expect.any(Function)
+    );
+  });
 });
 
 describe('agent_diagnostics', () => {

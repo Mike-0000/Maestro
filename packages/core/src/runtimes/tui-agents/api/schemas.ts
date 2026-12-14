@@ -138,6 +138,11 @@ export const tuiSessionStateSchema = z.object({
   resume: tuiSessionResumeStateSchema.nullable(),
   /** Unix ms timestamp when the session was started. */
   startedAt: z.number().int(),
+  /**
+   * Unix ms when the agent last reported its session as started (a session-start hook), which
+   * it does once it has loaded, also when it resumed under the same id. Absent until then.
+   */
+  sessionReportedAt: z.number().int().optional(),
   lastInputAt: z.number().int().optional(),
   lastOutputAt: z.number().int().optional(),
   exit: z

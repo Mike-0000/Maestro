@@ -2,7 +2,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AgentTileEntry } from '@core/features/canvas/api/browser/stores/canvas-store';
 import {
   developerPromptedSince,
+  developerSubmissionsSince,
   noteConductorSubmit,
+  noteDeveloperChatPrompt,
   noteDeveloperInput,
   noteUnsentMessage,
   onDeveloperPrompt,
@@ -17,6 +19,7 @@ import type {
 import type { ToolOutcome } from '../api/tools';
 import {
   AgentRequestDesk,
+  ALREADY_SETTLED,
   atBlockingPrompt,
   DEVELOPER_ANSWER_MS,
   HEARD_MS,
@@ -24,6 +27,7 @@ import {
   MAX_REQUESTS_PER_WINDOW,
   newlyCompleted,
   OVERRULE_MS,
+  REFUSAL_NOTE_MS,
   WATCH_MS,
   type AgentRequestHost,
   type RequestSayOptions,
@@ -89,6 +93,7 @@ function setup(options: { free?: boolean; canDecide?: boolean; showLater?: boole
   const unshown: (() => void)[] = [];
   const sent: { to: string; text: string }[] = [];
   const acts: { action: RequestAction; from: string; targetId?: string }[] = [];
+  const stopped: string[] = [];
   let onDecide: (open: OpenRequestView) => Promise<string> = async () => '';
   let actOutcome: ToolOutcome = {
     content: 'Created task "Order check"; it will appear on the canvas as Echo.',
@@ -134,6 +139,15 @@ function setup(options: { free?: boolean; canDecide?: boolean; showLater?: boole
       sent.push({ to, text });
     },
     developerWroteSince: (conversationId, since) => developerPromptedSince(conversationId, since),
+    developerPromptsSince: (conversationId, since) =>
+      developerSubmissionsSince(conversationId, since).flatMap((submission) =>
+        submission.text ? [{ text: submission.text, at: submission.at }] : []
+      ),
+    stop: vi.fn(async (conversationId: string) => {
+      stopped.push(conversationId);
+      return `Stopped ${conversationId}.`;
+    }),
+    traceRefusal: vi.fn(),
     record: vi.fn(),
   };
   const desk = new AgentRequestDesk(host, () => state.now);
@@ -166,6 +180,7 @@ function setup(options: { free?: boolean; canDecide?: boolean; showLater?: boole
     sent,
     acts,
     acks,
+    stopped,
     entries,
     receive,
     say,
@@ -260,10 +275,18 @@ describe('accepting or refusing a request', () => {
     expect(reports.acks.filter((ack) => !ack.accepted)[0]!.message).toContain('Too many requests');
   });
 
-  it('counts refused requests against the window too', async () => {
+  it('counts what the conductor took on, not what Maestro refused or the agent never heard', async () => {
     const { receive } = setup();
+    // Maestro's own refusal (a provider that is not installed) gives its slot back.
     for (let index = 0; index < MAX_REQUESTS_PER_WINDOW; index++) {
       await receive(spawn({ provider: 'chatgpt' }));
+    }
+    // So does a verdict the agent's tool call never got.
+    await receive(request('report', { status: 'done', message: 'lost' }), false);
+    for (let index = 0; index < MAX_REQUESTS_PER_WINDOW; index++) {
+      expect((await receive(request('report', { status: 'done', message: 'x' }))).accepted).toBe(
+        true
+      );
     }
     expect((await receive(request('report', { status: 'done', message: 'x' }))).message).toContain(
       'Too many requests'
@@ -1051,5 +1074,170 @@ describe('telling the developer', () => {
       source: 'failure',
       agent: 'atlas',
     });
+  });
+
+  it('says a question asking for the developer to be told, with the question before the answer', async () => {
+    const { receive, desk, decideWith, told } = setup();
+    decideWith(async (open) => {
+      await desk.answer(open.id, 'answer', 'Leave the server running; I will tell them.', true);
+      return '';
+    });
+    await receive(
+      request('ask_conductor', {
+        question: 'Please notify the developer that the shutdown script failed.',
+      })
+    );
+    const last = told.at(-1)!;
+    expect(last.options.speak).toBeUndefined();
+    expect(last.text).toMatch(
+      /^Atlas asked me: Please notify the developer that the shutdown script failed\. Told Atlas: /
+    );
+  });
+});
+
+describe('what the request turn knows and may do', () => {
+  it('carries what the developer typed into the asking agent in the last 30 minutes', async () => {
+    const { receive, decideWith, desk, state } = setup();
+    noteDeveloperChatPrompt('atlas', 'old direction', state.now - 31 * 60_000);
+    noteDeveloperChatPrompt(
+      'atlas',
+      'You cannot use codex agents for this, sadly.',
+      state.now - 60_000
+    );
+    noteDeveloperChatPrompt('bravo', 'not for atlas', state.now - 60_000);
+    let seen: OpenRequestView | undefined;
+    decideWith(async (open) => {
+      seen = open;
+      await desk.answer(open.id, 'answer', 'Stop using codex.', true);
+      return '';
+    });
+    await receive(request('ask_conductor', { question: 'The developer said no codex. Stop?' }));
+    expect(seen?.developerPrompts).toEqual([
+      { text: 'You cannot use codex agents for this, sadly.', at: state.now - 60_000 },
+    ]);
+  });
+
+  it('refuses approving or denying a question: it takes an answer', async () => {
+    const { receive, decideWith, desk, sent } = setup();
+    decideWith(async (open) => {
+      const approved = await desk.answer(open.id, 'approve', 'Relay the note to LAND.', true);
+      expect(approved).toMatchObject({ isError: true });
+      expect(approved.content).toContain(`\`${open.id}\` is a question: use answer`);
+      expect((await desk.answer(open.id, 'deny', 'No.', true)).isError).toBe(true);
+      return '';
+    });
+    await receive(request('ask_conductor', { question: 'Pass this to LAND?' }));
+    // Unsettled, so the agent hears nothing was done rather than "approved".
+    expect(sent[0]!.text).toContain('could not decide it');
+  });
+
+  it('returns a repeat answer in the same turn as already settled, not as a failure', async () => {
+    const { receive, decideWith, desk, sent } = setup();
+    decideWith(async (open) => {
+      expect((await desk.answer(open.id, 'answer', 'Yes.', true)).isError).toBeUndefined();
+      expect(await desk.answer(open.id, 'answer', 'Yes.', true)).toEqual({
+        content: ALREADY_SETTLED,
+      });
+      return '';
+    });
+    await receive(request('ask_conductor', { question: 'Go on?' }));
+    expect(sent).toHaveLength(1);
+    // Outside that turn it is an unknown request again.
+    expect((await desk.answer('r-000001', 'answer', 'Yes.', true)).isError).toBe(true);
+  });
+
+  it('stops agents the asker started through spawn_agent with an answer, and no others', async () => {
+    const { receive, decideWith, desk, sent, stopped, host } = setup();
+    decideWith(async (open) => {
+      await desk.answer(open.id, 'approve', undefined, true);
+      return '';
+    });
+    await receive(spawn());
+    let stoppable: readonly string[] | undefined;
+    decideWith(async (open) => {
+      stoppable = open.stoppable;
+      const other = await desk.answer(open.id, 'answer', 'Stopped.', true, ['Bravo']);
+      expect(other.isError).toBe(true);
+      expect(other.content).toContain('It started: Echo.');
+      expect(stopped).toEqual([]);
+      const own = await desk.answer(open.id, 'answer', 'Stopped Echo.', true, ['echo']);
+      expect(own.isError).toBeUndefined();
+      expect(own.content).toContain('Stopped echo.');
+      return '';
+    });
+    await receive(
+      request('ask_conductor', { question: 'The developer told me to stop Echo. Stop it?' })
+    );
+    expect(stoppable).toEqual(['Echo']);
+    expect(stopped).toEqual(['echo']);
+    expect(host.stop).toHaveBeenCalledTimes(1);
+    expect(sent.at(-1)!.text).toContain('Stopped echo.');
+
+    // Another agent's question cannot stop Echo: Bravo did not start it.
+    decideWith(async (open) => {
+      expect(open.stoppable).toBeUndefined();
+      expect((await desk.answer(open.id, 'answer', 'No.', true, ['Echo'])).isError).toBe(true);
+      return '';
+    });
+    await receive(request('ask_conductor', { question: 'Stop Echo?' }, 'bravo'));
+    expect(stopped).toEqual(['echo']);
+  });
+
+  it('records and traces a request refused on arrival', async () => {
+    const { receive, host } = setup();
+    for (let index = 0; index < MAX_REQUESTS_PER_WINDOW; index++) {
+      await receive(request('report', { status: 'progress', message: 'x' }));
+    }
+    const ack = await receive(request('report', { status: 'progress', message: 'x' }));
+    expect(ack.accepted).toBe(false);
+    expect(host.record).toHaveBeenLastCalledWith(
+      expect.objectContaining({ outcome: 'refused', reply: ack.message })
+    );
+    expect(host.traceRefusal).toHaveBeenCalledWith({
+      reason: ack.message,
+      agent: 'Atlas',
+      kind: 'report',
+      requestId: expect.stringMatching(/^r-/),
+    });
+  });
+
+  it('notes an agent refused in a loop once a minute, counting the ones left out', async () => {
+    const { receive, host, state } = setup();
+    for (let index = 0; index < MAX_REQUESTS_PER_WINDOW; index++) {
+      await receive(request('report', { status: 'progress', message: 'x' }));
+    }
+    for (let index = 0; index < 5; index++) {
+      await receive(request('report', { status: 'progress', message: 'x' }));
+    }
+    expect(host.traceRefusal).toHaveBeenCalledTimes(1);
+    const refusedLines = () =>
+      vi.mocked(host.record).mock.calls.filter(([line]) => line.outcome === 'refused');
+    expect(refusedLines()).toHaveLength(1);
+    // Another agent's first refusal is still noted.
+    await receive(request('launch_rocket', {}, 'bravo'));
+    expect(host.traceRefusal).toHaveBeenCalledTimes(2);
+
+    state.now += REFUSAL_NOTE_MS;
+    await receive(request('report', { status: 'progress', message: 'x' }));
+    expect(refusedLines()).toHaveLength(3);
+    expect(refusedLines().at(-1)![0].reply).toContain(
+      '(4 more refused requests from this agent not logged.)'
+    );
+    expect(host.traceRefusal).toHaveBeenLastCalledWith(expect.objectContaining({ suppressed: 4 }));
+  });
+
+  it('knows a repeat answer whatever the case of the id', async () => {
+    const { receive, decideWith, desk } = setup();
+    decideWith(async (open) => {
+      await desk.answer(open.id, 'answer', 'Yes.', true);
+      expect(await desk.answer(open.id.toUpperCase(), 'answer', 'Yes.', true)).toEqual({
+        content: ALREADY_SETTLED,
+      });
+      expect(await desk.answer(open.id.slice(2), 'answer', 'Yes.', true)).toEqual({
+        content: ALREADY_SETTLED,
+      });
+      return '';
+    });
+    await receive({ ...request('ask_conductor', { question: 'Go on?' }), id: 'r-abc123' });
   });
 });

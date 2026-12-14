@@ -47,6 +47,11 @@ export type WorkerSupervision =
   | {
       restart: 'on-failure';
       schedule: RetrySchedule;
+      /**
+       * A generation that stays ready this long resets the retry attempt, so the schedule's
+       * retry budget limits crash loops rather than lifetime crashes. Defaults to 60 s.
+       */
+      stableResetMs?: number;
     };
 
 export type WireWorkerState =

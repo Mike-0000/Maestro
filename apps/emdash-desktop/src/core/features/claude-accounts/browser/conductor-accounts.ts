@@ -51,6 +51,9 @@ function windowPhrase(name: string, window: ClaudeUsageWindow | null, now: numbe
   return `${name} ${formatUsagePercent(window.usedPercent)} used${resets ? `, ${resets}` : ''}`;
 }
 
+/** A window this full leaves an account no room for a chat moved to it. */
+export const NEAR_LIMIT_PERCENT = 95;
+
 function usagePhrase(
   usage: ClaudeAccountUsage | undefined,
   now: number,
@@ -71,6 +74,13 @@ function usagePhrase(
           ...(snapshot.sevenDay ? [windowPhrase('weekly', snapshot.sevenDay, now)] : []),
         ];
   if (parts.length === 0) parts.push('no usage window reported');
+  // A conductor once moved a chat to an account at 99% of its weekly window, calling it "0% of
+  // 5-hour": the window that blocks is the fullest one, whichever it is.
+  const fullest = Math.max(
+    snapshot.fiveHour?.usedPercent ?? 0,
+    snapshot.sevenDay?.usedPercent ?? 0
+  );
+  if (fullest >= NEAR_LIMIT_PERCENT) parts.push('near its limit; do not move a chat here');
   if (usage.status === 'stale') {
     const fetchedAt = Date.parse(snapshot.fetchedAt);
     const age = Number.isNaN(fetchedAt) ? null : formatUpdatedAgo(fetchedAt, now);

@@ -4,6 +4,11 @@ import type {
   CanvasStore,
 } from '@core/features/canvas/api/browser/stores/canvas-store';
 import { spokenProviderLabel } from '@core/features/canvas/api/provider-names';
+import { getOmpAccountsClient } from '@core/features/claude-accounts/api/browser/omp-client';
+import type {
+  OmpSessionTranscript,
+  OmpTranscriptMessage,
+} from '@core/features/claude-accounts/api/omp-types';
 import {
   accountIdFields,
   accountsProvider,
@@ -15,11 +20,13 @@ import {
   describeAccountsForChat,
   describeConversationDiagnostics,
   getConversationAccount,
+  moveLimitRefusal,
   resolveAccountChoice,
 } from '@core/features/claude-accounts/contributions/browser/conductor-accounts';
 import { getConversationsClient } from '@core/features/conversations/api/browser/client';
 import { formatConversationTitleForDisplay } from '@core/features/conversations/api/browser/conversation-title-utils';
 import { conversationRegistry } from '@core/features/conversations/api/browser/stores/conversation-registry';
+import { getProjectSshConnectionId } from '@core/features/projects/api/browser/stores/project-selectors';
 import {
   getTaskManagerStore,
   getTaskStore,
@@ -36,6 +43,7 @@ import {
 import { log } from '@core/primitives/logging/browser/logger';
 import { actionsFromTerminal, actionsFromTranscript } from '../../api/chat-conductor/observer';
 import { cleanTaskName } from '../../api/chat-conductor/task-name';
+import { startsWithConductorMark, type SubmittedPrompt } from '../../api/chat-conductor/turns';
 import { matchInstalledProvider } from '../../api/provider-match';
 import {
   answerPermission,
@@ -113,6 +121,198 @@ async function chatAgentPrompts(
   return { prompts, cursor: turns.at(-1)?.seq ?? cursor };
 }
 
+/** Oh My Pi's provider id. */
+const OMP_PROVIDER_ID = 'oh-my-pi';
+/** Messages of an Oh My Pi session file `read_chat` shows: its latest. */
+const OMP_TRANSCRIPT_MESSAGES = 200;
+/** Messages read back from an Oh My Pi session file for the prompts in them. */
+const OMP_PROMPT_MESSAGES = 50;
+/**
+ * Oh My Pi writes a prompt to its session file a moment after it is submitted: prompts this much
+ * older than the cursor are read again, and the ones already seen are known by their entry id.
+ */
+const OMP_PROMPT_GRACE_MS = 2 * 60_000;
+/** A submission Maestro saw the keys of and a session prompt this close together are one. */
+const OMP_SAME_PROMPT_MS = 60_000;
+/** Submissions remembered per chat, to know their prompt when the session file shows it later. */
+const OMP_TYPED_KEPT = 30;
+
+/** What a chat's earlier prompt reads remembered, so a session prompt is never told twice. */
+export type OmpPromptMemory = {
+  /** Session entry ids of user messages already read. */
+  readonly seen: Set<string>;
+  /** Submissions seen from the developer's keys: their text (null when unread) and time. */
+  typed: { text: string | null; at: number }[];
+};
+
+export function newOmpPromptMemory(): OmpPromptMemory {
+  return { seen: new Set(), typed: [] };
+}
+
+function comparablePrompt(text: string): string {
+  return text.replace(/\s+/g, ' ').trim().toLowerCase();
+}
+
+/** Shorter prompts are the same only when equal: a typed "y" is not "yes, ship it". */
+const SAME_PROMPT_PREFIX_MIN = 20;
+
+/** The same prompt, however the keys and the session file each cut or spaced it. */
+function samePrompt(a: string, b: string): boolean {
+  const left = comparablePrompt(a).slice(0, 60);
+  const right = comparablePrompt(b).slice(0, 60);
+  if (left.length === 0 || right.length === 0) return false;
+  if (left.length < SAME_PROMPT_PREFIX_MIN || right.length < SAME_PROMPT_PREFIX_MIN) {
+    return comparablePrompt(a) === comparablePrompt(b);
+  }
+  return left.startsWith(right) || right.startsWith(left);
+}
+
+function messageTime(message: OmpTranscriptMessage, fallback: number): number {
+  const at = message.at ? Date.parse(message.at) : NaN;
+  return Number.isFinite(at) ? at : fallback;
+}
+
+/**
+ * An Oh My Pi chat's prompts since the last read: the developer's submissions Maestro saw the keys
+ * of (`developer`), and the user messages in its session file that were not among them
+ * (`relayed`: typed in another window, before the app started, or passed on for the developer).
+ * Maestro's own messages and agents' messages are left out; a submission whose text the keys could
+ * not tell takes it from the session file. `first`: no earlier read, so only the latest
+ * {@link PROMPT_TURNS_FIRST} session prompts.
+ */
+export function mergeOmpPrompts(
+  typed: readonly { text: string | null; at: number }[],
+  messages: readonly OmpTranscriptMessage[],
+  memory: OmpPromptMemory,
+  first: boolean
+): SubmittedPrompt[] {
+  const prompts: Array<{ text: string | null; by: SubmittedPrompt['by']; at: number }> = typed.map(
+    (submission) => ({ text: submission.text, by: 'developer', at: submission.at })
+  );
+  const earlierTyped = memory.typed;
+  memory.typed = [...earlierTyped, ...typed].slice(-OMP_TYPED_KEPT);
+
+  let fresh = messages.filter(
+    (message): message is Extract<OmpTranscriptMessage, { role: 'user' }> =>
+      message.role === 'user' && (message.id === null || !memory.seen.has(message.id))
+  );
+  for (const message of fresh) if (message.id !== null) memory.seen.add(message.id);
+  fresh = fresh.filter((message) => message.from === 'user');
+  if (first) fresh = fresh.slice(-PROMPT_TURNS_FIRST);
+
+  const now = Date.now();
+  for (const message of fresh) {
+    const at = messageTime(message, now);
+    if (prompts.some((prompt) => prompt.text !== null && samePrompt(prompt.text, message.text))) {
+      continue;
+    }
+    const unread = prompts.find(
+      (prompt) =>
+        prompt.by === 'developer' &&
+        prompt.text === null &&
+        Math.abs(prompt.at - at) <= OMP_SAME_PROMPT_MS
+    );
+    if (unread) {
+      unread.text = message.text;
+      continue;
+    }
+    const toldBefore = earlierTyped.some((submission) =>
+      submission.text === null
+        ? Math.abs(submission.at - at) <= OMP_SAME_PROMPT_MS
+        : samePrompt(submission.text, message.text)
+    );
+    if (toldBefore) continue;
+    prompts.push({ text: message.text, by: 'relayed', at });
+  }
+  return prompts
+    .sort((a, b) => a.at - b.at)
+    .map((prompt) => ({ text: prompt.text, by: prompt.by }));
+}
+
+/**
+ * What every line of a message starts with in an Oh My Pi transcript. Plain ASCII: a line of
+ * box-drawing characters alone is dropped as terminal art (`cleanTerminalOutput`).
+ */
+const OMP_QUOTE = '  | ';
+
+/** An Oh My Pi session's messages as the lines `read_chat` numbers, oldest first. */
+export function formatOmpTranscript(transcript: OmpSessionTranscript): string {
+  const blocks = transcript.messages.map((message) => {
+    const who =
+      message.role === 'assistant'
+        ? 'The agent'
+        : startsWithConductorMark(message.text)
+          ? 'Sent to the agent by you'
+          : message.from === 'maestro'
+            ? 'Sent to the agent by Maestro'
+            : message.from === 'agent'
+              ? 'Sent to the agent by another agent'
+              : message.subAgent
+                ? `Typed into its sub-agent "${message.subAgent}" (by the developer, or passed on for them)`
+                : 'Sent to the agent (by the developer, or passed on for them)';
+    // Every line of a message is quoted, so only the headers start a line: a message cannot
+    // write a header of its own and pass for someone else's.
+    const body = message.text
+      .split('\n')
+      .map((line) => `${OMP_QUOTE}${line}`)
+      .join('\n');
+    return `${who}${message.at ? ` at ${message.at}` : ''}:\n${body}`;
+  });
+  const head = transcript.truncated
+    ? ['(From its Oh My Pi session file; earlier messages are not shown.)']
+    : ['(From its Oh My Pi session file.)'];
+  return [...head, ...blocks].join('\n\n');
+}
+
+/** Whether a chat is an Oh My Pi terminal agent whose session file is on this computer. */
+function readsOmpSessionFile(entry: AgentTileEntry): boolean {
+  return (
+    entry.providerId === OMP_PROVIDER_ID &&
+    entry.type !== 'acp' &&
+    !getProjectSshConnectionId(entry.projectId)
+  );
+}
+
+/**
+ * The latest messages of an Oh My Pi chat's root session file; null when it is not a local Oh My
+ * Pi terminal agent or nothing could be read. Other Oh My Pi chats of the task are excluded, so
+ * finding the session by folder and start time never takes another chat's.
+ */
+async function readOmpSession(
+  entry: AgentTileEntry,
+  options: { since?: number; limit: number }
+): Promise<OmpSessionTranscript | null> {
+  if (!readsOmpSessionFile(entry)) return null;
+  const conversations = conversationRegistry.get(entry.taskId)?.conversations;
+  const data = conversations?.get(entry.conversationId)?.data;
+  const cwd = getTaskStore(entry.projectId, entry.taskId)?.workspacePath ?? undefined;
+  const exclude = [...(conversations?.values() ?? [])].flatMap((conversation) =>
+    conversation.data.id !== entry.conversationId &&
+    conversation.data.providerId === OMP_PROVIDER_ID &&
+    conversation.data.sessionId
+      ? [conversation.data.sessionId]
+      : []
+  );
+  try {
+    const client = await getOmpAccountsClient();
+    const result = await client.sessionTranscript({
+      ...(data?.sessionId ? { sessionId: data.sessionId } : {}),
+      ...(cwd ? { cwd } : {}),
+      ...(entry.createdAt ? { startedAt: entry.createdAt } : {}),
+      ...(exclude.length > 0 ? { exclude: exclude.slice(0, 50) } : {}),
+      ...(options.since !== undefined ? { since: new Date(options.since).toISOString() } : {}),
+      limit: options.limit,
+    });
+    return result.sessionFile ? result : null;
+  } catch (error) {
+    log.warn('task conductor: Oh My Pi session file not read', {
+      conversationId: entry.conversationId,
+      error: errorMessage(error),
+    });
+    return null;
+  }
+}
+
 function snapshotOf(entry: AgentTileEntry): AgentSnapshot {
   return {
     status: entry.status,
@@ -169,6 +369,8 @@ export function createTaskAgentPort(canvas: CanvasStore, taskId: string): TaskAg
     const entry = entryForConversation(canvas, chatId);
     return entry?.taskId === taskId ? entry : undefined;
   };
+  /** Per Oh My Pi chat, what its prompt reads remembered. */
+  const ompPrompts = new Map<string, OmpPromptMemory>();
   const need = (chatId: string): AgentTileEntry => {
     const entry = find(chatId);
     if (!entry) throw new Error('This chat is not loaded, so its agent cannot be reached.');
@@ -219,6 +421,8 @@ export function createTaskAgentPort(canvas: CanvasStore, taskId: string): TaskAg
       currentAccount: () => getConversationAccount(conversationOf(entry)),
       resolveAccount: (reference) =>
         resolveAccountChoice(accountsProviderOf(entry.providerId) ?? 'claude', reference),
+      limitRefusal: (account) =>
+        moveLimitRefusal(accountsProviderOf(entry.providerId) ?? 'claude', account, Date.now()),
       move: async (accountId, followUpPrompt) => {
         const move = {
           conversationId: chatId,
@@ -309,8 +513,13 @@ export function createTaskAgentPort(canvas: CanvasStore, taskId: string): TaskAg
     },
 
     async readTranscript(chatId) {
+      const entry = need(chatId);
+      // An Oh My Pi agent's session file holds its whole conversation, which its terminal often
+      // does not: its latest messages, else the terminal as for any agent.
+      const omp = await readOmpSession(entry, { limit: OMP_TRANSCRIPT_MESSAGES });
+      if (omp && omp.messages.length > 0) return formatOmpTranscript(omp);
       // Every line there is: the whole chat transcript, or all of the terminal's scrollback.
-      const output = await readAgentOutput(need(chatId), Number.MAX_SAFE_INTEGER);
+      const output = await readAgentOutput(entry, Number.MAX_SAFE_INTEGER);
       return NO_OUTPUT_NOTE.test(output.trim()) ? '' : output;
     },
 
@@ -486,6 +695,20 @@ export function createTaskAgentPort(canvas: CanvasStore, taskId: string): TaskAg
       const submitted = developerSubmissionsSince(chatId, cursor ?? 0).filter(
         (submission) => submission.at <= now
       );
+      if (readsOmpSessionFile(entry)) {
+        // Oh My Pi records every prompt in its session file, whoever typed it and wherever: what
+        // the keys here did not show is added from there.
+        let memory = ompPrompts.get(chatId);
+        if (!memory) ompPrompts.set(chatId, (memory = newOmpPromptMemory()));
+        const session = await readOmpSession(entry, {
+          ...(cursor !== null ? { since: cursor - OMP_PROMPT_GRACE_MS } : {}),
+          limit: OMP_PROMPT_MESSAGES,
+        });
+        return {
+          prompts: mergeOmpPrompts(submitted, session?.messages ?? [], memory, cursor === null),
+          cursor: now,
+        };
+      }
       return {
         prompts: submitted.map((submission) => ({ text: submission.text, by: 'developer' })),
         cursor: now,

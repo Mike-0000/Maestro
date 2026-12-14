@@ -10,6 +10,7 @@ import { defineWireComponent, requireContract } from './component';
 import { createWireWorkerHost } from './host';
 import { runWireComponentWorker } from './run-component-worker';
 import { WORKER_NAME_ENV_VAR, type WorkerParentPort } from './types';
+import { DEFAULT_STABLE_RESET_MS } from './worker-slot';
 
 const api = defineContract({
   ping: procedure({ input: z.string(), output: z.string() }),
@@ -224,6 +225,75 @@ describe('WireWorkerHost and WorkerSlot', () => {
     await host.dispose();
   });
 
+  it('keeps restarting crashes that follow stable runs', async () => {
+    const clock = createManualClock();
+    const spawner = new FakeWorkerProcessSpawner();
+    const scope = createScope({ label: 'root' });
+    const host = createWireWorkerHost({ scope, processSpawner: spawner, clock });
+    const worker = host.create(apiComponent, {
+      name: 'demo',
+      executable: 'worker',
+      dependencies: {},
+      config: {},
+      shutdownGraceMs: 0,
+    });
+
+    const ready = worker.ready();
+    await flush();
+    void startChild(spawner.latest());
+    const client = await ready;
+
+    for (let crash = 1; crash <= 6; crash += 1) {
+      await clock.advanceBy(DEFAULT_STABLE_RESET_MS);
+      spawner.latest().emitExit({ code: 1 });
+      await waitFor(() => worker.state.kind === 'restarting');
+      expect(worker.state).toMatchObject({ kind: 'restarting', attempt: 0 });
+      await clock.advanceBy(RETRY_WINDOW_MS);
+      await waitFor(() => spawner.processes.length === crash + 1);
+      void startChild(spawner.latest());
+      await waitFor(() => worker.state.kind === 'ready');
+    }
+
+    expect(spawner.processes).toHaveLength(7);
+    await expect(client.ping('alive')).resolves.toBe('pong:alive');
+    await host.dispose();
+  });
+
+  it('still gives up on a crash loop of quick failures', async () => {
+    const clock = createManualClock();
+    const spawner = new FakeWorkerProcessSpawner();
+    const scope = createScope({ label: 'root' });
+    const host = createWireWorkerHost({ scope, processSpawner: spawner, clock });
+    const worker = host.create(apiComponent, {
+      name: 'demo',
+      executable: 'worker',
+      dependencies: {},
+      config: {},
+      shutdownGraceMs: 0,
+    });
+
+    const ready = worker.ready();
+    await flush();
+    void startChild(spawner.latest());
+    await ready;
+
+    for (let crash = 1; crash <= 5; crash += 1) {
+      await clock.advanceBy(1_000);
+      spawner.latest().emitExit({ code: 1 });
+      await waitFor(() => worker.state.kind === 'restarting');
+      await clock.advanceBy(RETRY_WINDOW_MS);
+      await waitFor(() => spawner.processes.length === crash + 1);
+      void startChild(spawner.latest());
+      await waitFor(() => worker.state.kind === 'ready');
+    }
+
+    spawner.latest().emitExit({ code: 1 });
+    await waitFor(() => worker.state.kind === 'failed');
+    expect(worker.state).toMatchObject({ kind: 'failed', attempts: 6 });
+    expect(spawner.processes).toHaveLength(6);
+    await host.dispose();
+  });
+
   it('starts workers explicitly and reports structured runtime logs', async () => {
     const { logger, calls } = createStubLogger();
     const spawner = new FakeWorkerProcessSpawner();
@@ -341,6 +411,9 @@ describe('WireWorkerHost and WorkerSlot', () => {
     await host.dispose();
   });
 });
+
+/** Covers the longest default retry delay without reaching the 10 s readiness timeout. */
+const RETRY_WINDOW_MS = 2_500;
 
 async function startChild(process: { childPort: WorkerParentPort }) {
   await runWireComponentWorker(apiComponent, { port: process.childPort, exit: () => {} });

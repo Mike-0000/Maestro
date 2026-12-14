@@ -105,6 +105,8 @@ export function createCoordinator(options?: {
   busyTimeoutMs?: number;
   now?: () => number;
   git?: (cwd: string, args: string[]) => Promise<string>;
+  /** Checks a repository folder answers before Git is started in it; rejects when it does not. */
+  probePath?: (path: string) => Promise<void>;
   runValidation?: (input: {
     repositoryPath: string;
     candidate: DeliveryCandidate;
@@ -211,3 +213,10 @@ export function createCoordinator(options?: {
   ): Promise<{ repositoryPath: string; gitCommonDir: string; repositoryId: string }>;
 };
 export function defaultStateRoot(): string;
+export const REPOSITORY_PROBE_TIMEOUT_MS: number;
+/** Rejects when the folder is missing, not a folder, or does not answer within `timeoutMs`. */
+export function probeRepositoryPath(
+  path: string,
+  timeoutMs?: number,
+  statPath?: (path: string) => Promise<{ isDirectory(): boolean }>
+): Promise<void>;

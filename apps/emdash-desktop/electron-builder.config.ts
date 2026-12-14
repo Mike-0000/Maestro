@@ -31,6 +31,9 @@ const config: Configuration = {
       // UPDATE_FEED_URL and a signing key are configured in app-identity.ts.
       url: UPDATE_FEED_URL ?? R2_BASE_URL,
       channel: UPDATE_CHANNEL,
+      // Azure Blob Storage answers multi-range requests with 200 and the whole file, which
+      // makes every differential download fall back to a full one. Single-range requests work.
+      useMultipleRangeRequest: false,
     },
   ],
   generateUpdatesFilesForAllChannels: false,

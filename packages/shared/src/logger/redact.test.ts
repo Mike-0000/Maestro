@@ -61,6 +61,33 @@ describe('redactPii', () => {
     expect(redactPii('192.168.1.25')).toContain('[REDACTED_IP]');
   });
 
+  it.each([
+    '2001:db8::1',
+    '::1',
+    'fe80::1ff:fe23:4567:890a',
+    '2001:0db8:85a3:0000:0000:8a2e:0370:7334',
+    '::ffff:192.168.1.25',
+  ])('redacts IPv6 address %s', (address) => {
+    expect(redactPii(`connect ${address} failed`)).toBe('connect [REDACTED_IP] failed');
+  });
+
+  it.each([
+    '02:27:00',
+    '12-14 02:27:00 to 02:27:18',
+    '10:17:34.546Z',
+    '12:45',
+    'std::fs::read',
+    'Foo::bar()',
+    'a::b',
+    'a lone :: in prose',
+  ])('leaves %s unchanged', (text) => {
+    expect(redactPii(text)).toBe(text);
+  });
+
+  it('still redacts MAC addresses', () => {
+    expect(redactPii('mac 00:1A:2B:3C:4D:5E')).toBe('mac [REDACTED_MAC]');
+  });
+
   it('redacts credentials in DSNs', () => {
     expect(redactPii('postgres://user:pass@host/db')).toContain('[REDACTED_CREDENTIALS]');
   });

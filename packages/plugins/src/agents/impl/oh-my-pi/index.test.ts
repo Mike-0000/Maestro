@@ -12,6 +12,15 @@ const launch = {
   ],
 };
 
+describe('oh-my-pi hooks', () => {
+  it('reports turn starts from its extension, so status does not follow typed Enter', () => {
+    expect(plugin.capabilities.hooks).toMatchObject({
+      kind: 'plugin',
+      supportedEvents: ['session', 'start', 'stop'],
+    });
+  });
+});
+
 describe('oh-my-pi session MCP', () => {
   it('declares MCP support so session servers reach the CLI', () => {
     expect(plugin.capabilities.mcp).toEqual({

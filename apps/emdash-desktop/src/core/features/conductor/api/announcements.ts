@@ -150,10 +150,115 @@ export function speaksRequestOutcome(outcome: {
   readonly status: string | null;
   /** The request and what was said about it. */
   readonly words: string;
+  /** What the agent asked, alone: one that asks to tell the developer something is said. */
+  readonly request?: string;
 }): boolean {
   if (outcome.status !== 'approved' && outcome.status !== 'answered') return true;
   if (outcome.kind === 'spawn_agent') return true;
+  if (outcome.request !== undefined && asksToTellDeveloper(outcome.request)) return true;
   return CONSEQUENTIAL.test(outcome.words);
+}
+
+/** A request meant for the developer's ears: to notify them, or that something is blocked. */
+const FOR_THE_DEVELOPER =
+  /\b(?:notify|tell|inform|let)\b[^.]{0,20}\bdeveloper\b|\bshut ?down\b|\bblocked\b/i;
+
+/**
+ * Whether an agent's request asks for the developer to be told something ("Please notify the
+ * developer…") or says it is blocked. Sent as a question to the conductor, it was once only shown,
+ * so the developer never heard it: such a question is said, with the answer after it.
+ */
+export function asksToTellDeveloper(request: string): boolean {
+  return FOR_THE_DEVELOPER.test(request);
+}
+
+/** How many announced agent states are remembered across restarts. */
+export const ANNOUNCED_KEYS_MAX = 200;
+
+/** Where the remembered keys are kept between restarts; null keeps them for this session only. */
+export type AnnouncedStorage = {
+  read(): string | null;
+  write(value: string): void;
+};
+
+/** The state of an agent that an announcement told: who, and what it is waiting in. */
+export function announcedKey(entry: {
+  readonly conversationId: string;
+  readonly status: string;
+  readonly notificationType: string | null;
+}): string {
+  return `${entry.conversationId}|${entry.status}|${entry.notificationType ?? ''}`;
+}
+
+/**
+ * The agent states already announced, kept across restarts. After a restart the canvas loads its
+ * agents after the conductor started, so an agent that finished long ago looked newly finished
+ * and was announced again on every start. A state stays known while the agent stays in it; once
+ * it moves to any other state, the next announcement of that state is news again.
+ *
+ * Every window of the app shares the storage, so each change reads what is stored first and
+ * writes back the merge: one window never drops the keys another just added.
+ */
+export class AnnouncedLedger {
+  /** This session's copy, used when there is no storage or it cannot be read. */
+  private keys: string[];
+
+  constructor(private readonly storage: AnnouncedStorage | null) {
+    this.keys = readKeys(storage) ?? [];
+  }
+
+  has(key: string): boolean {
+    return this.current().includes(key);
+  }
+
+  add(key: string): void {
+    this.change((keys) => {
+      const next = keys.filter((other) => other !== key);
+      next.push(key);
+      return next.slice(-ANNOUNCED_KEYS_MAX);
+    });
+  }
+
+  /**
+   * The agent is now in state `key`: what it was announced in before, in any other state, is
+   * forgotten, so that state is news when it comes back (a permission prompt, interrupted, then
+   * the same kind of prompt again).
+   */
+  keepOnly(conversationId: string, key: string): void {
+    const prefix = `${conversationId}|`;
+    if (!this.current().some((other) => other.startsWith(prefix) && other !== key)) return;
+    this.change((keys) => keys.filter((other) => !other.startsWith(prefix) || other === key));
+  }
+
+  private current(): string[] {
+    const stored = readKeys(this.storage);
+    if (stored) this.keys = stored;
+    return this.keys;
+  }
+
+  private change(apply: (keys: string[]) => string[]): void {
+    this.keys = apply(this.current());
+    try {
+      this.storage?.write(JSON.stringify(this.keys));
+    } catch {
+      // Storage full or unavailable: the keys still hold for this session.
+    }
+  }
+}
+
+/** The stored keys; null when there is no storage or what it holds cannot be read. */
+function readKeys(storage: AnnouncedStorage | null): string[] | null {
+  if (!storage) return null;
+  try {
+    const raw = storage.read();
+    if (raw === null) return [];
+    const parsed: unknown = JSON.parse(raw);
+    return Array.isArray(parsed)
+      ? parsed.filter((key): key is string => typeof key === 'string').slice(-ANNOUNCED_KEYS_MAX)
+      : null;
+  } catch {
+    return null;
+  }
 }
 
 /** A plan's notice that something did not start or did not arrive (`plan-store`'s wording). */

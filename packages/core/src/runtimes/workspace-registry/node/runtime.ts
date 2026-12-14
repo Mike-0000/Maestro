@@ -110,6 +110,13 @@ import {
 import type { SessionCounter, SessionKiller } from './session-cleanup';
 import { executeUpdateWorktree, type UpdateWorktreeExecutionResult } from './update-worktree';
 
+/**
+ * How long a project-config request waits for a workspace's `.emdash.json` read before it
+ * answers from what the model already holds (a read from an offline network share can take
+ * the length of an SMB timeout).
+ */
+const CONFIG_READ_WAIT_MS = 5_000;
+
 export type WorkspaceRegistryRuntimeOptions = {
   handle: StoreHandle<WorkspaceRegistryDb>;
   attachments: AttachmentStore;
@@ -145,6 +152,10 @@ export type WorkspaceRegistryRuntimeOptions = {
    * exercise sequencing through a fake runner.
    */
   scripts?: ScriptsClient;
+  /** Test seam for the `.emdash.json` reader; production reads the workspace's file. */
+  readConfig?: (workspacePath: string) => Promise<WorkspaceConfigEntry>;
+  /** How long a project-config request waits for a boot config read before answering. */
+  configReadWaitMs?: number;
   /** Host-level resolver layer. Production reads the host-settings runtime. */
   getHostSettings?: () => Promise<ProjectConfigHostDefaults>;
   activation?: {
@@ -195,14 +206,22 @@ export class WorkspaceRegistryRuntime {
    * Cache discipline (coalescing, change detection) lives in the shared ConfigModel.
    */
   private readonly configs = new ConfigModel<WorkspaceConfigEntry>({
-    read: (_id, workspacePath) => readWorkspaceConfig(workspacePath),
+    read: (_id, workspacePath) => this.readConfig(workspacePath),
     onChanged: (id, entry, previous, workspacePath) =>
       this.onConfigChanged(id, entry, previous, workspacePath),
     onReadError: (id, error, _previous, workspacePath) =>
       this.onConfigReadError(id, error, workspacePath),
     onReadSuccess: (id) => this.clearConfigReadError(id),
   });
-  private readonly bootConfigHydration: Promise<void>;
+  private readConfig: (workspacePath: string) => Promise<WorkspaceConfigEntry> =
+    readWorkspaceConfig;
+  /**
+   * Boot reads of each present record's `.emdash.json`, keyed by record id. Callers wait only
+   * for the records of the project they resolve, so one slow folder (an offline network share)
+   * never holds up every other project's config.
+   */
+  private readonly bootConfigReads = new Map<string, Promise<void>>();
+  private readonly configReadWaitMs: number;
   private disposed = false;
   private readonly killSessions: SessionKiller;
   private readonly countSessions: SessionCounter;
@@ -227,6 +246,8 @@ export class WorkspaceRegistryRuntime {
 
   constructor(options: WorkspaceRegistryRuntimeOptions) {
     const env = options.env ?? (async () => process.env);
+    if (options.readConfig) this.readConfig = options.readConfig;
+    this.configReadWaitMs = options.configReadWaitMs ?? CONFIG_READ_WAIT_MS;
     this.clock = options.clock ?? systemClock;
     this.logger = options.logger ?? noopLogger;
     this.inspector = options.inspector ?? ((path) => inspectWorkspacePath(path, env));
@@ -354,7 +375,7 @@ export class WorkspaceRegistryRuntime {
       // Scripts come from the config live model — no filesystem read inside the
       // activation verb. Boot hydration completes before the model is resolved.
       resolveLifecycleConfig: async (id) => {
-        await this.bootConfigHydration;
+        await this.awaitProjectConfigReads(id);
         const resolved = await this.resolveProjectConfigFor(id);
         return {
           scripts: {
@@ -398,12 +419,12 @@ export class WorkspaceRegistryRuntime {
       { list: () => this.recordsCell },
       { publish: { list: 'diff' } }
     );
-    this.bootConfigHydration = Promise.resolve().then(() => this.hydrateBootConfigs());
+    this.hydrateBootConfigs();
     this.projectConfigs = family(
       (key, scope) =>
         query({
           fetch: async () => {
-            await this.bootConfigHydration;
+            await this.awaitProjectConfigReads(key.workspaceId, this.configReadWaitMs);
             const state = await this.resolveProjectConfigFor(key.workspaceId);
             if (!state) throw new Error(`Workspace '${key.workspaceId}' was not found`);
             return state;
@@ -785,7 +806,7 @@ export class WorkspaceRegistryRuntime {
   async getProjectConfig(
     input: GetProjectConfigInput
   ): Promise<Result<ProjectConfigState, WorkspaceNotFoundError>> {
-    await this.bootConfigHydration;
+    await this.awaitProjectConfigReads(input.workspaceId, this.configReadWaitMs);
     const state = await this.resolveProjectConfigFor(input.workspaceId);
     return state ? ok(state) : err({ type: 'workspace-not-found', workspaceId: input.workspaceId });
   }
@@ -793,12 +814,14 @@ export class WorkspaceRegistryRuntime {
   async refreshProjectConfig(
     input: GetProjectConfigInput
   ): Promise<Result<ProjectConfigState, WorkspaceNotFoundError>> {
-    await this.bootConfigHydration;
+    await this.awaitProjectConfigReads(input.workspaceId, this.configReadWaitMs);
     const projectRootId = await this.enqueue(async () => {
       const record = this.store.get(input.workspaceId);
       const projectRoot = record ? this.projectRootFor(record) : null;
       if (!record || !projectRoot || record.observedStatus !== 'present') return null;
-      await this.refreshConfig(record.id, record.path);
+      // Bounded so a folder that does not answer cannot hold the mutation lane; the read
+      // keeps going and lands in the model (and the live config) when it finishes.
+      await this.settlesWithin(this.refreshConfig(record.id, record.path), this.configReadWaitMs);
       return projectRoot.id;
     });
     if (!projectRootId) {
@@ -825,7 +848,7 @@ export class WorkspaceRegistryRuntime {
     if (!projectRootId) {
       return err({ type: 'workspace-not-found', workspaceId: input.workspaceId });
     }
-    await this.bootConfigHydration;
+    await this.awaitProjectConfigReads(input.workspaceId, this.configReadWaitMs);
     await this.settleProjectConfigsForProjectRoot(projectRootId);
     const state = await this.resolveProjectConfigFor(input.workspaceId);
     return state ? ok(state) : err({ type: 'workspace-not-found', workspaceId: input.workspaceId });
@@ -849,7 +872,7 @@ export class WorkspaceRegistryRuntime {
     if (!projectRootId) {
       return err({ type: 'workspace-not-found', workspaceId: input.workspaceId });
     }
-    await this.bootConfigHydration;
+    await this.awaitProjectConfigReads(input.workspaceId, this.configReadWaitMs);
     const state = await this.resolveProjectConfigFor(input.workspaceId);
     return state ? ok(state) : err({ type: 'workspace-not-found', workspaceId: input.workspaceId });
   }
@@ -1027,7 +1050,7 @@ export class WorkspaceRegistryRuntime {
   private async createWorkspaceLocked(
     input: CreateWorkspaceInput
   ): Promise<Result<WorkspaceRecord, CreateWorkspaceError>> {
-    await this.bootConfigHydration;
+    await this.awaitProjectConfigReads(input.workspaceId);
     const canonical = await canonicalizeWorkspacePath(input.path);
     if (canonical === null) {
       return err({ type: 'path-not-found', path: input.path });
@@ -1217,7 +1240,7 @@ export class WorkspaceRegistryRuntime {
     // the failed step carries the stage's message for the Activity timeline. Artifact
     // patterns use the same personal > team > built-in resolution as the settings UI.
     // The legacy request field remains wire-compatible but is no longer a config layer.
-    await this.bootConfigHydration;
+    await this.awaitProjectConfigReads(input.repositoryId);
     const sourceConfig = await this.resolveProjectConfigFor(input.repositoryId);
     const preservePatterns = [...(sourceConfig?.resolved.preservePatterns.value ?? [])];
     const lifecycle = buildCreationLifecycle({ ...input, preservePatterns }, result, stages, now);
@@ -1311,7 +1334,7 @@ export class WorkspaceRegistryRuntime {
       return err({ type: 'spawn-failed', message: 'No scripts runtime is available on this host' });
     }
     const facts = await this.scriptFactsFor(record.path);
-    await this.bootConfigHydration;
+    await this.awaitProjectConfigReads(record.id);
     const resolved = await this.resolveProjectConfigFor(record.id);
     const command = resolved?.resolved[input.script]?.value;
     if (!command) {
@@ -1508,6 +1531,7 @@ export class WorkspaceRegistryRuntime {
       this.overlays.delete(input.workspaceId);
       this.scanner.evict(input.workspaceId);
       this.configs.delete(input.workspaceId);
+      this.bootConfigReads.delete(input.workspaceId);
       this.recordsCell.update((previous) => {
         const next = { ...previous };
         delete next[input.workspaceId];
@@ -1598,6 +1622,7 @@ export class WorkspaceRegistryRuntime {
   private recordVanished(record: DurableWorkspaceRecord, now: number): boolean {
     this.scanner.evict(record.id);
     this.configs.delete(record.id);
+    this.bootConfigReads.delete(record.id);
     if (record.origin === 'adopted') {
       this.deleteWorkspaceLocked({ workspaceId: record.id });
       return true;
@@ -1624,19 +1649,67 @@ export class WorkspaceRegistryRuntime {
     }
   }
 
-  private async hydrateBootConfigs(): Promise<void> {
-    await Promise.all(
-      this.store
-        .list()
-        .filter((record) => record.observedStatus === 'present')
-        .map(async (record) => {
-          try {
-            await this.refreshConfig(record.id, record.path);
-          } catch (error) {
+  /** Starts one boot read per present record; the map is filled before the constructor returns. */
+  private hydrateBootConfigs(): void {
+    for (const record of this.store.list()) {
+      if (record.observedStatus !== 'present') continue;
+      const read = Promise.resolve()
+        .then(() => this.refreshConfig(record.id, record.path))
+        .then(
+          () => undefined,
+          (error: unknown) => {
             this.logger.warn?.(`boot config hydration for '${record.path}' failed`, { error });
           }
-        })
-    );
+        );
+      this.bootConfigReads.set(record.id, read);
+    }
+  }
+
+  /**
+   * Waits for the boot config reads of the workspace's project: its project root and every
+   * child, the records `resolveProjectConfigFor` reads. With `timeoutMs`, gives up after that
+   * long and leaves the reads running: the caller answers from the seeded (empty) team layer,
+   * the read lands in the model and pokes the live config when it finishes, and the next call
+   * waits on it again. Callers that act once on the config (activation scripts, creation
+   * artifacts) pass no timeout so they never run without the team layer.
+   */
+  private async awaitProjectConfigReads(workspaceId: string, timeoutMs?: number): Promise<void> {
+    const record = this.store.get(workspaceId);
+    if (!record) return;
+    const projectRoot = this.projectRootFor(record);
+    const ids = new Set([record.id]);
+    if (projectRoot) {
+      for (const candidate of this.store.list()) {
+        if (candidate.id === projectRoot.id || candidate.parentId === projectRoot.id) {
+          ids.add(candidate.id);
+        }
+      }
+    }
+    const pending = [...ids]
+      .map((id) => this.bootConfigReads.get(id))
+      .filter((read): read is Promise<void> => read !== undefined);
+    if (pending.length === 0) return;
+    const all = Promise.all(pending).then(() => undefined);
+    if (timeoutMs === undefined) return all;
+    if (!(await this.settlesWithin(all, timeoutMs))) {
+      this.logger.info?.(
+        `project config for '${record.path}' answered before its config files were read`,
+        { timeoutMs }
+      );
+    }
+  }
+
+  /** Whether `work` settles within `timeoutMs`; the work keeps running either way. */
+  private async settlesWithin(work: Promise<unknown>, timeoutMs: number): Promise<boolean> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timedOut = new Promise<false>((resolve) => {
+      timer = setTimeout(() => resolve(false), timeoutMs);
+    });
+    try {
+      return await Promise.race([work.then(() => true as const), timedOut]);
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   private async resolveProjectConfigFor(id: string): Promise<ProjectConfigState | null> {

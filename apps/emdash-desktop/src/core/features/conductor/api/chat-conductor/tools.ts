@@ -166,6 +166,12 @@ export const chatConductorToolSchemas = {
       .max(60)
       .optional()
       .describe('Deprecated: the same as account, which wins when both are given.'),
+    despite_limit: z
+      .boolean()
+      .optional()
+      .describe(
+        'Move to the account even though it is nearly at its usage limit, which Maestro otherwise refuses. Only when the developer named this account in their own words and asked for it anyway.'
+      ),
     prompt: z
       .string()
       .min(1)

@@ -1177,7 +1177,7 @@ describe('moveClaudeAccount', () => {
       fromAccountId: 'primary',
       toAccountId: 'account-1',
       restarted: true,
-      followUpSent: false,
+      followUp: 'none',
     });
     const move = vi.fn(async () => moved);
 
@@ -1275,7 +1275,7 @@ describe('moveCodexAccount', () => {
         fromAccountId: 'primary',
         toAccountId: 'codex-1',
         restarted: true,
-        followUpSent: false,
+        followUp: 'none',
       })
     );
     expect(restart).toHaveBeenCalledWith(
@@ -1380,7 +1380,7 @@ describe('moveOmpAccount', () => {
         fromAccountId: 'primary',
         toAccountId: plus,
         restarted: true,
-        followUpSent: false,
+        followUp: 'none',
       })
     );
     expect(restart).toHaveBeenCalledWith(
