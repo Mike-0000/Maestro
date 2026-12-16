@@ -173,6 +173,8 @@ export function createDesktopWireOptions(
       openSelectDirectoryDialog: (input) => appOperations.openSelectDirectoryDialog(input),
       openSelectAudioFileDialog: (input) => appOperations.openSelectAudioFileDialog(input),
       saveTextFile: (input) => appOperations.saveTextFile(input),
+      saveFileToDownloads: (input) => appOperations.saveFileToDownloads(input),
+      showDownloadedItem: (input) => appOperations.showDownloadedItem(input),
       readAudioFileDataUrl: ({ filePath }) => appOperations.readAudioFileDataUrl(filePath),
       minimizeWindow: () => appOperations.minimizeWindow(),
       toggleMaximizeWindow: () => appOperations.toggleMaximizeWindow(),

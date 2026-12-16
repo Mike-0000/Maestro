@@ -27,6 +27,7 @@ import {
   Circle,
   Copy,
   CopyMinus,
+  Download,
   FilePen,
   FilePlus,
   FileText,
@@ -41,6 +42,7 @@ import { observer } from 'mobx-react-lite';
 import React, { useCallback, useMemo, useRef, useState } from 'react';
 import type { RenderableFileNode } from '@core/features/editor/api/browser/file-tree/tree-utils';
 import type { FileTabResource } from '@core/features/editor/api/browser/task-editor/stores/file-tab-resource';
+import { canDownloadFileTreeNode } from '@core/features/editor/browser/file-tree/download-menu';
 import {
   buildFileTreeGitDecorations,
   type FileTreeGitDecorations,
@@ -51,6 +53,7 @@ import type { FilesStore } from '@core/features/editor/browser/task-editor/store
 import { FileIcon } from '@core/features/editor/contributions/browser/file-icon';
 import { fileTreeScope } from '@core/features/editor/contributions/scopes';
 import { getFilesClient } from '@core/features/files/api/browser/client';
+import { downloadWorkspaceFile } from '@core/features/files/api/browser/download-file';
 import { useAppSettingsKey } from '@core/features/settings/api/browser/use-app-settings-key';
 import { gitCheckoutStoreToken } from '@core/features/source-control/contributions/browser/workspace-store-tokens';
 import { openFile as openWorkbenchFile } from '@core/features/workbench/api/browser/open-file';
@@ -599,6 +602,36 @@ export const EditorFileTree = observer(function EditorFileTree() {
     }
   };
 
+  const downloadFile = async (node: FileTreeNode) => {
+    if (!canDownloadFileTreeNode(node)) return;
+    const outcome = await downloadWorkspaceFile(
+      hostFileRefFromNativePath(node.path, workspace.sshConnectionId)
+    );
+    if (outcome.kind === 'error') {
+      toast.error('Download failed', { description: outcome.message });
+      return;
+    }
+    if (outcome.kind === 'started') {
+      toast('Download started', { description: outcome.name });
+      return;
+    }
+    const savedPath = outcome.path;
+    toast('Saved to Downloads', {
+      description: savedPath,
+      action: {
+        label: 'Show in folder',
+        onClick: () => {
+          void (async () => {
+            const result = await (await getHostClient()).showDownloadedItem({ path: savedPath });
+            if (!result.success) {
+              toast.error('Show failed', { description: resultErrorMessage(result.error) });
+            }
+          })();
+        },
+      },
+    });
+  };
+
   const selectionOrNode = (node?: FileTreeNode): FileTreeNode[] => {
     if (node && !selectedPaths.has(node.path)) return [node];
     if (selectedNodes.length > 0) return selectedNodes;
@@ -712,6 +745,14 @@ export const EditorFileTree = observer(function EditorFileTree() {
         label: 'Copy Contents',
         icon: <FileText size={14} />,
         onSelect: () => void copyFile(node),
+      });
+    }
+    if (canDownloadFileTreeNode(node)) {
+      items.push({
+        id: 'download',
+        label: 'Download',
+        icon: <Download size={14} />,
+        onSelect: () => void downloadFile(node),
       });
     }
     items.push(

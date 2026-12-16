@@ -21,8 +21,12 @@ import {
   type DesktopDomain,
 } from '@core/manifests/shared/client-mode-routing';
 import { desktopDomainContracts } from '@core/manifests/shared/domain-contracts';
-import { desktopHostContract } from '@core/primitives/desktop-host/api/host-contract';
+import {
+  desktopHostContract,
+  MAX_SAVE_DOWNLOAD_BYTES,
+} from '@core/primitives/desktop-host/api/host-contract';
 import { loggingWireContract } from '@core/primitives/logging/api/wire-contract';
+import { downloadBytesInBrowser } from './browser-download';
 import type { WebHostClient } from './web-link';
 
 // The web client's desktop Wire bundle: what a Maestro client's main process serves its renderer
@@ -231,6 +235,15 @@ function createWebDesktopHostController(deps: WebControllerDeps): Controller {
       downloadText(defaultPath, content);
       return { success: true as const, path: undefined };
     },
+    // A browser download: the page cannot pick the folder or learn the saved path.
+    saveFileToDownloads: ({ name, bytes, mimeType }) => {
+      if (bytes.byteLength > MAX_SAVE_DOWNLOAD_BYTES) {
+        return { success: false as const, error: 'The file is too large to download.' };
+      }
+      downloadBytesInBrowser({ name, bytes, mimeType });
+      return { success: true as const, path: undefined };
+    },
+    showDownloadedItem: unsupported,
     readAudioFileDataUrl: unsupported,
     minimizeWindow: unsupported,
     toggleMaximizeWindow: unsupported,

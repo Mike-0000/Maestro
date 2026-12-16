@@ -350,6 +350,9 @@ function localHostOperations(loopback: HostLoopback | null): LocalHostOperations
     openSelectDirectoryDialog: (input) => appOperations.openSelectDirectoryDialog(input),
     openSelectAudioFileDialog: (input) => appOperations.openSelectAudioFileDialog(input),
     saveTextFile: (input) => appOperations.saveTextFile(input),
+    // "Download" lands in this computer's Downloads folder, not the host's.
+    saveFileToDownloads: (input) => appOperations.saveFileToDownloads(input),
+    showDownloadedItem: (input) => appOperations.showDownloadedItem(input),
     readAudioFileDataUrl: ({ filePath }) => appOperations.readAudioFileDataUrl(filePath),
     minimizeWindow: () => appOperations.minimizeWindow(),
     toggleMaximizeWindow: () => appOperations.toggleMaximizeWindow(),
