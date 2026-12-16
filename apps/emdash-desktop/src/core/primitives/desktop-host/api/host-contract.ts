@@ -73,6 +73,13 @@ type OptionalPathResult =
 
 export const desktopHostDomain = 'host' as const;
 
+/**
+ * The largest file "Download" saves. The bytes travel through Wire in memory, and the files
+ * runtime never reads more than 100 MB in one `readBytes` call (`MAX_READ_BYTES`), so this
+ * matches it.
+ */
+export const MAX_SAVE_DOWNLOAD_BYTES = 100 * 1024 * 1024;
+
 export const desktopHostContract = defineContract({
   openExternal: procedure({
     input: z.object({ url: z.string() }),
@@ -157,6 +164,24 @@ export const desktopHostContract = defineContract({
   saveTextFile: procedure({
     input: z.object({ title: z.string(), defaultPath: z.string(), content: z.string() }),
     output: z.custom<OptionalPathResult>(),
+  }),
+  /**
+   * Saves a file's bytes into the Downloads folder of the computer the person sits at, under a
+   * unique name. A desktop window (local or client mode) writes it and returns the path; a web
+   * client starts a browser download and returns no path.
+   */
+  saveFileToDownloads: procedure({
+    input: z.object({
+      name: z.string(),
+      bytes: z.custom<Uint8Array>(),
+      mimeType: z.string().optional(),
+    }),
+    output: z.custom<OptionalPathResult>(),
+  }),
+  /** Shows a file saved by `saveFileToDownloads` in this computer's file manager. */
+  showDownloadedItem: procedure({
+    input: z.object({ path: z.string() }),
+    output: z.custom<ActionResult>(),
   }),
   readAudioFileDataUrl: procedure({
     input: z.object({ filePath: z.string() }),

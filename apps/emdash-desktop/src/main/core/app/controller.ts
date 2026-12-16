@@ -2,6 +2,7 @@ import { execFile } from 'node:child_process';
 import { arch, release } from 'node:os';
 import { promisify } from 'node:util';
 import type { HostFileRef } from '@emdash/core/primitives/path/api';
+import { app, shell } from 'electron';
 import type { OpenInAppId } from '@core/primitives/open-in-apps/api/open-in-apps';
 import {
   ackShutdownFlush,
@@ -13,6 +14,7 @@ import {
   persistClipboardImagePath,
   persistDroppedBlobBytes,
 } from '@main/core/app/persist-terminal-attachment';
+import { isPathInsideDirectory, saveBytesToDownloads } from '@main/core/app/save-to-downloads';
 import { submitFeedbackToRelay, type FeedbackAttachment } from '@main/core/app/submit-feedback';
 import { getDiagnosticLogAttachment } from '@main/host/file-logger';
 import { setApplicationMenuKeybindings } from '@main/host/menu';
@@ -173,6 +175,32 @@ export const appOperations = {
         error: error instanceof Error ? error.message : String(error),
       };
     }
+  },
+  saveFileToDownloads: async (args: { name: string; bytes: Uint8Array; mimeType?: string }) => {
+    try {
+      const path = await saveBytesToDownloads({
+        dir: app.getPath('downloads'),
+        name: args.name,
+        bytes: args.bytes,
+      });
+      return { success: true as const, path };
+    } catch (error) {
+      log.error('app:saveFileToDownloads failed', {
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return {
+        success: false as const,
+        error: error instanceof Error ? error.message : String(error),
+      };
+    }
+  },
+  showDownloadedItem: async ({ path }: { path: string }) => {
+    // Only files "Download" saved: anything inside this computer's Downloads folder.
+    if (!isPathInsideDirectory(app.getPath('downloads'), path)) {
+      return { success: false, error: 'Only files in the Downloads folder can be shown.' };
+    }
+    shell.showItemInFolder(path);
+    return { success: true };
   },
   readAudioFileDataUrl: async (filePath: string) => {
     try {
