@@ -82,7 +82,7 @@ export class LiveFollower<T> {
   private sequence = -1;
   private needsResync = false;
   private resyncAttempt = 0;
-  private loop: Promise<void> | undefined;
+  private running = false;
   private waiters: RefreshWaiter[] = [];
   private disposed = false;
   private readonly disposeController = new AbortController();
@@ -110,7 +110,7 @@ export class LiveFollower<T> {
 
   /** True while a resync is needed or in flight, including after a give-up. */
   get stale(): boolean {
-    return this.needsResync || this.loop !== undefined;
+    return this.needsResync || this.running;
   }
 
   seed(snapshot: LiveSnapshot<T>): void {
@@ -166,7 +166,7 @@ export class LiveFollower<T> {
     });
     // Joining an in-flight resync is enough to become fresh; only start a new
     // refetch when no loop is running.
-    if (!this.loop) this.needsResync = true;
+    if (!this.running) this.needsResync = true;
     this.kick();
     return promise;
   }
@@ -198,20 +198,29 @@ export class LiveFollower<T> {
   }
 
   private kick(): void {
-    if (this.loop) return;
-    this.loop = this.runResyncLoop().finally(() => {
-      this.loop = undefined;
-    });
+    if (this.running) return;
+    this.running = true;
+    void this.runResyncLoop();
   }
 
   private async runResyncLoop(): Promise<void> {
     while (this.needsResync && !this.disposed) {
       this.needsResync = false;
       try {
+        const requestedAt = this.sequence;
         const snapshot = await this.refetchSnapshot();
         if (this.disposed) return;
-        this.seed(snapshot);
         this.resyncAttempt = 0;
+        // Do not roll back deltas applied during a refetch. In particular a
+        // late log suffix cannot replace the current screen.
+        if (
+          this.sequence !== requestedAt &&
+          snapshot.generation === this.generation &&
+          snapshot.sequence < this.sequence
+        ) {
+          continue;
+        }
+        this.seed(snapshot);
       } catch (error) {
         if (this.disposed) return;
         this.needsResync = true;
@@ -255,6 +264,9 @@ export class LiveFollower<T> {
   }
 
   private settleWaiters(settle: (waiter: RefreshWaiter) => void): void {
+    // An awaiting caller can refresh again before a promise.finally callback
+    // would run. It must start a new refetch, not join an already settled loop.
+    this.running = false;
     const waiters = this.waiters;
     this.waiters = [];
     for (const waiter of waiters) settle(waiter);

@@ -236,7 +236,7 @@ export class TerminalsRuntime {
     const source = this.logFor(key);
     const sessionKey = sessionKeyFor(key);
     return {
-      snapshot: () => source.snapshot(),
+      snapshot: (cursor) => source.snapshot(cursor),
       subscribe: (cb) => {
         this.lifecycle.attach(sessionKey);
         const unsubscribe = source.subscribe(cb);

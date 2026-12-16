@@ -1,4 +1,5 @@
 import type { LiveMutationResult, LiveSource } from '../../api/channel';
+import type { CallMeta } from '../../api/controller';
 import type {
   LiveModelKey,
   LiveModelMutations,
@@ -26,7 +27,8 @@ export type LiveModelProvider<Group extends LiveModelDef = LiveModelDef> = {
   ): LiveSource | Promise<LiveSource | null | undefined> | null | undefined;
   runMutation<Name extends Extract<keyof LiveModelMutations<Group>, string>>(
     name: Name,
-    envelope: LiveModelMutationEnvelope<Group, Name>
+    envelope: LiveModelMutationEnvelope<Group, Name>,
+    meta?: CallMeta
   ): Promise<
     LiveMutationResult<
       MutationData<LiveModelMutations<Group>[Name]>,

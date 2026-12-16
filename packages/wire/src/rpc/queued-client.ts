@@ -12,6 +12,7 @@ import type {
 } from '../api/client';
 import type { Contract, ContractDefinitions } from '../api/define';
 import { isEndpointDef } from '../api/define';
+import { WireError } from '../api/protocol';
 import { encodeTopic } from '../api/topics';
 
 /**
@@ -20,7 +21,8 @@ import { encodeTopic } from '../api/topics';
  * can issue calls before the backing worker or connection exists: early calls
  * queue on the readiness promise and complete once it resolves, and a
  * readiness failure (for example a worker spawn error) rejects every queued
- * and future call with that failure. No artificial timeout is introduced —
+ * and future call with that failure. Calls requiring a connection never wait
+ * on an outstanding readiness barrier. No artificial timeout is introduced —
  * the readiness promise's own lifecycle decides when queued calls settle.
  *
  * Live endpoint handles are constructed synchronously with their canonical
@@ -32,12 +34,26 @@ export function queuedClient<Defs extends ContractDefinitions>(
   ready: () => Promise<ContractClient<Defs>>
 ): ContractClient<Defs> {
   let memo: Promise<ContractClient<Defs>> | undefined;
-  const readyOnce = (): Promise<ContractClient<Defs>> => (memo ??= ready());
-  return buildQueuedContractClient(
-    contract,
-    [],
-    readyOnce as () => Promise<unknown>
-  ) as ContractClient<Defs>;
+  let settled = false;
+  const markSettled = (): void => {
+    settled = true;
+  };
+  const readyOnce = (requireConnected?: boolean): Promise<unknown> => {
+    if (!memo) {
+      memo = ready();
+      void memo.then(markSettled, markSettled);
+    }
+    if (!requireConnected || settled) return memo;
+    // Observe an already resolved promise, without registering another pending
+    // command on an owner link that may not attach for hours.
+    return Promise.resolve().then(() => {
+      if (!settled) {
+        throw new WireError('DISCONNECTED', 'Wire client is not ready', { delivery: 'not-sent' });
+      }
+      return memo;
+    });
+  };
+  return buildQueuedContractClient(contract, [], readyOnce) as ContractClient<Defs>;
 }
 
 type AnyClientEntry = Record<string, unknown>;
@@ -45,7 +61,7 @@ type AnyClientEntry = Record<string, unknown>;
 function buildQueuedContractClient(
   contract: ContractDefinitions,
   path: string[],
-  ready: () => Promise<unknown>
+  ready: (requireConnected?: boolean) => Promise<unknown>
 ): Record<string, unknown> {
   const result: Record<string, unknown> = {};
   for (const [name, def] of Object.entries(contract)) {
@@ -55,19 +71,20 @@ function buildQueuedContractClient(
       continue;
     }
 
-    const leaf = (): Promise<unknown> => ready().then((client) => resolvePath(client, entryPath));
+    const leaf = (options?: ProcedureCallOptions): Promise<unknown> =>
+      ready(options?.requireConnected).then((client) => resolvePath(client, entryPath));
 
     switch (def.kind) {
       case 'procedure':
       case 'downloadFile':
         result[name] = (input: unknown, options?: ProcedureCallOptions) =>
-          leaf().then((fn) =>
+          leaf(options).then((fn) =>
             (fn as (i: unknown, o?: ProcedureCallOptions) => unknown)(input, options)
           );
         break;
       case 'uploadFile':
         result[name] = (input: unknown, file: unknown, options?: FileUploadCallOptions) =>
-          leaf().then((fn) =>
+          leaf(options).then((fn) =>
             (fn as (i: unknown, f: unknown, o?: FileUploadCallOptions) => unknown)(
               input,
               file,
@@ -105,9 +122,10 @@ function buildQueuedContractClient(
         const handle: LiveJobClientHandle = {
           kind: 'liveJobClientHandle',
           def,
-          start: async (input) => await ((await leaf()) as LiveJobClientHandle).start(input),
-          cancel: async (jobId) => {
-            await ((await leaf()) as LiveJobClientHandle).cancel(jobId);
+          start: async (input, options) =>
+            await ((await leaf(options)) as LiveJobClientHandle).start(input, options),
+          cancel: async (jobId, options) => {
+            await ((await leaf(options)) as LiveJobClientHandle).cancel(jobId, options);
           },
           handle: (jobId) =>
             queuedLiveHandle(encodeTopic(def.id, { jobId }), async () =>
@@ -135,7 +153,7 @@ function buildQueuedContractClient(
             options?: MutationCallOptions
           ) =>
             await (
-              (await leaf()) as {
+              (await leaf(options)) as {
                 mutate(
                   name: string,
                   envelope: { key: unknown; input: unknown; mutationId?: string },
@@ -158,11 +176,11 @@ function queuedLiveHandle<T>(
 ): LiveClientHandle<T> {
   return {
     topic,
-    snapshot: async () => await (await getHandle()).snapshot(),
+    snapshot: async (cursor) => await (await getHandle()).snapshot(cursor),
     attach: async (push, options) => await (await getHandle()).attach(push, options),
     asLiveSource() {
       return {
-        snapshot: async () => await (await getHandle()).snapshot(),
+        snapshot: async (cursor) => await (await getHandle()).snapshot(cursor),
         subscribe: async (cb, options) =>
           await (await getHandle()).asLiveSource().subscribe(cb, options),
       };

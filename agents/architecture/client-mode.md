@@ -47,7 +47,7 @@ the database and worker host rigged to throw.
 
 | File | Role |
 | --- | --- |
-| `host-link.ts` | One Wire connection over a reconnecting transport; each physical connection is a fresh `/owner/wire` socket that passed `session.attach`. Calls queue while down. Unrepairable refusals block instead of failing (`retryNow`, `takeOver` release them). Reloads the window only when `hostBootId` changes (`brainEpoch` is always 0). |
+| `host-link.ts` | One Wire connection over fresh `/owner/wire` sockets, each authenticated by `session.attach`. Shares reconnect and heartbeat policy with the owner web client. Reloads the window only when `hostBootId` changes (`brainEpoch` is always 0). |
 | `client-controllers.ts` | The client's desktop Wire bundle, built from the routing table: `forward` domains become forwarders, `local`/`custom` domains get the client's own controllers. |
 | `client-session-controller.ts` | The client-only `clientSession` domain (status live model, `pair`, `retryNow`, `takeOver`, `forget`, `relaunch`, `requestHostUpdate`, `createShortcut`). Deliberately not in `desktopDomainContracts`. |
 | `connection-store.ts` | The one paired host in `<userData>/client-connection.json`; token and Cloudflare Access secret encrypted with `safeStorage`, nothing stored when encryption is unavailable. |
@@ -228,6 +228,17 @@ the host's platform for decisions about where projects and terminals live. `rend
 awaits `runClientGate` (pairing, connecting, blocked panels) before booting the UI, and
 `App.tsx` mounts `ConnectionOverlay`. Features hide or swap client-irrelevant controls behind
 `isClientMode()` (tray icon, open-in menus, local directory pickers, drop handling).
+
+**Temporary disconnects.** The workspace stays open for reading, copying, navigation and local
+drafts, with a retry banner instead of a modal. Only known read-only queries and live subscriptions
+can wait for a new connection. Host commands (including terminal input, prompts, permissions and
+file writes) fail rather than queue or replay; submit them again once reconnected. An operation
+already sent before the drop may have run: check the refreshed state before repeating it.
+A refusal, revoked pairing or takeover locks the workspace until access is restored.
+
+Desktop wake and browser resume check the link immediately. Probes share one adaptive heartbeat;
+suspend retires the old socket. The browser checks that pairing actually set its device cookie.
+A timed-out or failed sign-out is not confirmation: retry, or revoke the device on the host.
 
 **Local mode stays inert.** Without the search parameter every client branch is off and the
 local app behaves exactly as before. Boundary tests enforce it:

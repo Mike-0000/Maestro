@@ -6,18 +6,12 @@ import {
 import { err, ok, type Result } from '@emdash/shared';
 import { createScope, type Scope } from '@emdash/shared/concurrency';
 import { createEventStreamHost } from '@emdash/wire/live';
-import {
-  blobSourceFromBytes,
-  createInProcessWire,
-  defineContract,
-  type ContractClient,
-} from '@emdash/wire/rpc';
+import { blobSourceFromBytes, createInProcessWire, type ContractClient } from '@emdash/wire/rpc';
 import { observe, remote } from '@emdash/wire/state';
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
-import {
-  remoteAccessContract,
-  type RemoteConductorCommand,
-  type RemoteConductorSnapshot,
+import type {
+  RemoteConductorCommand,
+  RemoteConductorSnapshot,
 } from '@core/features/remote-access/api';
 import {
   DEFAULT_VOICE_SETTINGS,
@@ -31,13 +25,23 @@ import { createRemoteVoice, type RemoteVoice } from './remote-voice';
 import { testRemoteControl } from './testing';
 
 const SNAPSHOT: RemoteConductorSnapshot = {
+  viewerId: 'brain',
+  channel: crypto.randomUUID(),
+  epoch: 1,
   phase: 'thinking',
   activity: 'Reading Atlas',
   lastUtterance: 'what is Atlas doing',
   reply: 'Atlas is running the tests.',
   replyAt: 42,
   error: null,
-  pending: { id: 1, label: 'Send to Atlas', kind: 'confirm', startedAt: 10, durationMs: 30000 },
+  pending: {
+    id: 1,
+    targetId: 'target',
+    label: 'Send to Atlas',
+    kind: 'confirm',
+    startedAt: 10,
+    durationMs: 30000,
+  },
   plan: null,
   agentNames: ['Atlas', 'Bravo'],
   vocabulary: ['Atlas', 'Bravo', 'chorus'],
@@ -52,6 +56,7 @@ describe('remote voice', () => {
   let transcribe: Mock<(input: { vocabulary: string[] }) => Promise<TranscribeResult>>;
   let startTts: Mock<(input: { requestId: string; text: string }) => Promise<void>>;
   let commands: RemoteConductorCommand[];
+  let acknowledgment: 'accepted' | 'refused' | 'uncertain';
   let voice: RemoteVoice;
   let api: ContractClient<typeof remoteDeviceWireContract.remote.voice>;
   let hud: RemoteVoiceState | undefined;
@@ -84,20 +89,16 @@ describe('remote voice', () => {
     } as never);
     scope.add(() => host.dispose());
 
-    const conductorCommands = createEventStreamHost(remoteAccessContract.conductorCommands);
     commands = [];
-    const window = createInProcessWire(
-      defineContract({ conductorCommands: remoteAccessContract.conductorCommands }),
-      { conductorCommands }
-    );
-    scope.add(() => window.dispose());
-    scope.add(
-      await window.client.conductorCommands.subscribe(undefined, {
-        onEvent: (command) => commands.push(command),
-      })
-    );
-
-    voice = createRemoteVoice({ voice: host.client, conductorCommands, scope });
+    acknowledgment = 'accepted';
+    voice = createRemoteVoice({
+      voice: host.client,
+      scope,
+      send: async (_snapshot, command) => {
+        commands.push(command);
+        return acknowledgment;
+      },
+    });
     scope.add(() => voice.dispose());
 
     const device = createInProcessWire(remoteDeviceWireContract, {
@@ -164,16 +165,32 @@ describe('remote voice', () => {
     expect(startTts).not.toHaveBeenCalled();
   });
 
-  it('delivers words and answers to the window as commands', async () => {
-    voice.publishConductorState(SNAPSHOT);
+  it('binds an answer to the live target and never routes free text to a pending action', async () => {
+    voice.publishConductorState({ ...SNAPSHOT, pending: null });
     expect((await api.say({ text: 'tell Atlas to run the tests' })).success).toBe(true);
-    expect((await api.respond({ decision: 'no' })).success).toBe(true);
-    await vi.waitFor(() =>
-      expect(commands).toEqual([
-        { type: 'utterance', text: 'tell Atlas to run the tests' },
-        { type: 'respond', decision: 'no' },
-      ])
-    );
+    voice.publishConductorState(SNAPSHOT);
+    expect((await api.say({ text: 'yes' })).success).toBe(false);
+    expect((await api.respond({ decision: 'yes', targetId: 'old' })).success).toBe(false);
+    expect((await api.respond({ decision: 'no', targetId: 'target' })).success).toBe(true);
+    expect(commands).toEqual([
+      { type: 'utterance', text: 'tell Atlas to run the tests', epoch: 1 },
+      { type: 'respond', decision: 'no', targetId: 'target', epoch: 1 },
+    ]);
+  });
+
+  it('distinguishes rejection at execution from a lost reply', async () => {
+    voice.publishConductorState(SNAPSHOT);
+    const decision = { decision: 'yes', targetId: 'target' } as const;
+    acknowledgment = 'refused';
+    expect(await api.respond(decision)).toMatchObject({
+      success: false,
+      error: { type: 'failed' },
+    });
+    acknowledgment = 'uncertain';
+    expect(await api.respond(decision)).toMatchObject({
+      success: false,
+      error: { type: 'uncertain' },
+    });
   });
 
   it('forwards only partials and audio that belong to device streams and requests', async () => {

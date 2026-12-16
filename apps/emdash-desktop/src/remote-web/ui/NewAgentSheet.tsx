@@ -1,9 +1,10 @@
 import { ChevronDown } from 'lucide-react';
 import { observer } from 'mobx-react-lite';
-import { useId, useState, type FormEvent, type ReactNode } from 'react';
+import { useId, type FormEvent, type ReactNode } from 'react';
 import { mostRecentProjectId } from '../lib/agent-groups';
+import { promptOutbox } from '../state/prompt-outbox';
 import { useApp, useRouter } from './app-context';
-import { Button, Spinner } from './controls';
+import { Button, Spinner, TextAction } from './controls';
 import { Sheet } from './Sheet';
 
 const PROMPT_MAX = 100_000;
@@ -18,11 +19,11 @@ export const NewAgentSheet = observer(function NewAgentSheet() {
   const projects = overview?.projects ?? [];
   const providers = overview?.providers ?? [];
 
-  const [projectChoice, setProjectChoice] = useState<string | null>(null);
-  const [providerChoice, setProviderChoice] = useState<string | null>(null);
-  const [prompt, setPrompt] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const outbox = promptOutbox(app);
+  const { projectId: projectChoice, providerId: providerChoice, prompt, attempt } = outbox.newAgent;
+  const busy = attempt?.status === 'sending';
+  const uncertain = attempt?.status === 'uncertain';
+  const locked = busy || uncertain;
 
   // Defaults are derived until the user chooses, so they are right even if the overview
   // arrives after the sheet opens (a deep link to /new).
@@ -42,31 +43,30 @@ export const NewAgentSheet = observer(function NewAgentSheet() {
       : (providers[0]?.id ?? null));
 
   const close = (): void => router.back();
-  const canStart = Boolean(app.api && projectId && prompt.trim()) && !busy;
+  const draft = { projectId, providerId, prompt };
+  const hostChanged = attempt && attempt.bootId !== overview?.host.bootId;
+  const missingProject = !projects.some((project) => project.id === projectId);
+  const missingProvider = !!providerId && !providers.some((provider) => provider.id === providerId);
+  const canStart =
+    outbox.ready &&
+    app.canSend &&
+    !!app.api &&
+    !!overview?.host.bootId &&
+    !!prompt.trim() &&
+    !hostChanged &&
+    !busy &&
+    !missingProject &&
+    !missingProvider;
 
   const start = async (event: FormEvent): Promise<void> => {
     event.preventDefault();
-    const api = app.api;
-    if (!api || !projectId || !prompt.trim() || busy) return;
-    setBusy(true);
-    setError(null);
-    try {
-      const result = await api.remote.startAgent({
-        projectId,
-        prompt: prompt.trim(),
-        providerId: providerId ?? undefined,
-      });
-      if (!result.success) {
-        setError(result.error.message);
-        return;
-      }
-      // Replace the sheet's history entry: going back from the new agent lands on the list.
-      router.replace({ name: 'agent', conversationId: result.data.conversationId });
-    } catch {
-      setError(`Couldn’t reach ${app.hostName}. Check the connection and try again.`);
-    } finally {
-      setBusy(false);
-    }
+    if (!canStart) return;
+    const route = router.route;
+    const conversationId = await outbox.startAgent(draft);
+    if (!conversationId) return;
+    // Closing the sheet or switching agents while starting must not steal the new screen.
+    if (router.route === route) router.replace({ name: 'agent', conversationId });
+    else app.toast('Agent started.');
   };
 
   return (
@@ -83,11 +83,15 @@ export const NewAgentSheet = observer(function NewAgentSheet() {
           busy={busy}
           disabled={!canStart}
         >
-          {busy ? 'Starting…' : 'Start agent'}
+          {busy ? 'Starting…' : attempt ? 'Retry' : 'Start agent'}
         </Button>
       }
     >
-      {!overview ? (
+      {outbox.otherTab ? (
+        <p className="text-body py-8 text-center text-foreground-muted">
+          Switch to this tab to edit the request.
+        </p>
+      ) : !overview || !outbox.ready ? (
         <div className="flex h-40 items-center justify-center text-foreground-passive">
           <Spinner className="size-5" />
         </div>
@@ -104,7 +108,9 @@ export const NewAgentSheet = observer(function NewAgentSheet() {
             <textarea
               id={promptId}
               value={prompt}
-              onChange={(event) => setPrompt(event.target.value.slice(0, PROMPT_MAX))}
+              readOnly={locked}
+              maxLength={PROMPT_MAX}
+              onChange={(event) => outbox.updateNewAgent({ ...draft, prompt: event.target.value })}
               rows={5}
               autoFocus
               data-autofocus
@@ -117,26 +123,49 @@ export const NewAgentSheet = observer(function NewAgentSheet() {
           <Picker
             label="Project"
             value={projectId ?? ''}
-            onChange={setProjectChoice}
+            disabled={locked}
+            onChange={(value) => outbox.updateNewAgent({ ...draft, projectId: value })}
             options={projects.map((project) => ({
               value: project.id,
               label: project.local ? project.name : `${project.name} (remote)`,
             }))}
           />
-          {providers.length > 0 ? (
+          {providers.length > 0 || missingProvider ? (
             <Picker
               label="Agent"
               value={providerId ?? ''}
-              onChange={setProviderChoice}
+              disabled={locked}
+              onChange={(value) => outbox.updateNewAgent({ ...draft, providerId: value })}
               options={providers.map((provider) => ({ value: provider.id, label: provider.name }))}
             />
           ) : null}
 
-          {error ? (
-            <p role="alert" className="text-detail -mt-2 text-foreground-error">
-              {error}
-            </p>
-          ) : null}
+          <div role="status" className="text-detail -mt-2 text-foreground-muted">
+            {outbox.storageFailed ? (
+              <p className="text-foreground-warning">Changes aren’t saved outside this tab.</p>
+            ) : null}
+            {!app.canSend ? (
+              <p>You can write offline. Start the agent once connected.</p>
+            ) : !overview.host.bootId ? (
+              <p>Update Maestro on your computer before starting an agent.</p>
+            ) : missingProject || missingProvider ? (
+              <p>Choose an available project and agent.</p>
+            ) : null}
+            {attempt?.reason ? (
+              <p className="text-foreground-warning">
+                {uncertain ? 'Start uncertain. ' : 'Failed. '}
+                {attempt.reason}
+              </p>
+            ) : null}
+            {hostChanged ? (
+              <p>The host restarted. Check the agent list before starting again.</p>
+            ) : null}
+            {!busy && (uncertain || hostChanged) ? (
+              <TextAction className="text-detail" onClick={() => outbox.updateNewAgent(draft)}>
+                Edit as a new request
+              </TextAction>
+            ) : null}
+          </div>
         </form>
       )}
     </Sheet>
@@ -147,12 +176,13 @@ type PickerProps = {
   label: string;
   value: string;
   options: { value: string; label: string }[];
+  disabled: boolean;
   onChange(value: string): void;
   hint?: ReactNode;
 };
 
 /** A native select, styled: on a phone nothing beats the system picker wheel. */
-function Picker({ label, value, options, onChange, hint }: PickerProps) {
+function Picker({ label, value, options, disabled, onChange, hint }: PickerProps) {
   const id = useId();
   return (
     <div>
@@ -163,9 +193,15 @@ function Picker({ label, value, options, onChange, hint }: PickerProps) {
         <select
           id={id}
           value={value}
+          disabled={disabled}
           onChange={(event) => onChange(event.target.value)}
           className="field text-reading h-12 w-full appearance-none truncate rounded-md pr-10 pl-3.5"
         >
+          {!options.some((option) => option.value === value) ? (
+            <option value={value} disabled>
+              Unavailable
+            </option>
+          ) : null}
           {options.map((option) => (
             <option key={option.value} value={option.value}>
               {option.label}

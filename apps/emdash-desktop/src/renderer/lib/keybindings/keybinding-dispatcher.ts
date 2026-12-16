@@ -1,5 +1,6 @@
 import type { Unsubscribe } from '@emdash/shared';
 import { matchKeybindingPress } from 'tinykeys';
+import { clientConnectionGeneration } from '@core/features/client-mode/api/browser/observe-client-connected';
 import {
   detectPlatformContext,
   type ChordKeyboardEventLike,
@@ -96,6 +97,9 @@ export class KeybindingDispatcher {
   private resolve(candidates: ReadonlySet<string>): KeybindingHit {
     const hit = this.runtime.resolveKeybinding(candidates);
     if (hit.kind === 'winner') {
+      if (hit.command.def.requiresHost && clientConnectionGeneration() === undefined) {
+        return { kind: 'consumed', commandId: hit.command.def.id };
+      }
       void hit.command.execute(undefined, 'keybinding');
     }
     return hit;

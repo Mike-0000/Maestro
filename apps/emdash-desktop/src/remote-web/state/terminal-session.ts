@@ -1,22 +1,21 @@
 import { ReplicaLog } from '@emdash/wire/live';
-import { makeAutoObservable, runInAction } from 'mobx';
+import { makeAutoObservable, reaction, runInAction } from 'mobx';
 import type { TerminalGrid } from '../lib/terminal-fit';
-import {
-  encodePastedText,
-  encodeTerminalKey,
-  SUBMIT_DELAY_MS,
-  SUBMIT_SEQUENCE,
-  type TerminalKey,
-} from '../lib/terminal-keys';
+import { encodeTerminalKey, type TerminalKey } from '../lib/terminal-keys';
 import { readTerminalTheme, TERMINAL_FONT_FAMILY } from '../lib/terminal-theme';
 import { TerminalView, type TerminalZoom } from '../lib/terminal-view';
 import type { RemoteApi } from '../lib/wire-link';
+import type { AppStore } from './app-store';
+import { promptOutbox } from './prompt-outbox';
 
-export type TerminalPhase = 'opening' | 'live' | 'failed';
+export type TerminalPhase = 'opening' | 'live' | 'failed' | 'stopped';
 
 type SessionOptions = {
+  app: AppStore;
   api: RemoteApi;
   conversationId: string;
+  bootId: string | undefined;
+  sessionStartedAt: number | undefined;
   viewport: HTMLElement;
   onError(message: string): void;
 };
@@ -46,6 +45,8 @@ export class TerminalSession {
   private log: ReplicaLog | null = null;
   private disposed = false;
   private lastErrorAt = 0;
+  private connection = 0;
+  private readonly detach: (() => void)[] = [];
 
   constructor(private readonly options: SessionOptions) {
     this.view = new TerminalView(options.viewport, {
@@ -59,28 +60,107 @@ export class TerminalSession {
           this.scrolledBack = state.scrolledBack;
         }),
     });
-    makeAutoObservable<TerminalSession, 'view' | 'log' | 'options' | 'disposed' | 'lastErrorAt'>(
-      this,
-      { view: false, log: false, options: false, disposed: false, lastErrorAt: false }
+    makeAutoObservable<
+      TerminalSession,
+      'view' | 'log' | 'options' | 'disposed' | 'lastErrorAt' | 'connection' | 'detach'
+    >(this, {
+      view: false,
+      log: false,
+      options: false,
+      disposed: false,
+      lastErrorAt: false,
+      connection: false,
+      detach: false,
+    });
+    this.detach.push(
+      reaction(
+        () => this.inputEnabled,
+        (enabled) => this.view.setConnected(enabled),
+        { fireImmediately: true }
+      ),
+      reaction(
+        () => this.online,
+        (online) => {
+          this.connection++;
+          if (!online) {
+            if (this.phase === 'opening' && this.log) {
+              void this.log.dispose().catch(() => {});
+              this.log = null;
+            }
+            return;
+          }
+          if (this.phase === 'opening') void this.open();
+          else if (options.app.agentById(options.conversationId)?.running) void this.syncGrid();
+        },
+        { fireImmediately: true }
+      )
     );
-    void this.open();
   }
 
-  /** Starts or resumes the session on the host and (re)attaches to its output. */
-  async open(): Promise<void> {
-    const { api, conversationId, viewport } = this.options;
+  private get online(): boolean {
+    const { app, api, bootId, sessionStartedAt, conversationId } = this.options;
+    return (
+      app.canSend &&
+      app.api === api &&
+      app.overview?.host.bootId === bootId &&
+      app.agentById(conversationId)?.sessionStartedAt === sessionStartedAt
+    );
+  }
+
+  get inputEnabled(): boolean {
+    const { app, conversationId } = this.options;
+    return (
+      this.online &&
+      !!this.options.bootId &&
+      this.options.sessionStartedAt != null &&
+      this.phase === 'live' &&
+      !!app.agentById(conversationId)?.running &&
+      promptOutbox(app).thread(conversationId).queue[0]?.status !== 'sending'
+    );
+  }
+
+  /** Read xterm's current mode at submission, not when an earlier render ran. */
+  pasteMode(): boolean | null {
+    if (this.disposed || this.phase !== 'live' || (this.options.app.canSend && !this.online)) {
+      return null;
+    }
+    return this.view.modes.bracketedPaste;
+  }
+
+  /** Only an explicit Resume may start an agent, never a foreground event or cached route. */
+  async open(resume = false): Promise<void> {
+    if (this.disposed || !this.online) return;
+    const connection = this.connection;
+    const { app, api, bootId, conversationId, sessionStartedAt, viewport } = this.options;
+    if (!bootId) {
+      this.fail('Update Maestro on your computer to open this terminal safely.');
+      return;
+    }
+    if (!resume && !app.agentById(conversationId)?.running) {
+      this.phase = 'stopped';
+      return;
+    }
     runInAction(() => {
       this.phase = 'opening';
       this.error = null;
     });
     try {
       const size = this.view.gridForViewport(comfortableFontSize(viewport.clientWidth));
-      const result = await api.remote.openAgent({ conversationId, size });
-      if (this.disposed) return;
+      const result = await api.remote.openAgent(
+        { conversationId, size, runningOnly: !resume },
+        { requireConnected: true }
+      );
+      if (this.disposed || connection !== this.connection) return;
       if (!result.success) {
-        this.fail(result.error.message);
+        if (!resume && result.error.type === 'not-found') {
+          runInAction(() => {
+            this.phase = 'stopped';
+          });
+        } else this.fail(result.error.message);
         return;
       }
+      // A resumed or replaced process gets its own view when the overview publishes its ID.
+      if (result.data.sessionStartedAt !== sessionStartedAt) return;
       const grid = result.data.size ?? size;
       this.view.setGrid(grid);
       runInAction(() => {
@@ -91,15 +171,22 @@ export class TerminalSession {
           store: this.view.createSink(),
         });
       }
-      await this.log.ready;
-      if (this.disposed) return;
+      const log = this.log;
+      try {
+        await log.ready;
+      } catch (error) {
+        if (this.log === log) {
+          this.log = null;
+          void log.dispose().catch(() => {});
+        }
+        throw error;
+      }
+      if (this.disposed || connection !== this.connection) return;
       runInAction(() => {
         this.phase = 'live';
       });
     } catch (error) {
-      if (this.disposed) return;
-      void this.log?.dispose().catch(() => {});
-      this.log = null;
+      if (this.disposed || connection !== this.connection) return;
       this.fail(error instanceof Error ? error.message : 'Could not open this agent');
     }
   }
@@ -110,12 +197,26 @@ export class TerminalSession {
    * asking the host to open a stopped one would start it.
    */
   async syncGrid(): Promise<void> {
-    if (this.disposed || this.phase !== 'live' || this.resizing) return;
-    const { api, conversationId } = this.options;
+    if (this.disposed || !this.online || this.phase !== 'live' || this.resizing) return;
+    const { api, bootId, conversationId, sessionStartedAt } = this.options;
+    if (!bootId) return;
+    const connection = this.connection;
     try {
-      const result = await api.remote.openAgent({ conversationId });
-      if (this.disposed || !result.success || !result.data.size) return;
+      const result = await api.remote.openAgent(
+        { conversationId, runningOnly: true },
+        { requireConnected: true }
+      );
+      if (
+        this.disposed ||
+        connection !== this.connection ||
+        !result.success ||
+        result.data.sessionStartedAt !== sessionStartedAt ||
+        !result.data.size
+      ) {
+        return;
+      }
       const grid = result.data.size;
+      if (this.grid?.cols === grid.cols && this.grid.rows === grid.rows) return;
       this.view.setGrid(grid);
       runInAction(() => {
         this.grid = grid;
@@ -127,53 +228,37 @@ export class TerminalSession {
 
   /** Writes raw bytes to the agent's terminal. */
   send(data: string): void {
-    if (this.disposed || !data) return;
-    const { api, conversationId } = this.options;
-    api.remote.sendInput({ conversationId, data }).then(
-      (result) => {
-        if (!result.success) this.reportError(result.error.message);
-      },
-      () => this.reportError('Could not reach the host. Your input was not sent.')
-    );
+    if (this.disposed || !data || !this.inputEnabled) return;
+    const { api, bootId, conversationId, sessionStartedAt } = this.options;
+    api.remote
+      .sendInput({ conversationId, data, bootId, sessionStartedAt }, { requireConnected: true })
+      .then(
+        (result) => {
+          if (!result.success) this.reportError(result.error.message);
+        },
+        () => this.reportError('Input not confirmed. Check the terminal before repeating it.')
+      );
   }
 
   sendKey(key: TerminalKey): void {
     this.send(encodeTerminalKey(key, this.view.modes));
   }
 
-  /** Pastes `text` into the agent and presses Enter. Resolves false when nothing was sent. */
-  async submitPrompt(text: string): Promise<boolean> {
-    const payload = encodePastedText(text, this.view.modes);
-    if (!payload || this.disposed) return false;
-    const { api, conversationId } = this.options;
-    try {
-      const pasted = await api.remote.sendInput({ conversationId, data: payload });
-      if (!pasted.success) {
-        this.reportError(pasted.error.message);
-        return false;
-      }
-      await new Promise((resolve) => setTimeout(resolve, SUBMIT_DELAY_MS));
-      const entered = await api.remote.sendInput({ conversationId, data: SUBMIT_SEQUENCE });
-      if (!entered.success) this.reportError(entered.error.message);
-      this.view.jumpToLatest();
-      return true;
-    } catch {
-      this.reportError('Could not reach the host. Your message was not sent.');
-      return false;
-    }
-  }
-
   /** Resizes the host terminal — for every viewer — to the grid that fills this screen. */
   async fitToScreen(): Promise<boolean> {
-    if (this.disposed || this.resizing) return false;
+    if (this.disposed || this.resizing || !this.inputEnabled) return false;
+    const connection = this.connection;
     const { api, conversationId, viewport } = this.options;
     const grid = this.view.gridForViewport(comfortableFontSize(viewport.clientWidth));
     runInAction(() => {
       this.resizing = true;
     });
     try {
-      const result = await api.remote.resize({ conversationId, ...grid });
-      if (this.disposed) return false;
+      const result = await api.remote.resize(
+        { conversationId, ...grid },
+        { requireConnected: true }
+      );
+      if (this.disposed || connection !== this.connection) return false;
       if (!result.success) {
         this.reportError(result.error.message);
         return false;
@@ -217,6 +302,7 @@ export class TerminalSession {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    for (const stop of this.detach) stop();
     void this.log?.dispose().catch(() => {});
     this.log = null;
     this.view.dispose();
@@ -230,6 +316,7 @@ export class TerminalSession {
   }
 
   private reportError(message: string): void {
+    if (this.disposed) return;
     const now = Date.now();
     if (now - this.lastErrorAt < ERROR_TOAST_INTERVAL_MS) return;
     this.lastErrorAt = now;

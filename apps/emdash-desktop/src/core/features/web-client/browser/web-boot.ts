@@ -35,6 +35,7 @@ const controller = routeWebControllers(
   buildWebControllers(
     {
       host,
+      attached: () => link.current().phase === 'connected',
       appVersion: () => link.hostVersion(),
       openUrl: (target) => {
         window.open(target, '_blank', 'noopener,noreferrer');
@@ -63,11 +64,33 @@ window.electronAPI = {
 void link.start();
 startBridges();
 
-// A tablet suspends a page in the background; check the link as soon as it is back.
-document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'visible') link.probe();
-});
-window.addEventListener('online', () => link.probe());
+// A frozen page can keep a stale socket and overdue timers. Park it, and resume the same
+// renderer (including its drafts and scrollback) when the browser restores the page.
+const lifecycle = new AbortController();
+const { signal } = lifecycle;
+document.addEventListener(
+  'visibilitychange',
+  () => {
+    if (document.visibilityState === 'visible') link.probe();
+  },
+  { signal }
+);
+document.addEventListener('freeze', link.suspend, { signal });
+document.addEventListener('resume', link.probe, { signal });
+window.addEventListener('offline', link.suspend, { signal });
+window.addEventListener('online', link.probe, { signal });
+window.addEventListener('pageshow', link.probe, { signal });
+window.addEventListener(
+  'pagehide',
+  (event) => {
+    if (event.persisted) link.suspend();
+    else {
+      lifecycle.abort();
+      link.close();
+    }
+  },
+  { signal }
+);
 
 /**
  * What the host would have shown or opened on its own screen comes to the attached client: OS

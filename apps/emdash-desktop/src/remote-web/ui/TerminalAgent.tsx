@@ -1,6 +1,5 @@
 import type { RemoteAgent } from '@emdash/core/services/remote-control/api';
 import { ArrowDown, ALargeSmall, Check, Minus, Plus, RotateCw, Smartphone, X } from 'lucide-react';
-import { reaction } from 'mobx';
 import { observer } from 'mobx-react-lite';
 import { useEffect, useRef, useState } from 'react';
 import { agentGroupOf } from '../lib/agent-groups';
@@ -39,7 +38,7 @@ export const TerminalAgent = observer(function TerminalAgent({
   api,
 }: {
   agent: RemoteAgent;
-  api: RemoteApi;
+  api: RemoteApi | null;
 }) {
   const app = useApp();
   const viewportRef = useRef<HTMLDivElement>(null);
@@ -49,17 +48,22 @@ export const TerminalAgent = observer(function TerminalAgent({
   const themeVersion = useThemeVersion();
   const wide = useIsWide();
   const conversationId = agent.conversationId;
+  const bootId = app.overview?.host.bootId;
+  const sessionStartedAt = agent.sessionStartedAt;
 
   useEffect(() => {
     const viewport = viewportRef.current;
-    if (!viewport) return;
+    if (!viewport || !api) return;
     let active = true;
     let created: TerminalSession | null = null;
     void terminalFontReady().then(() => {
       if (!active) return;
       created = new TerminalSession({
+        app,
         api,
         conversationId,
+        bootId,
+        sessionStartedAt,
         viewport,
         onError: (message) => app.toast(message, 'error'),
       });
@@ -70,7 +74,7 @@ export const TerminalAgent = observer(function TerminalAgent({
       created?.dispose();
       setSession(null);
     };
-  }, [api, app, conversationId]);
+  }, [api, app, bootId, conversationId, sessionStartedAt]);
 
   useEffect(() => {
     session?.refreshTheme();
@@ -84,22 +88,13 @@ export const TerminalAgent = observer(function TerminalAgent({
       if (app.agentById(conversationId)?.running) void session.syncGrid();
     };
     document.addEventListener('visibilitychange', sync);
-    const stop = reaction(
-      () => app.linkStatus,
-      (status, previous) => {
-        if (status === 'online' && previous === 'reconnecting') sync();
-      }
-    );
-    return () => {
-      document.removeEventListener('visibilitychange', sync);
-      stop();
-    };
+    return () => document.removeEventListener('visibilitychange', sync);
   }, [app, conversationId, session]);
 
   const live = session?.phase === 'live';
   const failed = session?.phase === 'failed';
   const needsAttention = agentGroupOf(agent) === 'attention';
-  const stopped = live && !agent.running;
+  const stopped = session?.phase === 'stopped' || (live && !agent.running);
   const showSmallTextHint =
     live && !hintDismissed && session.zoom === 'fit' && session.fontSize < SMALL_TEXT_PX;
 
@@ -127,15 +122,19 @@ export const TerminalAgent = observer(function TerminalAgent({
             if (window.matchMedia('(pointer: fine)').matches) session?.focus();
           }}
         />
-        {!session || session.phase === 'opening' ? (
+        {!live && !app.canSend ? (
+          <div className="text-detail absolute inset-0 grid place-items-center p-4 text-center text-foreground-muted">
+            The terminal will appear when connected. You can still write a message.
+          </div>
+        ) : !session || session.phase === 'opening' ? (
           <div className="animate-delayed-in absolute inset-0 flex flex-col items-center justify-center gap-3 bg-surface text-foreground-muted">
             <Spinner className="size-5 text-foreground-passive" />
             <p className="text-detail">
-              {agent.running ? 'Connecting to the agent…' : 'Starting the agent…'}
+              {agent.running ? 'Connecting to the agent…' : 'Opening the terminal…'}
             </p>
           </div>
         ) : null}
-        {failed ? (
+        {failed && app.canSend ? (
           <div className="absolute inset-0 flex bg-surface">
             <Notice
               title="Couldn’t open this agent"
@@ -169,19 +168,18 @@ export const TerminalAgent = observer(function TerminalAgent({
 
       {/* Always laid out, so the terminal area has its final height before the session opens.
           Window chrome, like the desktop's terminal strip: the sunken surface, no rule. */}
-      <div
-        inert={!live}
-        className={cx(
-          'terminal-dock surface-sunken px-safe shrink-0 bg-surface pt-1 transition-opacity duration-200',
-          !live && 'opacity-40'
-        )}
-      >
+      <div className="terminal-dock surface-sunken px-safe scroll-area max-h-[calc(100%-4rem)] shrink-0 bg-surface pt-1">
         {stopped ? (
           <div className="flex items-center gap-3 py-1.5 pr-3 pl-4">
             <p className="text-detail min-w-0 flex-1 text-foreground-muted">
               This agent’s session has ended.
             </p>
-            <Button variant="primary" className="px-4" onClick={() => void session?.open()}>
+            <Button
+              variant="primary"
+              className="px-4"
+              disabled={!app.canSend}
+              onClick={() => void session?.open(true)}
+            >
               Resume
             </Button>
           </div>
@@ -213,6 +211,7 @@ export const TerminalAgent = observer(function TerminalAgent({
           </div>
         ) : null}
         <KeyBar
+          disabled={!session?.inputEnabled}
           showReplies={needsAttention}
           onKey={(key) => session?.sendKey(key)}
           onText={(text) => session?.send(text)}
@@ -220,7 +219,7 @@ export const TerminalAgent = observer(function TerminalAgent({
         <Composer
           placeholder={needsAttention ? 'Reply to the agent…' : 'Message the agent…'}
           draftKey={conversationId}
-          onSubmit={(text) => session?.submitPrompt(text) ?? Promise.resolve(false)}
+          session={session}
         />
       </div>
 
@@ -298,6 +297,7 @@ const DisplaySheet = observer(function DisplaySheet({
             variant="secondary"
             block
             busy={session.resizing}
+            disabled={!session.inputEnabled}
             className="mt-3"
             onClick={() => {
               void session.fitToScreen().then((done) => {

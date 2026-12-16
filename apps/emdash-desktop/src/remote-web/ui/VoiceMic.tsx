@@ -1,4 +1,4 @@
-import { ArrowUp, Mic } from 'lucide-react';
+import { ArrowUp, Mic, Square } from 'lucide-react';
 import { observer } from 'mobx-react-lite';
 import { useRef, type MouseEvent, type PointerEvent } from 'react';
 import { WAVEFORM_BARS } from '../state/voice-store';
@@ -56,7 +56,7 @@ function useTalkPress() {
       const current = press.current;
       press.current = null;
       // The system took the touch away (a gesture, a call): never send what was not released.
-      if (current && !current.finishing) voice.pressEnd({ cancel: true, latch: false });
+      if (current && voice.commandRecording) voice.interrupt();
     },
     onClick(event: MouseEvent<HTMLButtonElement>): void {
       // A keyboard or assistive-technology activation arrives as a click with no pointer.
@@ -130,6 +130,7 @@ export const HudTalkButton = observer(function HudTalkButton({ disabled }: { dis
   const tapMode = recording && voice.recordingMode === 'tap';
   const holding = recording && !tapMode;
   const armed = voice.cancelArmed;
+  const finishLabel = voice.keepForReview ? 'Stop and review' : 'Send';
   return (
     <span className="relative flex size-12 shrink-0 items-center justify-center">
       {holding ? (
@@ -146,9 +147,15 @@ export const HudTalkButton = observer(function HudTalkButton({ disabled }: { dis
         type="button"
         disabled={disabled}
         aria-label={
-          tapMode ? 'Send' : recording ? 'Recording. Release to send' : 'Hold to talk, or tap'
+          tapMode
+            ? finishLabel
+            : recording
+              ? voice.keepForReview
+                ? 'Recording. Release to review'
+                : 'Recording. Release to send'
+              : 'Hold to talk, or tap'
         }
-        title={tapMode ? 'Send' : 'Hold to talk, or tap'}
+        title={tapMode ? finishLabel : 'Hold to talk, or tap'}
         {...handlers}
         className={cx(
           'relative flex size-12 items-center justify-center rounded-full',
@@ -162,7 +169,9 @@ export const HudTalkButton = observer(function HudTalkButton({ disabled }: { dis
             : 'bg-primary text-primary-foreground hover:bg-primary-hover'
         )}
       >
-        {tapMode ? (
+        {tapMode && voice.keepForReview ? (
+          <Square className="size-4 fill-current" aria-hidden="true" />
+        ) : tapMode ? (
           <ArrowUp className="size-5" strokeWidth={2.25} aria-hidden="true" />
         ) : (
           <Mic className="size-5" aria-hidden="true" />

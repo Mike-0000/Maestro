@@ -112,7 +112,6 @@ exports[`desktop wire surface > matches the recorded endpoint paths 1`] = `
   "remoteAccess.setTrigger",
   "remoteAccess.removeTrigger",
   "remoteAccess.publishConductorState",
-  "remoteAccess.conductorCommands",
   "remoteAccess.getTailscale",
   "remoteAccess.setTailscaleServe",
   "remoteAccess.setOwnerAccess",

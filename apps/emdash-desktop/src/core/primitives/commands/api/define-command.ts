@@ -11,6 +11,8 @@ export interface CommandDef<TId extends string = string, TInput extends z.ZodTyp
   readonly icon: string | undefined;
   readonly input: TInput;
   readonly keybinding: Keybinding | undefined;
+  /** Dispatching this shortcut offline could discard edits or trigger a host-side action. */
+  readonly requiresHost?: boolean;
   readonly [commandDefBrand]: TId;
 }
 
@@ -22,6 +24,7 @@ export interface DefineCommandOptions<TId extends string, TInput extends z.ZodTy
   readonly icon?: string;
   readonly input?: TInput;
   readonly keybinding?: Keybinding;
+  readonly requiresHost?: boolean;
 }
 
 export function defineCommand<const TId extends string, TInput extends z.ZodType = z.ZodVoid>(
@@ -39,6 +42,7 @@ export function defineCommand<const TId extends string, TInput extends z.ZodType
     icon: options.icon,
     input: options.input ?? z.void(),
     keybinding: options.keybinding,
+    requiresHost: options.requiresHost,
   }) as CommandDef<TId, TInput>;
 }
 

@@ -1,62 +1,34 @@
 import { observer } from 'mobx-react-lite';
+import { formatRelativeTime } from '../lib/relative-time';
 import { useApp } from './app-context';
-import { Spinner } from './controls';
 import { cx } from './hooks';
 
-const LABELS = {
-  online: 'Connected',
-  connecting: 'Connecting…',
-  reconnecting: 'Reconnecting…',
-} as const;
-
-/**
- * The link to the computer in words. While it is fine it is only a word (or nothing); while it
- * is being restored a small passive spinner goes with the words. No coloured lights.
- */
+/** Uses the existing header line so a connection change never moves the terminal or composer. */
 export const ConnectionStatus = observer(function ConnectionStatus({
-  showOnline = true,
   className,
 }: {
-  /** Whether to say anything while everything is fine. */
-  showOnline?: boolean;
   className?: string;
 }) {
   const app = useApp();
-  const status = app.linkStatus;
-  const online = status === 'online';
+  const stale = app.lastSyncedAt > 0 && !app.canSend;
+  const age = stale ? formatRelativeTime(app.lastSyncedAt, app.now) : '';
+  const updated = app.api ? 'Updated' : 'Saved';
+  const offline = !navigator.onLine || (app.staleSince > 0 && app.now - app.staleSince >= 10_000);
+  let status: string;
+  if (app.slow) status = 'Slow connection';
+  else if (app.canSend) status = 'Connected';
+  else if (app.linkUp) status = 'Syncing…';
+  else if (offline) status = 'Offline';
+  else status = app.linkStatus === 'connecting' ? 'Connecting…' : 'Reconnecting…';
   return (
     <span
       role="status"
       aria-live="polite"
-      className={cx('inline-flex min-w-0 items-center gap-1.5', className)}
+      className={cx('min-w-0 truncate', className)}
+      title={stale ? `Last synced ${new Date(app.lastSyncedAt).toLocaleString()}` : undefined}
     >
-      {online && !showOnline ? null : (
-        <>
-          {online ? null : (
-            <Spinner className="size-3 shrink-0 border-[1.5px] text-foreground-passive" />
-          )}
-          <span className="truncate">{LABELS[status]}</span>
-        </>
-      )}
+      {status}
+      {stale ? ` · ${updated} ${age === 'now' ? 'just now' : `${age} ago`}` : ''}
     </span>
-  );
-});
-
-/**
- * A slim strip across the top of a screen while the link is down. It only announces: the screen
- * beneath keeps its last known state and comes back to life on its own.
- */
-export const ReconnectingBar = observer(function ReconnectingBar() {
-  const app = useApp();
-  if (app.linkStatus !== 'reconnecting') return null;
-  return (
-    <div
-      role="status"
-      aria-live="polite"
-      className="animate-fade-in text-detail flex min-h-8 items-center justify-center gap-2 px-4 py-1.5 text-foreground-muted"
-    >
-      <Spinner className="size-3 shrink-0 border-[1.5px] text-foreground-passive" />
-      Reconnecting to {app.hostName}…
-    </div>
   );
 });

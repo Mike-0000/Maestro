@@ -92,6 +92,26 @@ export class Router {
     this.lastNavigation = 'replace';
   }
 
+  /** A notification, reload, or navigation during startup always wins over a saved route. */
+  restore(path: string, under: string): void {
+    if (window.location.pathname !== '/' || readState() || this.route.name !== 'home') return;
+    const route = parseRoute(path);
+    if (route.name === 'settings' || route.name === 'new') {
+      const page = parseRoute(under);
+      if (page.name === 'agent') this.push(page);
+    }
+    this.push(route);
+    this.lastNavigation = 'replace';
+  }
+
+  reset(): void {
+    this.depth = 0;
+    this.under = { name: 'home' };
+    this.route = { name: 'home' };
+    this.lastNavigation = 'replace';
+    window.history.replaceState(this.stateFor(this.under), '', '/');
+  }
+
   /** Leaves the current screen: back through history when we came from inside the app. */
   back(fallback: Route = { name: 'home' }): void {
     if (this.depth > 0) window.history.back();

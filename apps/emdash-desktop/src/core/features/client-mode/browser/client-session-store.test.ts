@@ -24,11 +24,13 @@ function harness(initial?: ClientSessionStatus) {
   };
   const getStatusRemote = vi.fn(async () => remoteModel);
   const onReconnected = vi.fn();
+  const onConnectionChange = vi.fn();
   const quit = vi.fn(async () => {});
   const store = createClientSessionStore({
     getActions: async () => actions as unknown as ClientSessionActions,
     getStatusRemote,
     onReconnected,
+    onConnectionChange,
     quit,
   });
   return {
@@ -37,6 +39,7 @@ function harness(initial?: ClientSessionStatus) {
     actions,
     getStatusRemote,
     onReconnected,
+    onConnectionChange,
     quit,
   };
 }
@@ -79,6 +82,20 @@ describe('client session store', () => {
     source.set(clientStatus());
     await store.whenConnected();
     expect(onReconnected).toHaveBeenCalledTimes(1);
+  });
+
+  it('fences input across a reattach even if a suspended renderer missed the drop', async () => {
+    const { store, source, onConnectionChange, onReconnected } = harness(
+      clientStatus({ connectedAt: 10 })
+    );
+    store.start();
+    await store.whenConnected();
+    source.set(clientStatus({ connectedAt: 10, latencyMs: 5 }));
+    await vi.waitFor(() => expect(store.getSnapshot().status?.latencyMs).toBe(5));
+    expect(onConnectionChange.mock.calls).toEqual([[true]]);
+    source.set(clientStatus({ connectedAt: 20 }));
+    await vi.waitFor(() => expect(onReconnected).toHaveBeenCalledOnce());
+    expect(onConnectionChange.mock.calls).toEqual([[true], [false], [true]]);
   });
 
   it('reports a status that cannot be read', async () => {

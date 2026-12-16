@@ -485,6 +485,6 @@ function terminalError(
   return { type, message };
 }
 
-function callOptions(meta: CallMeta): { signal?: AbortSignal } {
-  return meta.signal ? { signal: meta.signal } : {};
+function callOptions({ signal, requireConnected }: CallMeta) {
+  return { ...(signal ? { signal } : {}), ...(requireConnected ? { requireConnected } : {}) };
 }

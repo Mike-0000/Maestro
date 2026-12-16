@@ -2,11 +2,12 @@ import { randomBytes } from 'node:crypto';
 import { createServer, type Server } from 'node:http';
 import { connect as connectTcp, type AddressInfo, type Socket } from 'node:net';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { isWebSocketUpgrade, type WebSocketEndpointOptions } from './websocket';
+import { isWebSocketUpgrade } from './websocket';
 import {
   acceptWebSocketPipe,
   connectWebSocketPipe,
   WEBSOCKET_MAX_MESSAGE_BYTES,
+  type WebSocketEndpointOptions,
   type WebSocketPipe,
 } from './websocket-pipe';
 

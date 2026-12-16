@@ -50,7 +50,7 @@ export function WindowControls() {
   }, []);
 
   return (
-    <div className="flex h-full items-center [-webkit-app-region:no-drag]">
+    <div data-client-local="" className="flex h-full items-center [-webkit-app-region:no-drag]">
       <ControlButton
         label="Minimize"
         onClick={() => void getHostClient().then((client) => client.minimizeWindow())}

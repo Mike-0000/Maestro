@@ -3,16 +3,9 @@ import { request as httpRequest, type IncomingMessage } from 'node:http';
 import { request as httpsRequest } from 'node:https';
 import type { Duplex } from 'node:stream';
 import type { Unsubscribe } from '@emdash/shared';
-import {
-  WebSocketHandshakeError,
-  type ConnectWebSocketOptions,
-  type WebSocketEndpointOptions,
-} from './websocket';
 
-// One WebSocket as a pipe of whole binary messages, below the Wire framing. It speaks the same
-// RFC 6455 subset as `./websocket` (which carries the Wire transport and is left as it is); the
-// handshake and frame helpers are duplicated here on purpose so that transport never changes
-// because of this one.
+// A small RFC 6455 endpoint shared by the framed, owner and tunnel transports. Doing the
+// handshake here lets a client set bearer and proxy headers the WHATWG constructor cannot.
 
 const WEBSOCKET_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
 const OP_CONTINUATION = 0x0;
@@ -26,6 +19,30 @@ const DEFAULT_PING_INTERVAL_MS = 25_000;
 const DEFAULT_CONNECT_TIMEOUT_MS = 15_000;
 /** How long `end()` waits for the peer to acknowledge the close before tearing the socket down. */
 const END_GRACE_MS = 10_000;
+
+export type WebSocketEndpointOptions = {
+  /** Interval between keepalive pings; a peer silent for two intervals is dropped. 0 disables. */
+  pingIntervalMs?: number;
+};
+
+export type ConnectWebSocketOptions = WebSocketEndpointOptions & {
+  /** `ws://`, `wss://`, `http://`, or `https://` URL of the endpoint. */
+  url: string;
+  headers?: Record<string, string>;
+  signal?: AbortSignal;
+  timeoutMs?: number;
+};
+
+/** The handshake was answered with something other than `101 Switching Protocols`. */
+export class WebSocketHandshakeError extends Error {
+  constructor(
+    message: string,
+    readonly statusCode?: number
+  ) {
+    super(message);
+    this.name = 'WebSocketHandshakeError';
+  }
+}
 
 /**
  * One WebSocket as a pipe of binary messages, below the Wire framing. Each `send` is one
@@ -61,6 +78,7 @@ export type WebSocketPipe = {
    */
   end(): void;
   readonly closed: boolean;
+  readonly bufferedAmount?: number;
 };
 
 /** Largest single message either side accepts; a bigger one closes the connection. */
@@ -193,6 +211,7 @@ function openFramePipe(socket: Duplex, head: Uint8Array, options: FramePipeOptio
   const drainListeners = new Set<() => void>();
   // Messages that arrived before anyone listened; dropped once the first listener takes them.
   let backlog: Buffer[] | undefined = [];
+  let backlogBytes = 0;
   let pending: Buffer = Buffer.alloc(0);
   // Chunks of an incomplete frame, joined once the whole frame is here rather than on every
   // chunk, so a large message costs one copy instead of one per socket read.
@@ -243,6 +262,11 @@ function openFramePipe(socket: Duplex, head: Uint8Array, options: FramePipeOptio
 
   function deliver(message: Buffer): void {
     if (backlog) {
+      backlogBytes += message.byteLength;
+      if (backlogBytes > MAX_MESSAGE_BYTES || backlog.length >= 4096) {
+        shutdown();
+        return;
+      }
       backlog.push(message);
       return;
     }
@@ -298,7 +322,7 @@ function openFramePipe(socket: Duplex, head: Uint8Array, options: FramePipeOptio
           return false;
         }
         fragmentBytes += frame.payload.byteLength;
-        if (fragmentBytes > MAX_MESSAGE_BYTES) {
+        if (fragmentBytes > MAX_MESSAGE_BYTES || fragments.length >= 65_536) {
           shutdown();
           return false;
         }
@@ -336,8 +360,13 @@ function openFramePipe(socket: Duplex, head: Uint8Array, options: FramePipeOptio
     get closed() {
       return closed;
     },
+    get bufferedAmount() {
+      return socket.writableLength;
+    },
     send(bytes) {
-      if (closed || ending) throw new Error('WebSocket is closed');
+      if (closed || ending || socket.destroyed || socket.writableEnded) {
+        throw new Error('WebSocket is closed');
+      }
       if (bytes.byteLength > MAX_MESSAGE_BYTES) {
         throw new RangeError(
           `WebSocket message of ${bytes.byteLength} bytes exceeds the ${MAX_MESSAGE_BYTES} byte limit`

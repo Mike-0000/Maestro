@@ -1,10 +1,10 @@
+import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { PROTOCOL_VERSION } from '@emdash/core/workspace-server';
 import { err, ok, type Result } from '@emdash/shared';
 import { createScope, type Scope } from '@emdash/shared/concurrency';
 import type { Logger } from '@emdash/shared/logger';
-import { createEventStreamHost } from '@emdash/wire/live';
 import {
   createInProcessWire,
   serve,
@@ -13,21 +13,19 @@ import {
   type WireTransport,
 } from '@emdash/wire/rpc';
 import { cell, peek } from '@emdash/wire/state';
-import {
-  remoteAccessContract,
-  type RemoteConductorSnapshot,
-} from '@core/features/remote-access/api';
 import type {
   RemoteAccessError,
   RemoteAccessPairing,
   RemoteAccessStatus,
   RemoteAccessTailscale,
+  RemoteConductorSnapshot,
 } from '@core/features/remote-access/api';
 import type { RemoteAccessOwnerAccess } from '@core/features/remote-access/api/contract';
 import type { RemoteAccessOperations } from '@core/features/remote-access/node/wire-controller';
 import type { TaskService } from '@core/features/tasks/api/node/task-service';
 import { viewersService } from '@core/features/viewers/node/viewers-service';
 import { desktopWireContract } from '@core/manifests/shared/desktop-wire-contract';
+import { currentWireCaller } from '@core/primitives/wire-caller/node/caller-context';
 import type { AppDb } from '@core/services/app-db/node/db';
 import type {
   EmitNotificationDelivery,
@@ -120,8 +118,8 @@ type Attached = {
   remoteVoice: RemoteVoice;
   pushStore: PushStore;
   pushDispatcher: PushDispatcher;
-  hostController: Controller;
-  browserController: Controller;
+  /** One delivery ledger and controller per authenticated pairing, across reconnects. */
+  controllers: Map<string, Controller>;
   /** The full-access (owner) tier; inert until owner access is turned on. */
   owner: OwnerAccess;
   /** Unattended host updates; idle unless `hostUpdates.mode` is `when-idle` or a client asks. */
@@ -169,9 +167,6 @@ export class RemoteAccessService {
   private listenError: string | null = null;
   private lifecycle: Promise<void> = Promise.resolve();
   private pairingExpiry: ReturnType<typeof setTimeout> | undefined;
-  private readonly conductorCommands = createEventStreamHost(
-    remoteAccessContract.conductorCommands
-  );
   /** Kept so a window that reports before the service attaches is not lost. */
   private conductorSnapshot: RemoteConductorSnapshot | undefined;
 
@@ -210,10 +205,19 @@ export class RemoteAccessService {
       this.publish();
     },
     publishConductorState: (snapshot) => {
+      const caller = currentWireCaller();
+      const { viewerId } = snapshot;
+      if (!currentBrain(snapshot)) return;
+      if (
+        caller
+          ? viewersService.connectionOfViewer(viewerId) !== caller.connectionId
+          : viewersService.hostWindowViewerId() !== viewerId
+      ) {
+        return;
+      }
       this.conductorSnapshot = snapshot;
       this.attached?.remoteVoice.publishConductorState(snapshot);
     },
-    conductorCommands: this.conductorCommands,
     getTailscale: () => inspectTailscale(peek(this.statusCell).port),
     setTailscaleServe: (enabled) => this.setTailscaleServe(enabled),
     setOwnerAccess: async (patch) =>
@@ -232,10 +236,27 @@ export class RemoteAccessService {
     const desktop = createInProcessWire(desktopWireContract, deps.desktopController);
     const remoteVoice = createRemoteVoice({
       voice: desktop.client.voice,
-      conductorCommands: this.conductorCommands,
-      snapshot: this.conductorSnapshot,
+      send: async (snapshot, command) => {
+        if (!currentBrain(snapshot)) return 'refused';
+        // The viewer relay addresses the current holder and verifies the replying connection.
+        const answer = await viewersService.send('remote', snapshot.channel, command, undefined);
+        if (!answer.success || typeof answer.data !== 'boolean') return 'uncertain';
+        return answer.data ? 'accepted' : 'refused';
+      },
+      snapshot:
+        this.conductorSnapshot && currentBrain(this.conductorSnapshot)
+          ? this.conductorSnapshot
+          : undefined,
       scope: scope.child('remote-voice'),
     });
+    scope.add(
+      viewersService.subscribe(({ holder, epoch }) => {
+        const snapshot = this.conductorSnapshot;
+        if (!snapshot || (holder === snapshot.viewerId && epoch === snapshot.epoch)) return;
+        this.conductorSnapshot = undefined;
+        remoteVoice.publishConductorState(undefined);
+      })
+    );
     const remoteControl = createRemoteControl(
       remoteControlPorts(deps, store, desktop, remoteVoice.impl),
       scope.child('remote-control')
@@ -269,12 +290,7 @@ export class RemoteAccessService {
       remoteVoice,
       pushStore,
       pushDispatcher,
-      hostController: createMaestroHostController({
-        clients: deps.clients,
-        remote: remoteControl.impl,
-        appVersion: deps.appVersion,
-      }),
-      browserController: createBrowserDeviceController(remoteControl.impl),
+      controllers: new Map(),
       owner,
       hostUpdatePolicy,
     };
@@ -429,8 +445,25 @@ export class RemoteAccessService {
       transport.close?.();
       return;
     }
-    const controller =
-      device.kind === 'desktop' ? attached.hostController : attached.browserController;
+    let controller = attached.controllers.get(device.id);
+    if (!controller) {
+      const { deps } = attached;
+      const remote = attached.remoteControl.forDevice(
+        () =>
+          this.attached === attached &&
+          attached.store.current().enabled &&
+          attached.controllers.has(device.id)
+      );
+      controller =
+        device.kind === 'desktop'
+          ? createMaestroHostController({
+              clients: deps.clients,
+              remote,
+              appVersion: deps.appVersion,
+            })
+          : createBrowserDeviceController(remote);
+      attached.controllers.set(device.id, controller);
+    }
     const stopServing = serve(transport, controller);
     this.connections.set(device.id, (this.connections.get(device.id) ?? 0) + 1);
     this.publish();
@@ -447,6 +480,9 @@ export class RemoteAccessService {
     const attached = this.attached;
     if (!attached) return;
     const settings = attached.store.current();
+    for (const id of attached.controllers.keys()) {
+      if (!settings.devices.some((device) => device.id === id)) attached.controllers.delete(id);
+    }
     this.statusCell.set({
       enabled: settings.enabled,
       listening: this.http !== undefined,
@@ -476,6 +512,15 @@ export class RemoteAccessService {
     this.lifecycle = run.catch(() => {});
     return run;
   }
+}
+
+function currentBrain({ viewerId, epoch }: RemoteConductorSnapshot): boolean {
+  const current = viewersService.current();
+  return (
+    current.holder === viewerId &&
+    current.epoch === epoch &&
+    current.viewers.some((viewer) => viewer.viewerId === viewerId && viewer.connected)
+  );
 }
 
 /** The owner tier, bound to this app's window, banners, browser opener and build. */
@@ -534,6 +579,7 @@ function remoteControlPorts(
   voice: RemoteVoiceImpl
 ): RemoteControlPorts {
   const { client } = desktop;
+  const bootId = randomUUID();
   let providers: Promise<Array<{ id: string; name: string }>> | undefined;
   return {
     db: deps.db,
@@ -541,6 +587,7 @@ function remoteControlPorts(
       id: store.current().hostId,
       name: deps.hostName,
       appVersion: deps.appVersion,
+      bootId,
     }),
     listProviders: () => {
       providers ??= client.agents
@@ -562,8 +609,10 @@ function remoteControlPorts(
     terminal: {
       output: (conversationId) =>
         client.conversations.tui.output.handle({ conversationId }).asLiveSource(),
-      sendInput: (input) => attempt(() => client.conversations.tui.sendInput(input)),
-      resize: (input) => attempt(() => client.conversations.tui.resize(input)),
+      sendInput: (input) =>
+        attempt(() => client.conversations.tui.sendInput(input, { requireConnected: true })),
+      resize: (input) =>
+        attempt(() => client.conversations.tui.resize(input, { requireConnected: true })),
     },
     voice,
     sessions: {

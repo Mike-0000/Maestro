@@ -163,6 +163,7 @@ export const cyclePreviousTabCommand = defineCommand({
 
 export const saveEditorCommand = defineCommand({
   id: 'editor.save',
+  requiresHost: true,
   title: 'Save File',
   description: 'Save the active editor file',
   category: 'Editor',
@@ -171,6 +172,7 @@ export const saveEditorCommand = defineCommand({
 
 export const saveAllEditorsCommand = defineCommand({
   id: 'editor.saveAll',
+  requiresHost: true,
   title: 'Save All Files',
   description: 'Save all open editor files',
   category: 'Editor',

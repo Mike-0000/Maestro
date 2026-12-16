@@ -12,6 +12,7 @@ import type { TerminalKey } from '../lib/terminal-keys';
 import { cx } from './hooks';
 
 type KeyBarProps = {
+  disabled: boolean;
   /** Offer one-tap answers (y / n / 1 / 2 / 3) while the agent is waiting on a prompt. */
   showReplies: boolean;
   onKey(key: TerminalKey): void;
@@ -27,12 +28,12 @@ const REPEAT_INTERVAL_MS = 75;
  * The keys a phone keyboard does not have. Tapping one never takes focus from the composer,
  * so the on-screen keyboard stays exactly as it was.
  */
-export function KeyBar({ showReplies, onKey, onText }: KeyBarProps) {
+export function KeyBar({ disabled, showReplies, onKey, onText }: KeyBarProps) {
   return (
-    <div
-      role="toolbar"
+    <fieldset
+      disabled={disabled}
       aria-label="Terminal keys"
-      className="keybar no-scrollbar flex items-center gap-1 overflow-x-auto px-3 pt-1 pb-1"
+      className="keybar no-scrollbar flex min-w-0 items-center gap-1 overflow-x-auto px-3 pt-1 pb-1 disabled:opacity-45"
     >
       {showReplies ? (
         <>
@@ -62,23 +63,23 @@ export function KeyBar({ showReplies, onKey, onText }: KeyBarProps) {
         <ArrowBigUp className="size-4" aria-hidden="true" />
         <ArrowRightToLine className="-ml-0.5 size-4" aria-hidden="true" />
       </KeyButton>
-      <KeyButton label="Up arrow" repeat onPress={() => onKey('up')}>
+      <KeyButton label="Up arrow" repeat={!disabled} onPress={() => onKey('up')}>
         <ArrowUp className="size-4" aria-hidden="true" />
       </KeyButton>
-      <KeyButton label="Down arrow" repeat onPress={() => onKey('down')}>
+      <KeyButton label="Down arrow" repeat={!disabled} onPress={() => onKey('down')}>
         <ArrowDown className="size-4" aria-hidden="true" />
       </KeyButton>
-      <KeyButton label="Left arrow" repeat onPress={() => onKey('left')}>
+      <KeyButton label="Left arrow" repeat={!disabled} onPress={() => onKey('left')}>
         <ArrowLeft className="size-4" aria-hidden="true" />
       </KeyButton>
-      <KeyButton label="Right arrow" repeat onPress={() => onKey('right')}>
+      <KeyButton label="Right arrow" repeat={!disabled} onPress={() => onKey('right')}>
         <ArrowRight className="size-4" aria-hidden="true" />
       </KeyButton>
       <span aria-hidden="true" className="w-2 shrink-0" />
       <KeyButton label="Control C, interrupt" onPress={() => onKey('ctrl-c')}>
         ctrl c
       </KeyButton>
-    </div>
+    </fieldset>
   );
 }
 
@@ -116,7 +117,16 @@ function KeyButton({ label, tone = 'key', repeat = false, onPress, children }: K
     window.clearTimeout(timers.current.delay);
     window.clearInterval(timers.current.interval);
   };
-  useEffect(() => stop, []);
+  useEffect(() => {
+    if (!repeat) return;
+    window.addEventListener('blur', stop);
+    document.addEventListener('visibilitychange', stop);
+    return () => {
+      stop();
+      window.removeEventListener('blur', stop);
+      document.removeEventListener('visibilitychange', stop);
+    };
+  }, [repeat]);
 
   const onPointerDown = (event: PointerEvent<HTMLButtonElement>): void => {
     if (!repeat || event.button !== 0) return;

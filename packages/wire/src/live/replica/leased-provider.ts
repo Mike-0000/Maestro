@@ -1,5 +1,6 @@
 import type { PendingLease } from '@emdash/shared';
 import type { LiveMutationResult, LiveSource } from '../../api/channel';
+import type { CallMeta } from '../../api/controller';
 import type {
   LiveModelKey,
   LiveModelMutations,
@@ -19,7 +20,8 @@ export type LeasedLiveModelProvider<Group extends LiveModelDef = LiveModelDef> =
   ): PendingLease<LiveSource>;
   runMutation<Name extends Extract<keyof LiveModelMutations<Group>, string>>(
     name: Name,
-    envelope: LiveModelMutationEnvelope<Group, Name>
+    envelope: LiveModelMutationEnvelope<Group, Name>,
+    meta?: CallMeta
   ): Promise<
     LiveMutationResult<
       MutationData<LiveModelMutations<Group>[Name]>,

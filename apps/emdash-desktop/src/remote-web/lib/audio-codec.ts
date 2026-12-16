@@ -100,13 +100,8 @@ export function pcm16ToFloat32(bytes: Uint8Array): Float32Array {
   return samples;
 }
 
-/** Encodes mono float samples in [-1, 1] as a 16-bit PCM WAV file. */
-export function encodeWav(
-  samples: Float32Array,
-  sampleRate = STT_SAMPLE_RATE
-): Uint8Array<ArrayBuffer> {
+function allocateWav(dataSize: number, sampleRate: number): Uint8Array<ArrayBuffer> {
   const bytesPerSample = 2;
-  const dataSize = samples.length * bytesPerSample;
   const buffer = new ArrayBuffer(WAV_HEADER_BYTES + dataSize);
   const view = new DataView(buffer);
   const writeAscii = (offset: number, text: string): void => {
@@ -127,10 +122,32 @@ export function encodeWav(
   view.setUint16(34, 16, true); // bits per sample
   writeAscii(36, 'data');
   view.setUint32(40, dataSize, true);
-  for (let index = 0; index < samples.length; index += 1) {
-    view.setInt16(WAV_HEADER_BYTES + index * bytesPerSample, toPcm16(samples[index] ?? 0), true);
-  }
   return new Uint8Array(buffer);
+}
+
+/** Encodes mono float samples in [-1, 1] as a 16-bit PCM WAV file. */
+export function encodeWav(
+  samples: Float32Array,
+  sampleRate = STT_SAMPLE_RATE
+): Uint8Array<ArrayBuffer> {
+  const wav = allocateWav(samples.length * 2, sampleRate);
+  const view = new DataView(wav.buffer, WAV_HEADER_BYTES);
+  for (let index = 0; index < samples.length; index += 1) {
+    view.setInt16(index * 2, toPcm16(samples[index] ?? 0), true);
+  }
+  return wav;
+}
+
+/** Reassemble checkpointed microphone audio without quantizing it a second time. */
+export function wavFromPcm(chunks: readonly Uint8Array[]): Uint8Array<ArrayBuffer> {
+  const size = chunks.reduce((sum, chunk) => sum + chunk.byteLength, 0);
+  const wav = allocateWav(size, STT_SAMPLE_RATE);
+  let offset = WAV_HEADER_BYTES;
+  for (const chunk of chunks) {
+    wav.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return wav;
 }
 
 /** Size in bytes of a 16 kHz 16-bit mono WAV of this length. */

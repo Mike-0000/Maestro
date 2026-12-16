@@ -20,11 +20,16 @@ export const AgentScreen = observer(function AgentScreen({
 
   if (!agent) {
     return (
-      <ScreenFrame title={app.overview ? 'Agent not found' : 'Agent'}>
-        {app.overview && app.api ? (
+      <ScreenFrame title={app.canSend ? 'Agent not found' : 'Agent'}>
+        {app.canSend ? (
           <Notice
             title="This agent is no longer here"
             body={`It may have been deleted on ${app.hostName}.`}
+          />
+        ) : app.overview ? (
+          <Notice
+            title="This agent isn’t in the saved list"
+            body={`We’ll check again when ${app.hostName} is connected.`}
           />
         ) : (
           <div className="flex flex-1 items-center justify-center text-foreground-passive">
@@ -37,17 +42,8 @@ export const AgentScreen = observer(function AgentScreen({
   }
 
   // Keyed by conversation so switching agents on a wide screen starts a clean session.
-  if (agent.kind === 'terminal' && app.api) {
-    return <TerminalAgent key={conversationId} agent={agent} api={app.api} />;
-  }
   if (agent.kind === 'terminal') {
-    return (
-      <ScreenFrame title={agent.taskName} agent={agent}>
-        <div className="flex flex-1 items-center justify-center text-foreground-passive">
-          <Spinner className="size-5" />
-        </div>
-      </ScreenFrame>
-    );
+    return <TerminalAgent key={conversationId} agent={agent} api={app.api} />;
   }
   return <ChatAgent agent={agent} />;
 });
@@ -78,7 +74,9 @@ const ChatAgent = observer(function ChatAgent({ agent }: { agent: RemoteAgent })
               </p>
             ) : (
               <p className="text-body mt-2 text-foreground-muted">
-                This agent hasn’t said anything yet.
+                {app.canSend
+                  ? 'This agent hasn’t said anything yet.'
+                  : 'Messages will be available when connected.'}
               </p>
             )}
 

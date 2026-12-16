@@ -153,6 +153,7 @@ export {
   type ReconnectingTransport,
   type ReconnectingTransportOptions,
 } from '../api/transports/reconnecting';
+export { WireSocketWriter } from '../api/transports/socket-writer';
 export { streamTransport } from '../api/transports/stream';
 export { webSocketTransport, type WebSocketLike } from '../api/transports/websocket';
 export { applyValidation, type ValidatePolicy } from '../api/validation';

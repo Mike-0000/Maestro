@@ -14,8 +14,8 @@ import { AppContext, type AppServices } from './ui/app-context';
 
 installRandomUuidFallback();
 
-const app = new AppStore();
 const router = new Router();
+const app = new AppStore(router);
 const services: AppServices = {
   app,
   router,

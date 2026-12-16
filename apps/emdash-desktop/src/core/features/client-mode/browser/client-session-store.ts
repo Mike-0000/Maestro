@@ -4,6 +4,7 @@ import { useSyncExternalStore } from 'react';
 import { getHostClient } from '@core/primitives/desktop-host/browser/host-client';
 import { queryClient } from '@core/primitives/query/browser/query-client';
 import { getClientSessionClient, type ClientSessionClient } from '../api/browser/client';
+import { setClientConnected } from '../api/browser/observe-client-connected';
 import { clientSessionContract, type ClientSessionStatus } from '../api/client-session-contract';
 
 export type ClientSessionSnapshot = {
@@ -49,6 +50,7 @@ type StatusRemote = RemoteModel<typeof clientSessionContract.status>;
 export type ClientSessionStoreDeps = {
   getActions: () => Promise<ClientSessionActions>;
   getStatusRemote: () => Promise<StatusRemote>;
+  onConnectionChange?: (connected: boolean) => void;
   /** The link came back after a drop: anything cached while it was down may be stale. */
   onReconnected?: () => void;
   quit?: () => Promise<void>;
@@ -66,9 +68,20 @@ export function createClientSessionStore(deps: ClientSessionStoreDeps): ClientSe
   };
 
   const accept = (status: ClientSessionStatus) => {
-    const previous = snapshot.status?.phase;
+    const previous = snapshot.status;
+    const reattached =
+      previous?.phase === 'connected' &&
+      status.phase === 'connected' &&
+      previous.connectedAt !== status.connectedAt;
+    // A throttled renderer may receive the new attach without an intermediate down snapshot.
+    if (reattached) deps.onConnectionChange?.(false);
+    if (reattached || previous?.phase !== status.phase) {
+      deps.onConnectionChange?.(status.phase === 'connected');
+    }
     publish({ status, loadError: undefined });
-    if (previous === 'reconnecting' && status.phase === 'connected') deps.onReconnected?.();
+    if (reattached || (previous?.phase === 'reconnecting' && status.phase === 'connected')) {
+      deps.onReconnected?.();
+    }
   };
 
   const fail = (error: unknown) => {
@@ -148,6 +161,7 @@ export function getClientSessionStore(): ClientSession {
       );
       return statusRemote;
     },
+    onConnectionChange: setClientConnected,
     // Live models resubscribe by themselves; request/response data is refetched here.
     onReconnected: () => void queryClient.invalidateQueries(),
     quit: async () => {

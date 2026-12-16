@@ -1,11 +1,17 @@
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import type { ContractClient } from '../api/client';
+import { connect } from '../api/connect';
 import { defineContract, liveLog, liveModel, liveState, procedure } from '../api/define';
 import { WireError } from '../api/protocol';
+import { serve } from '../api/serve';
+import { memoryTransportPair } from '../api/transports/memory';
+import { replaceableTransport } from '../api/transports/replaceable';
 import { LiveLogSource } from '../live/log';
 import { LiveStateSource } from '../live/state/source';
 import { createTestWire } from '../testing';
+import { client } from './client';
+import { forwardController } from './forward';
 import { queuedClient } from './queued-client';
 
 const stateSchema = z.object({ count: z.number() });
@@ -60,6 +66,34 @@ function createReadyWire() {
 }
 
 describe('queuedClient', () => {
+  it('does not delay guarded commands behind first attach or a disconnected owner hop', async () => {
+    const ready = deferred<ContractClient<typeof contract>>();
+    const queued = queuedClient(contract, () => ready.promise);
+    const ui = createTestWire(contract, forwardController(contract, queued));
+    const host = createReadyWire();
+    const link = replaceableTransport();
+    const connection = connect(link);
+    const submit = () => ui.client.increment({ id: 'task' }, { requireConnected: true });
+    const offline = { code: 'DISCONNECTED', delivery: 'not-sent' };
+    try {
+      await expect(submit()).rejects.toMatchObject(offline);
+      ready.resolve(client(contract, connection));
+      await expect(submit()).rejects.toMatchObject(offline);
+      const pair = memoryTransportPair();
+      const stop = serve(pair.right, host.controller);
+      link.install(pair.left);
+      await expect(submit()).resolves.toEqual({ count: 1 });
+      link.detach();
+      stop();
+      await expect(submit()).rejects.toMatchObject(offline);
+    } finally {
+      await ui.dispose();
+      connection.dispose();
+      link.close();
+      await host.dispose();
+    }
+  });
+
   it('queues calls issued before readiness and completes them once ready', async () => {
     const ready = deferred<ContractClient<typeof contract>>();
     const queued = queuedClient(contract, () => ready.promise);

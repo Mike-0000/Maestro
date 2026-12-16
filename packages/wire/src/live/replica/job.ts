@@ -2,7 +2,7 @@ import type { PendingLease, Unsubscribe } from '@emdash/shared';
 import { stableStringify } from '@emdash/shared/util';
 import type { z } from 'zod';
 import type { LiveSnapshot, LiveSource, LiveUpdate } from '../../api/channel';
-import type { LiveJobClientHandle } from '../../api/client';
+import type { LiveJobClientHandle, ProcedureCallOptions } from '../../api/client';
 import type {
   LiveJobEndpointDef,
   JobError,
@@ -170,11 +170,14 @@ export type LiveJobReplicaCacheOptions<Def extends LiveJobEndpointDef = LiveJobE
 export type LiveJobReplicaCache<Def extends LiveJobEndpointDef = LiveJobEndpointDef> = {
   readonly kind: 'liveJobReplicaCache';
   readonly def: Def;
-  start(input: JobInput<Def>): Promise<PendingLease<ReplicaJob<Def>>>;
+  start(
+    input: JobInput<Def>,
+    options?: ProcedureCallOptions
+  ): Promise<PendingLease<ReplicaJob<Def>>>;
   acquire(jobId: string): PendingLease<ReplicaJob<Def>>;
   peek(jobId: string): ReplicaJob<Def> | undefined;
   resolve(jobId: string): LiveSource;
-  cancel(jobId: string): Promise<void>;
+  cancel(jobId: string, options?: ProcedureCallOptions): Promise<void>;
   dispose(): Promise<void>;
 };
 
@@ -198,8 +201,8 @@ export function createLiveJobReplicaCache<Def extends LiveJobEndpointDef>(
   return {
     kind: 'liveJobReplicaCache',
     def,
-    async start(input) {
-      const { jobId } = await job.start(input);
+    async start(input, options) {
+      const { jobId } = await job.start(input, options);
       return source.acquire(jobId);
     },
     acquire(jobId) {
@@ -211,8 +214,8 @@ export function createLiveJobReplicaCache<Def extends LiveJobEndpointDef>(
     resolve(jobId) {
       return resourceCachedLiveSource(source, jobId, (replica) => replica);
     },
-    cancel(jobId) {
-      return job.cancel(jobId);
+    cancel(jobId, options) {
+      return job.cancel(jobId, options);
     },
     dispose() {
       return source.dispose();

@@ -5,6 +5,7 @@ import type { Disposable } from '@emdash/shared/concurrency';
 import { ReplicaLog } from '@emdash/wire/live';
 import type { Terminal } from '@xterm/xterm';
 import { action, computed, makeObservable, observable, reaction, runInAction } from 'mobx';
+import { clientConnectionGeneration } from '@core/features/client-mode/api/browser/observe-client-connected';
 // TODO(conversations-extraction): Inject file-link handlers instead of importing task editor plumbing.
 import { makeFileLinkHandlers } from '@core/features/editor/api/browser/open-file-in-file-editor';
 import { viaMarkdownViewer } from '@core/features/markdown-viewer/api/browser/markdown-link-seam';
@@ -380,20 +381,28 @@ export class ConversationManagerStore implements Disposable {
     }
   }
 
+  private requireConnection(expected = clientConnectionGeneration()): number {
+    if (expected === undefined || expected !== clientConnectionGeneration()) {
+      throw new Error('Not sent. Reconnect to the host and try again.');
+    }
+    return expected;
+  }
+
   async createConversation(params: CreateConversationParams): Promise<Conversation> {
     if (this.hostAccess?.liveAction.kind === 'disabled') {
       throw new Error('Live actions are unavailable for this Project.');
     }
-    // Before the call: the host's `created` event can arrive before the call returns.
-    this._createdHere.add(params.id);
+    const generation = this.requireConnection();
     // ACP conversations start lazily and have no PTY, so skip the size wait.
     const initialSize =
       params.type === 'acp'
         ? params.initialSize
         : (params.initialSize ?? (await this.resolveInitialSize()));
-    const result = await (
-      await getConversationsClient()
-    ).createConversation({ ...params, initialSize });
+    const client = await getConversationsClient();
+    this.requireConnection(generation);
+    // Before the call: the host's `created` event can arrive before the call returns.
+    this._createdHere.add(params.id);
+    const result = await client.createConversation({ ...params, initialSize });
     if (!result.success) throw new Error(result.error.type);
     const conversation = result.data;
     runInAction(() => {
@@ -415,13 +424,14 @@ export class ConversationManagerStore implements Disposable {
     if (this.hostAccess?.liveAction.kind === 'disabled') {
       throw new Error('Live actions are unavailable for this Project.');
     }
+    const generation = this.requireConnection();
     // Hydrate is a no-op spawn-wise for ACP conversations; only PTY-backed
     // conversations benefit from waiting on a pane measurement.
     const isPty = this.conversations.get(conversationId)?.data.type !== 'acp';
     const initialSize = isPty ? await this.resolveInitialSize(conversationId) : undefined;
-    const result = await (
-      await getConversationsClient()
-    ).hydrateConversation({
+    const client = await getConversationsClient();
+    this.requireConnection(generation);
+    const result = await client.hydrateConversation({
       projectId: this.projectId,
       taskId: this.taskId,
       conversationId,
@@ -431,12 +441,14 @@ export class ConversationManagerStore implements Disposable {
   }
 
   async dehydrateConversation(conversationId: string): Promise<void> {
+    const generation = clientConnectionGeneration();
+    if (generation === undefined) return;
     const session = this.sessions.get(conversationId);
     session?.dispose();
     if (this.hostAccess?.liveAction.kind === 'disabled') return;
-    const result = await (
-      await getConversationsClient()
-    ).dehydrateConversation({
+    const client = await getConversationsClient();
+    this.requireConnection(generation);
+    const result = await client.dehydrateConversation({
       projectId: this.projectId,
       taskId: this.taskId,
       conversationId,
@@ -448,6 +460,7 @@ export class ConversationManagerStore implements Disposable {
     const store = this.conversations.get(conversationId);
     const session = this.sessions.get(conversationId);
     if (!store) return;
+    const generation = this.requireConnection();
     const pending = { confirmed: false };
     this._pendingDeletions.set(conversationId, pending);
     // Retain the original stores until the command settles so failure can roll back.
@@ -455,9 +468,9 @@ export class ConversationManagerStore implements Disposable {
     let restored = false;
 
     try {
-      await (
-        await getConversationsClient()
-      ).deleteConversation({
+      const client = await getConversationsClient();
+      this.requireConnection(generation);
+      await client.deleteConversation({
         projectId: this.projectId,
         taskId: this.taskId,
         conversationId,
@@ -487,7 +500,9 @@ export class ConversationManagerStore implements Disposable {
     if (this.hostAccess?.liveAction.kind === 'disabled') {
       throw new Error('Live actions are unavailable for this Project.');
     }
+    const generation = this.requireConnection();
     const client = await getConversationsClient();
+    this.requireConnection(generation);
     const result =
       conversation.data.type === 'acp'
         ? await client.acp.terminate({ conversationId })
@@ -507,6 +522,7 @@ export class ConversationManagerStore implements Disposable {
     const store = this.conversations.get(conversationId);
     if (!store) return;
 
+    const generation = this.requireConnection();
     const previousTitle = store.data.title;
 
     runInAction(() => {
@@ -514,9 +530,9 @@ export class ConversationManagerStore implements Disposable {
     });
 
     try {
-      await (
-        await getConversationsClient()
-      ).renameConversation({
+      const client = await getConversationsClient();
+      this.requireConnection(generation);
+      await client.renameConversation({
         conversationId,
         name,
       });
@@ -623,12 +639,16 @@ function createTuiAgentsConnector(
     },
     sendInput(data: string) {
       const sentGeneration = generation();
-      if (sentGeneration === undefined) return;
+      const owner = clientConnectionGeneration();
+      if (sentGeneration === undefined || owner === undefined) return;
       const pressedAt = Date.now();
       void client()
         .then(async (runtime) => {
-          if (generation() !== sentGeneration) return;
-          const result = await runtime.tui.sendInput({ conversationId, data });
+          if (generation() !== sentGeneration || clientConnectionGeneration() !== owner) return;
+          const result = await runtime.tui.sendInput(
+            { conversationId, data },
+            { requireConnected: true }
+          );
           const elapsedMs = Date.now() - pressedAt;
           // Read against the main process's own timing: the gap is the trip between the two.
           if (data.includes('\r') && elapsedMs >= SLOW_ENTER_MS) {
@@ -652,7 +672,17 @@ function createTuiAgentsConnector(
         });
     },
     resize(cols: number, rows: number) {
-      void client().then((runtime) => runtime.tui.resize({ conversationId, cols, rows }));
+      const owner = clientConnectionGeneration();
+      const sentGeneration = generation();
+      if (owner === undefined || sentGeneration === undefined) return;
+      void client()
+        .then(async (runtime) => {
+          if (clientConnectionGeneration() !== owner || generation() !== sentGeneration) return;
+          await runtime.tui.resize({ conversationId, cols, rows }, { requireConnected: true });
+        })
+        .catch((error) => {
+          log.warn('ConversationManagerStore: failed to resize TUI', { conversationId, error });
+        });
     },
   };
 }
@@ -799,10 +829,17 @@ export class ConversationStore {
   }
 
   markSeen() {
+    const generation = clientConnectionGeneration();
+    if (generation === undefined) return;
     this.seen = true;
-    void getConversationsClient().then((client) =>
-      client.markConversationSeen({ conversationId: this.data.id })
-    );
+    void getConversationsClient()
+      .then(async (client) => {
+        if (generation !== clientConnectionGeneration()) return;
+        await client.markConversationSeen({ conversationId: this.data.id });
+      })
+      .catch((error) => {
+        log.warn('ConversationStore: failed to mark conversation seen', { error });
+      });
   }
 
   dispose() {

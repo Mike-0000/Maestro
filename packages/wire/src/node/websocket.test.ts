@@ -3,12 +3,8 @@ import type { AddressInfo } from 'node:net';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { WireMessage, WireTransport } from '../api/protocol';
 import { webSocketTransport } from '../api/transports/websocket';
-import {
-  acceptWebSocket,
-  connectWebSocket,
-  isWebSocketUpgrade,
-  WebSocketHandshakeError,
-} from './websocket';
+import { acceptWebSocket, connectWebSocket, isWebSocketUpgrade } from './websocket';
+import { WebSocketHandshakeError } from './websocket-pipe';
 
 const servers: Server[] = [];
 

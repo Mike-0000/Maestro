@@ -5,11 +5,12 @@ import {
 } from '@emdash/core/services/remote-control/api';
 import { ReplicaState, type StateStore } from '@emdash/wire/live';
 import { createImmutableMobxStore } from '@emdash/wire/mobx';
-import { makeAutoObservable, reaction, runInAction, when } from 'mobx';
-import { bytesToBase64, concatBytes, meterLevel } from '../lib/audio-codec';
+import { makeAutoObservable, reaction, runInAction } from 'mobx';
+import { bytesToBase64, concatBytes, meterLevel, wavBytesFor } from '../lib/audio-codec';
 import { AudioSession } from '../lib/audio-session';
-import { MicError, MicRecorder, type MicErrorKind, type Recording } from '../lib/mic-recorder';
+import { MicError, MicRecorder, type MicErrorKind } from '../lib/mic-recorder';
 import { SpeechOutput } from '../lib/speech-output';
+import { randomUuid } from '../lib/uuid';
 import {
   AttentionBatcher,
   detectReply,
@@ -27,14 +28,24 @@ import {
 } from '../lib/voice-logic';
 import type { RemoteApi } from '../lib/wire-link';
 import type { AppStore } from './app-store';
+import { VoiceDrafts, type VoiceNote } from './voice-drafts';
 
-/**
- * What happens to a finished recording, or typed text, on its way to the conductor.
- * - `waiting-link`: recorded while the host was out of reach; sent when it is back.
- * - `transcribing`: the host is turning the recording into text.
- * - `sending`: the text is being handed to the conductor.
- */
-export type VoiceStage = 'idle' | 'waiting-link' | 'transcribing' | 'sending';
+type VoiceApi = { remote: Pick<RemoteApi['remote'], 'voice'> };
+type VoiceHost = Pick<
+  AppStore,
+  | 'canSend'
+  | 'deviceKey'
+  | 'hostName'
+  | 'linkUpAt'
+  | 'overview'
+  | 'readLocal'
+  | 'removeLocal'
+  | 'saveLocal'
+  | 'toast'
+> & { readonly api: VoiceApi | null };
+
+/** Only live work. A recording waiting for review is a draft, never a scheduled send. */
+export type VoiceStage = 'idle' | 'transcribing' | 'sending';
 
 /** Something that went wrong on this device or on the way to the host, shown in the HUD. */
 export type VoiceNotice = {
@@ -46,17 +57,12 @@ export type VoiceNotice = {
     | 'mic-failed'
     | 'too-short'
     | 'silent'
-    | 'no-speech'
     | 'too-long'
-    | 'stt-unavailable'
     | 'host-unavailable'
     | 'offline'
-    | 'backgrounded'
     | 'failed';
   title: string;
   body: string;
-  /** The recording or text is still held and can be sent again. */
-  canRetry: boolean;
 };
 
 const HUD_RETRY_MS = 1_500;
@@ -66,8 +72,9 @@ export const WAVEFORM_BARS = 36;
 const STREAM_BATCH_BYTES = 6_400; // 200 ms of 16 kHz PCM16
 /** A recording whose loudest moment is below this is a microphone delivering silence. */
 const SILENT_PEAK = 0.0015;
-/** How long a recording made offline waits for the host before giving up. */
-const LINK_WAIT_MS = 45_000;
+/** Fall back to the complete recording instead of building an unbounded live stream backlog. */
+const MAX_PENDING_BATCHES = 16;
+const LIVE = { requireConnected: true } as const;
 /** After the link comes up, a changed reply is treated as old news for this long. */
 const SETTLE_MS = 2_500;
 /** How long this device counts as waiting for the conductor's answer to what it sent. */
@@ -109,8 +116,19 @@ type Stream = {
   buffered: Uint8Array[];
   bufferedBytes: number;
   queued: string[];
+  pending: Set<Promise<void>>;
   broken: boolean;
 };
+
+function decisionIn(text: string): 'yes' | 'no' | null {
+  const answer = text
+    .trim()
+    .replace(/[.!?,]+$/, '')
+    .toLowerCase();
+  if (/^(yes|yeah|yep|yup|approve|confirm|go ahead|do it)$/.test(answer)) return 'yes';
+  if (/^(no|nope|deny|cancel|reject|stop|never ?mind)$/.test(answer)) return 'no';
+  return null;
+}
 
 /**
  * Voice mode: this device as the host conductor's microphone, speaker and heads-up display.
@@ -118,7 +136,9 @@ type Stream = {
  * about agents that start waiting.
  */
 export class VoiceStore {
-  hudOpen = false;
+  readonly drafts: VoiceDrafts;
+  received = false;
+  private answeredTarget: string | null = null;
   capture: CaptureState = IDLE_CAPTURE;
   stage: VoiceStage = 'idle';
   /** The finger is in the cancel zone: releasing now discards the recording. */
@@ -137,8 +157,6 @@ export class VoiceStore {
   muted = readFlag(MUTED_KEY, false);
   announceAttention = readFlag(ATTENTION_KEY, true);
   responding = false;
-  /** The command being typed in the HUD. */
-  typed = '';
   /** The composer a dictation in progress belongs to. */
   dictationKey: string | null = null;
 
@@ -146,7 +164,7 @@ export class VoiceStore {
   private hudReplica: ReplicaState<RemoteVoiceState> | null = null;
   private hudReady = false;
   private unsubscribeEvents: (() => void) | null = null;
-  private api: RemoteApi | null = null;
+  private api: VoiceApi | null = null;
 
   private readonly audio = new AudioSession();
   private readonly recorder: MicRecorder;
@@ -158,7 +176,14 @@ export class VoiceStore {
   private maxTimer: ReturnType<typeof setTimeout> | undefined;
   /** Bumped whenever the work in flight is abandoned; late results check it. */
   private job = 0;
-  private retryAction: (() => void) | null = null;
+  /** Bind an answer to the question visible when speaking or typing started. */
+  private captureTarget: string | null = null;
+  private typedTarget: string | null = null;
+  private reviewOnly = false;
+  private transcription: AbortController | null = null;
+  private preview: AudioBufferSourceNode | null = null;
+  private previewJob = 0;
+  previewing: string | null = null;
   private dictationSink: ((text: string) => void) | null = null;
 
   private replyCursor: ReplyCursor = null;
@@ -173,21 +198,26 @@ export class VoiceStore {
   private queuedAnnouncement: string | null = null;
   private waveformTick = 0;
 
-  constructor(private readonly app: AppStore) {
+  constructor(private readonly app: VoiceHost) {
+    this.drafts = new VoiceDrafts(app);
     this.recorder = new MicRecorder(() => this.audio.context(), {
       onLevel: (level, elapsedMs) => this.onLevel(level, elapsedMs),
       onPcm: (pcm) => this.onPcm(pcm),
+      onSegment: (pcm, ms) => {
+        this.drafts.append(this.dictationKey, pcm, ms, this.captureTarget !== null);
+      },
+      onInterrupted: () => this.interrupt(),
     });
     this.speech = new SpeechOutput(
       this.audio,
       {
         start: async (requestId, text) => {
           const api = this.api;
-          if (!api) return false;
-          return (await api.remote.voice.speak({ requestId, text })).success;
+          if (!api || !this.app.canSend) return false;
+          return (await api.remote.voice.speak({ requestId, text }, LIVE)).success;
         },
         stop: (requestId) => {
-          void this.api?.remote.voice.stopSpeaking({ requestId }).catch(() => {});
+          void this.api?.remote.voice.stopSpeaking({ requestId }, LIVE).catch(() => {});
         },
       },
       (speaking) => this.onSpeakingChange(speaking)
@@ -208,7 +238,8 @@ export class VoiceStore {
       | 'pressedAt'
       | 'maxTimer'
       | 'job'
-      | 'retryAction'
+      | 'preview'
+      | 'transcription'
       | 'dictationSink'
       | 'replyCursor'
       | 'lastTurn'
@@ -230,7 +261,8 @@ export class VoiceStore {
       pressedAt: false,
       maxTimer: false,
       job: false,
-      retryAction: false,
+      preview: false,
+      transcription: false,
       dictationSink: false,
       replyCursor: false,
       lastTurn: false,
@@ -243,8 +275,21 @@ export class VoiceStore {
 
   /** Follows the session and the page's lifecycle. Returns the teardown. */
   start(): () => void {
+    const stopDevice = reaction(
+      () => this.app.deviceKey,
+      (device) => {
+        this.detach();
+        this.cancelTalking();
+        this.stopPreview();
+        this.answeredTarget = null;
+        this.notice = null;
+        this.received = false;
+        this.drafts.connect(device);
+      },
+      { fireImmediately: true }
+    );
     const stopApi = reaction(
-      () => this.app.api,
+      () => (this.app.canSend ? this.app.api : null),
       (api) => (api ? this.attach(api) : this.detach()),
       { fireImmediately: true }
     );
@@ -268,32 +313,42 @@ export class VoiceStore {
       },
       { fireImmediately: true }
     );
-    const onVisibility = (): void => {
-      if (document.visibilityState === 'visible') {
-        this.audio.resume();
-        return;
-      }
-      // A page in the background loses the microphone; do not send half an utterance.
-      if (this.capture.phase !== 'idle') {
-        const command = this.capture.intent === 'command';
-        this.dispatch({ type: 'cancel' });
-        if (command) {
-          this.setNotice(
-            'backgrounded',
-            'Recording stopped',
-            'Maestro went to the background, so nothing was sent.'
-          );
-        }
-      }
-      this.speech.stop();
+    const background = (): void => {
+      this.interrupt();
+      this.drafts.flush();
+      this.stopSpeaking();
     };
+    const onVisibility = (): void => {
+      if (document.visibilityState === 'visible') this.audio.resume();
+      else background();
+    };
+    const stopPreview = reaction(
+      () => {
+        if (!this.previewing) return false;
+        for (const note of this.drafts.notes.values()) {
+          if (note?.id === this.previewing) return false;
+        }
+        return true;
+      },
+      (gone) => {
+        if (gone) this.stopPreview();
+      }
+    );
     document.addEventListener('visibilitychange', onVisibility);
+    document.addEventListener('freeze', background);
+    window.addEventListener('pagehide', background);
     return () => {
+      stopDevice();
       stopApi();
       stopHud();
       stopAgents();
+      stopPreview();
       document.removeEventListener('visibilitychange', onVisibility);
+      document.removeEventListener('freeze', background);
+      window.removeEventListener('pagehide', background);
+      background();
       this.detach();
+      this.drafts.connect(null);
     };
   }
 
@@ -305,9 +360,78 @@ export class VoiceStore {
     return this.hudStore.current();
   }
 
-  /** The host's window is up and can take commands. */
+  get hudOpen(): boolean {
+    return this.drafts.open;
+  }
+
   get available(): boolean {
-    return this.hud?.available === true;
+    return this.app.canSend && this.hud?.available === true;
+  }
+
+  get hasDecision(): boolean {
+    return !!this.hud?.pending || this.hud?.plan?.status === 'proposed';
+  }
+
+  private get targetId(): string | null {
+    const hud = this.hud;
+    if (hud?.pending) return hud.pending.targetId ?? null;
+    return hud?.plan?.status === 'proposed' ? (hud.plan.targetId ?? null) : null;
+  }
+
+  canRespond(targetId: string | undefined): boolean {
+    return (
+      !!targetId &&
+      this.available &&
+      targetId === this.targetId &&
+      targetId !== this.answeredTarget &&
+      !this.responding &&
+      !this.isRecording &&
+      this.stage === 'idle'
+    );
+  }
+
+  get canRecord(): boolean {
+    return !this.isRecording && !this.responding && this.stage === 'idle';
+  }
+
+  get keepForReview(): boolean {
+    return (
+      this.reviewOnly ||
+      !this.available ||
+      (this.commandRecording && this.targetId !== this.captureTarget)
+    );
+  }
+
+  canDictate(key: string | null): boolean {
+    return this.canRecord && this.drafts.notes.get(key) === null;
+  }
+
+  get canSendCommand(): boolean {
+    return (
+      this.available && !!this.app.overview?.host.bootId && !this.hasDecision && this.canRecord
+    );
+  }
+
+  get canSubmitTyped(): boolean {
+    if (this.hasDecision) {
+      return !!decisionIn(this.drafts.typed) && this.canRespond(this.typedTarget ?? undefined);
+    }
+    return (
+      this.canSendCommand &&
+      this.drafts.notes.get(null) === null &&
+      !(this.drafts.typedAnswer && decisionIn(this.drafts.typed))
+    );
+  }
+
+  canRetry(note: VoiceNote): boolean {
+    return (
+      this.canSendCommand &&
+      !!note.text?.trim() &&
+      note.text.length <= 20_000 &&
+      !note.answerOnly &&
+      note.delivery !== 'unverifiable' &&
+      (!note.operation || note.operation.bootId === this.app.overview?.host.bootId)
+    );
   }
 
   get isRecording(): boolean {
@@ -359,9 +483,9 @@ export class VoiceStore {
 
   /** Something on the display wants an answer or is in progress, for the mic button's badge. */
   get needsLook(): boolean {
-    const hud = this.hud;
-    if (!hud) return false;
-    return hud.pending !== null || hud.plan?.status === 'proposed' || this.thinking;
+    return (
+      !!this.drafts.notes.get(null) || !!this.drafts.typed || this.hasDecision || this.thinking
+    );
   }
 
   dictationPhase(key: string): 'idle' | 'starting' | 'recording' | 'transcribing' {
@@ -373,29 +497,21 @@ export class VoiceStore {
   // ── HUD ────────────────────────────────────────────────────────────────────
 
   openHud(): void {
-    this.hudOpen = true;
+    this.drafts.setOpen(true);
   }
 
   closeHud(): void {
-    if (this.capture.phase !== 'idle' && this.capture.intent === 'command') {
-      this.dispatch({ type: 'cancel' });
-    }
-    this.hudOpen = false;
+    if (this.commandActive) this.interrupt();
+    this.stopPreview();
+    this.drafts.setOpen(false);
   }
 
   dismissNotice(): void {
     this.notice = null;
-    this.retryAction = null;
   }
 
   dismissHostError(): void {
     this.dismissedHostError = this.hud?.error ?? null;
-  }
-
-  retry(): void {
-    const action = this.retryAction;
-    this.dismissNotice();
-    action?.();
   }
 
   setMuted(muted: boolean): void {
@@ -420,7 +536,8 @@ export class VoiceStore {
   }
 
   setTyped(text: string): void {
-    this.typed = text;
+    if (!this.drafts.typed.trim()) this.typedTarget = this.available ? this.targetId : null;
+    this.drafts.setTyped(text, !!this.typedTarget);
   }
 
   /** Reads the reply on the display aloud because the person asked, muted or not. */
@@ -435,6 +552,42 @@ export class VoiceStore {
   stopSpeaking(): void {
     this.queuedAnnouncement = null;
     this.speech.stop();
+    this.stopPreview();
+  }
+
+  stopPreview(): void {
+    this.previewJob += 1;
+    this.previewing = null;
+    this.preview?.stop();
+    this.preview = null;
+  }
+
+  /** Review locally, including offline. Nothing is uploaded by playback. */
+  async playRecording(key: string | null, note: VoiceNote): Promise<void> {
+    this.stopSpeaking();
+    this.audio.unlock();
+    this.previewing = note.id;
+    const job = this.previewJob;
+    try {
+      const context = this.audio.context();
+      const wav = await this.drafts.wav(key, note);
+      if (job !== this.previewJob) return;
+      if (!wav) throw new Error('Recording incomplete');
+      const buffer = await context.decodeAudioData(wav.buffer);
+      if (job !== this.previewJob) return;
+      const source = context.createBufferSource();
+      source.buffer = buffer;
+      source.connect(context.destination);
+      source.onended = () => {
+        if (this.preview === source) this.stopPreview();
+      };
+      source.start();
+      this.preview = source;
+    } catch {
+      if (job !== this.previewJob) return;
+      this.stopPreview();
+      this.app.toast('Couldn’t play this recording on this device.', 'error');
+    }
   }
 
   // ── Talking ────────────────────────────────────────────────────────────────
@@ -447,8 +600,9 @@ export class VoiceStore {
   pressStart(): void {
     this.audio.unlock();
     this.stopSpeaking();
-    this.hudOpen = true;
-    if (this.capture.phase !== 'idle' || this.stage !== 'idle') return;
+    const reviewing = !this.hudOpen && (!!this.drafts.typed || this.hasDecision);
+    this.openHud();
+    if (reviewing || !this.canDictate(null)) return;
     this.pressedAt = performance.now();
     this.cancelArmed = false;
     haptic(10);
@@ -477,14 +631,15 @@ export class VoiceStore {
 
   /** Tap-to-talk from the keyboard or an assistive tap: start, or finish and send. */
   toggleTalk(): void {
-    if (this.capture.phase !== 'idle') {
+    if (this.commandRecording) {
       this.finishTalking();
       return;
     }
     this.audio.unlock();
     this.stopSpeaking();
-    this.hudOpen = true;
-    if (this.stage !== 'idle') return;
+    const reviewing = !this.hudOpen && (!!this.drafts.typed || this.hasDecision);
+    this.openHud();
+    if (reviewing || !this.canDictate(null)) return;
     haptic(10);
     this.dispatch({ type: 'begin', mode: 'tap', intent: 'command' });
   }
@@ -496,44 +651,90 @@ export class VoiceStore {
     this.dispatch({ type: 'finish' });
   }
 
-  /** Drops the recording, or abandons one that is on its way to the conductor. */
+  /** A deliberate discard, unlike closing the panel or losing the microphone. */
   cancelTalking(): void {
-    if (this.capture.phase !== 'idle') {
-      this.dispatch({ type: 'cancel' });
-      return;
-    }
-    if (this.stage === 'idle') return;
-    this.job += 1;
-    this.retryAction = null;
-    this.stage = 'idle';
-    this.dictationKey = null;
-    this.dictationSink = null;
+    if (this.isRecording) this.dispatch({ type: 'cancel' });
+    else if (this.stage === 'transcribing') this.interrupt();
   }
 
-  /** Hands typed text to the conductor. Resolves false when it could not be delivered. */
-  async sendTyped(text: string): Promise<boolean> {
-    const command = text.trim();
-    if (!command || this.stage !== 'idle' || this.capture.phase !== 'idle') return false;
+  /** Retain captured audio. Never finish an interrupted utterance on the user's behalf. */
+  interrupt(): void {
+    this.typedTarget = null;
+    this.reviewOnly = true;
+    if (this.capture.phase === 'recording') this.dispatch({ type: 'finish' });
+    else if (this.capture.phase === 'starting') this.dispatch({ type: 'cancel' });
+    else if (this.stage === 'transcribing') {
+      this.job += 1;
+      this.transcription?.abort();
+      this.transcription = null;
+      this.abortStream();
+      this.stage = 'idle';
+      this.partial = '';
+      this.endDictation();
+    }
+  }
+
+  async sendTyped(): Promise<void> {
+    const text = this.drafts.typed.trim();
+    if (!text || !this.canSubmitTyped || document.visibilityState !== 'visible') return;
     this.audio.unlock();
     this.stopSpeaking();
     this.dismissNotice();
-    return this.say(command, { keepOnFailure: false });
+    // Move this exact draft into the delivery record. A later acknowledgement never touches
+    // the field, even if the person has typed the very same text again.
+    const id = this.drafts.typedId;
+    const target = this.typedTarget;
+    this.setTyped('');
+    if (this.hasDecision) {
+      const answer = decisionIn(text);
+      if (answer && target) await this.respond(answer, target);
+      return;
+    }
+    await this.say({ id, parts: 0, durationMs: 0, text });
   }
 
-  /** Answers a confirmation or a proposed plan. */
-  async respond(decision: 'yes' | 'no'): Promise<void> {
-    const api = this.api;
-    if (!api || this.responding) return;
+  async sendReviewed(note: VoiceNote): Promise<void> {
+    if (this.drafts.notes.get(null) !== note || !this.canRetry(note)) return;
     this.audio.unlock();
+    this.stopSpeaking();
+    await this.say(note);
+  }
+
+  /** The caller supplies the id from the rendered card or the start of the utterance. */
+  async respond(decision: 'yes' | 'no', targetId: string | undefined): Promise<void> {
+    const api = this.api;
+    if (!api || !targetId || !this.canRespond(targetId) || document.visibilityState !== 'visible') {
+      return;
+    }
+    this.audio.unlock();
+    this.stopSpeaking();
+    const job = ++this.job;
     this.responding = true;
+    this.received = false;
+    this.answeredTarget = targetId;
     try {
-      const result = await api.remote.voice.respond({ decision });
-      if (!result.success) this.reportHostFailure(result.error.type, result.error.message);
+      const result = await api.remote.voice.respond({ decision, targetId }, LIVE);
+      runInAction(() => {
+        if (job !== this.job) return;
+        if (result.success) this.received = true;
+        else if (result.error.type === 'uncertain') {
+          this.setNotice('offline', 'Answer not confirmed', result.error.message);
+        } else {
+          this.answeredTarget = null;
+          this.reportHostFailure(result.error.type, result.error.message);
+        }
+      });
     } catch {
-      this.setNotice('offline', 'Couldn’t reach the host', 'Your answer was not sent. Try again.');
+      if (job === this.job) {
+        this.setNotice(
+          'offline',
+          'Answer not confirmed',
+          'Check the current request. No answer will be replayed.'
+        );
+      }
     } finally {
       runInAction(() => {
-        this.responding = false;
+        if (job === this.job) this.responding = false;
       });
     }
   }
@@ -549,7 +750,7 @@ export class VoiceStore {
       if (this.capture.phase !== 'idle') this.finishTalking();
       return;
     }
-    if (this.capture.phase !== 'idle' || this.stage !== 'idle') return;
+    if (!this.canDictate(key)) return;
     this.audio.unlock();
     this.stopSpeaking();
     haptic(10);
@@ -562,11 +763,20 @@ export class VoiceStore {
     if (this.dictationKey === key) this.cancelTalking();
   }
 
+  leaveDictation(key: string): void {
+    if (this.dictationKey === key) this.interrupt();
+    if (this.drafts.notes.get(key)?.id === this.previewing) this.stopPreview();
+  }
+
   // ── Capture machinery ──────────────────────────────────────────────────────
 
   private dispatch(event: CaptureEvent): void {
     const before = this.capture;
-    const { state, effect } = reduceCapture(before, event);
+    // Don't wait indefinitely for a permission prompt that is no longer wanted.
+    const { state, effect } =
+      before.phase === 'starting' && event.type === 'cancel'
+        ? { state: IDLE_CAPTURE, effect: 'discard' }
+        : reduceCapture(before, event);
     this.capture = state;
     if (effect === 'open') void this.openMic();
     else if (effect === 'finish' && before.phase !== 'idle') this.finishCapture(before.intent);
@@ -583,9 +793,12 @@ export class VoiceStore {
 
   private async openMic(): Promise<void> {
     const intent = this.capture.phase === 'idle' ? 'command' : this.capture.intent;
-    this.job += 1;
+    const job = ++this.job;
     this.notice = null;
-    this.retryAction = null;
+    this.received = false;
+    this.captureTarget = intent === 'command' ? this.targetId : null;
+    this.reviewOnly =
+      !this.available || (intent === 'command' && this.hasDecision && !this.captureTarget);
     this.partial = '';
     this.level = 0;
     this.levels = Array<number>(WAVEFORM_BARS).fill(0);
@@ -594,6 +807,7 @@ export class VoiceStore {
     try {
       await this.recorder.open();
     } catch (error) {
+      if (job !== this.job) return;
       this.abortStream();
       const kind = error instanceof MicError ? error.kind : 'failed';
       runInAction(() => {
@@ -604,19 +818,16 @@ export class VoiceStore {
       return;
     }
     runInAction(() => {
-      if (this.capture.phase !== 'starting') {
-        // Cancelled by something other than the state machine (the page went away).
-        this.recorder.cancel();
-        this.abortStream();
-        return;
-      }
-      this.maxTimer = setTimeout(() => this.finishTalking(), MAX_UTTERANCE_MS);
+      if (job !== this.job || this.capture.phase !== 'starting') return;
+      this.maxTimer = setTimeout(() => this.interrupt(), MAX_UTTERANCE_MS);
       this.dispatch({ type: 'opened' });
     });
   }
 
   private discardCapture(): void {
+    this.job += 1;
     this.recorder.cancel();
+    this.drafts.discard(this.dictationKey);
     this.abortStream();
     this.partial = '';
     this.level = 0;
@@ -628,10 +839,23 @@ export class VoiceStore {
     const reject = (kind: VoiceNotice['kind'], title: string, body: string): void => {
       this.abortStream();
       this.partial = '';
+      this.drafts.discard(this.dictationKey);
       this.report(intent, kind, title, body);
       this.endDictation();
     };
-    if (recording.durationMs < MIN_UTTERANCE_MS) {
+    const note = this.drafts.notes.get(this.dictationKey);
+    if (
+      note &&
+      (this.keepForReview ||
+        (intent === 'command' && this.targetId !== this.captureTarget) ||
+        document.visibilityState !== 'visible')
+    ) {
+      this.abortStream();
+      this.partial = '';
+      this.endDictation();
+      return;
+    }
+    if (!note || recording.durationMs < MIN_UTTERANCE_MS) {
       reject(
         'too-short',
         'That was too short',
@@ -647,7 +871,7 @@ export class VoiceStore {
       );
       return;
     }
-    if (recording.wav.byteLength > REMOTE_MAX_UTTERANCE_BYTES) {
+    if (wavBytesFor(recording.durationMs) > REMOTE_MAX_UTTERANCE_BYTES) {
       reject(
         'too-long',
         'That recording is too long',
@@ -655,177 +879,163 @@ export class VoiceStore {
       );
       return;
     }
-    void this.deliver(recording, intent);
+    void this.transcribe(this.dictationKey, note, true);
   }
 
-  /** Turns a recording into text and passes it on: to the conductor, or into the composer. */
-  private async deliver(recording: Recording, intent: CaptureIntent): Promise<void> {
-    const job = (this.job += 1);
-    const current = (): boolean => this.job === job;
+  /** A restored recording only becomes editable text. It never submits or inserts itself. */
+  async transcribe(key: string | null, note: VoiceNote, fresh = false): Promise<void> {
+    const api = this.api;
+    if (!api || !this.available || !this.canRecord || this.drafts.notes.get(key) !== note) return;
+    this.stopPreview();
+    const job = ++this.job;
+    const current = (): boolean => this.job === job && this.drafts.notes.get(key) === note;
+    const controller = new AbortController();
+    this.transcription = controller;
+    this.dictationKey = key;
     this.stage = 'transcribing';
-    const keep = (kind: VoiceNotice['kind'], title: string, body: string): void => {
-      if (!current()) return;
-      this.stage = 'idle';
-      this.partial = '';
-      if (intent === 'command') {
-        this.setNotice(kind, title, body, () => void this.deliver(recording, intent));
-      } else {
-        this.app.toast(`${title}. ${body}`, 'error');
-        this.endDictation();
-      }
-    };
-
-    let text = await this.closeStream();
-    if (!current()) return;
-
-    if (text === null) {
-      if (!this.app.linkUp) {
-        runInAction(() => {
-          this.stage = 'waiting-link';
-        });
-        const back = await this.waitForLink();
-        if (!current()) return;
-        if (!back) {
-          runInAction(() =>
-            keep(
-              'offline',
-              'Couldn’t reach the host',
-              `Your recording is kept. Send it again when ${this.app.hostName} is back.`
-            )
+    let text: string | null = null;
+    let error: string | undefined;
+    try {
+      text = await this.closeStream();
+      if (text === null && current() && this.available) {
+        const wav = await this.drafts.wav(key, note);
+        if (!wav || wav.byteLength > REMOTE_MAX_UTTERANCE_BYTES) {
+          error = 'The recording is incomplete or too large to transcribe.';
+        } else if (current() && this.available && document.visibilityState === 'visible') {
+          const result = await api.remote.voice.transcribe(
+            {},
+            {
+              name: 'utterance.wav',
+              mimeType: 'audio/wav',
+              size: wav.byteLength,
+              source: (async function* () {
+                yield wav;
+              })(),
+            },
+            { ...LIVE, signal: controller.signal }
           );
-          return;
+          if (result.success) text = result.data.text;
+          else error = result.error.message;
         }
-        runInAction(() => {
-          this.stage = 'transcribing';
-        });
       }
-      const api = this.api;
-      if (!api) return;
-      try {
-        const wav = recording.wav;
-        const result = await api.remote.voice.transcribe(
-          {},
-          {
-            name: 'utterance.wav',
-            mimeType: 'audio/wav',
-            size: wav.byteLength,
-            source: (async function* () {
-              yield wav;
-            })(),
-          }
-        );
-        if (!current()) return;
-        if (!result.success) {
-          runInAction(() => {
-            if (result.error.type === 'unavailable') {
-              this.stage = 'idle';
-              this.partial = '';
-              this.report(
-                intent,
-                'stt-unavailable',
-                'Speech-to-text isn’t set up',
-                `Set it up in Maestro on ${this.app.hostName}, under Settings → Voice & Conductor. You can still type.`
-              );
-              this.endDictation();
-            } else {
-              keep('failed', 'Couldn’t transcribe that', result.error.message);
-            }
-          });
-          return;
-        }
-        text = result.data.text;
-      } catch {
-        runInAction(() =>
-          keep(
-            'offline',
-            'Couldn’t reach the host',
-            'The recording did not get through. Your recording is kept; send it again.'
-          )
-        );
-        return;
-      }
+    } catch {
+      error = 'Transcription was interrupted. The recording is still here.';
     }
 
-    const heard = text.trim();
     runInAction(() => {
+      if (this.job !== job) return;
+      this.transcription = null;
       this.partial = '';
+      this.stage = 'idle';
+      const insert = this.dictationSink;
+      this.endDictation();
+      if (!current()) return;
+      const heard = text?.trim();
       if (!heard) {
-        this.stage = 'idle';
-        this.report(
-          intent,
-          'no-speech',
-          'Didn’t catch that',
-          'No words were heard in that recording. Try again, a little closer to the microphone.'
-        );
-        this.endDictation();
+        void this.drafts.put(key, {
+          ...note,
+          error: error ?? 'No speech detected. Listen before retrying.',
+        });
         return;
       }
-      if (intent === 'dictation') {
-        this.stage = 'idle';
-        const insert = this.dictationSink;
-        this.endDictation();
-        insert?.(heard);
-        return;
+      const reviewed = { ...note, text: heard, error: undefined };
+      if (!fresh || !this.available || document.visibilityState !== 'visible') {
+        void this.drafts.put(key, reviewed);
+      } else if (key !== null) {
+        if (insert) {
+          insert(heard);
+          this.drafts.discard(key);
+        } else void this.drafts.put(key, reviewed);
+      } else if (this.captureTarget || this.hasDecision || note.answerOnly) {
+        const decision = decisionIn(heard);
+        if (decision && this.captureTarget && this.canRespond(this.captureTarget)) {
+          this.drafts.discard(key);
+          void this.respond(decision, this.captureTarget);
+        } else {
+          void this.drafts.put(key, {
+            ...reviewed,
+            answerOnly: note.answerOnly || !!decision,
+            error: 'Not sent. Check the current request and answer it directly.',
+          });
+        }
+      } else if (this.canRetry(reviewed)) {
+        void this.say(reviewed);
+      } else {
+        void this.drafts.put(key, reviewed);
       }
-      void this.say(heard, { keepOnFailure: true });
     });
   }
 
-  /** Hands text to the conductor; its answer arrives through the display. */
-  private async say(text: string, options: { keepOnFailure: boolean }): Promise<boolean> {
+  /** Journal the exact operation before handing it off. Only an explicit retry reuses it. */
+  private async say(note: VoiceNote): Promise<void> {
+    const text = note.text?.trim();
     const api = this.api;
-    const job = (this.job += 1);
+    const bootId = this.app.overview?.host.bootId;
+    if (!api || !bootId || !text || !this.canRetry(note)) return;
+    const job = ++this.job;
     this.stage = 'sending';
-    this.heard = text;
-    // The answer can reach the display before this call returns, so expect it from now.
+    this.received = false;
+    this.reviewOnly = false;
+    // A definitive refusal is itself a cached result. A lost reply, in contrast, must use
+    // that very same receipt so an explicit retry can't execute the command twice.
+    const operation =
+      note.delivery === 'failed'
+        ? { operationId: randomUuid(), bootId }
+        : (note.operation ?? { operationId: note.revision ?? note.id, bootId });
+    const sending: VoiceNote = { ...note, operation, delivery: 'uncertain', error: undefined };
+    await this.drafts.put(null, sending);
+    if (this.job !== job) return;
+    if (
+      this.drafts.notes.get(null) !== sending ||
+      this.reviewOnly ||
+      !this.available ||
+      this.app.overview?.host.bootId !== bootId ||
+      this.hasDecision ||
+      document.visibilityState !== 'visible'
+    ) {
+      runInAction(() => {
+        this.stage = 'idle';
+        if (this.drafts.notes.get(null) === sending) void this.drafts.put(null, note);
+      });
+      return;
+    }
+
+    // A reply may reach the display before the receipt comes back.
     const superseded = this.supersededReplyAt;
-    this.supersededReplyAt = this.hud?.replyAt ?? null;
-    this.dismissedHostError = this.hud?.error ?? null;
-    this.setAwaiting(true);
-    const fail = (kind: VoiceNotice['kind'], title: string, body: string): false => {
+    runInAction(() => {
+      this.supersededReplyAt = this.hud?.replyAt ?? null;
+      this.dismissedHostError = this.hud?.error ?? null;
+      this.setAwaiting(true);
+    });
+    try {
+      const result = await api.remote.voice.say({ text, ...operation }, LIVE);
+      runInAction(() => {
+        if (this.job !== job) return;
+        this.stage = 'idle';
+        if (this.drafts.notes.get(null) !== sending) return;
+        if (result.success) {
+          this.received = true;
+          this.heard = text;
+          this.drafts.discard(null);
+          return;
+        }
+        this.supersededReplyAt = superseded;
+        this.setAwaiting(false);
+        void this.drafts.put(null, {
+          ...sending,
+          delivery: result.error.type === 'uncertain' ? 'unverifiable' : 'failed',
+          error: result.error.message,
+        });
+      });
+    } catch {
+      // The receipt, not necessarily the command, was lost. Leave the journal uncertain.
       runInAction(() => {
         if (this.job !== job) return;
         this.stage = 'idle';
         this.supersededReplyAt = superseded;
         this.setAwaiting(false);
-        this.setNotice(
-          kind,
-          title,
-          body,
-          options.keepOnFailure ? () => void this.say(text, options) : undefined
-        );
       });
-      return false;
-    };
-    if (!api) return fail('offline', 'Couldn’t reach the host', 'Nothing was sent. Try again.');
-    try {
-      const result = await api.remote.voice.say({ text });
-      if (this.job !== job) return result.success;
-      if (!result.success) {
-        if (result.error.type === 'unavailable') {
-          return fail(
-            'host-unavailable',
-            `Open Maestro on ${this.app.hostName}`,
-            'Its window has to be open to take commands. Nothing was sent.'
-          );
-        }
-        return fail('failed', 'The conductor didn’t take that', result.error.message);
-      }
-      runInAction(() => {
-        this.stage = 'idle';
-      });
-      return true;
-    } catch {
-      return fail('offline', 'Couldn’t reach the host', 'Nothing was sent. Try again.');
     }
-  }
-
-  private waitForLink(): Promise<boolean> {
-    const online = when(() => this.app.linkUp, { timeout: LINK_WAIT_MS });
-    return online.then(
-      () => true,
-      () => false
-    );
   }
 
   private endDictation(): void {
@@ -838,16 +1048,17 @@ export class VoiceStore {
 
   private openStream(): Stream | null {
     const api = this.api;
-    if (!api || !this.app.linkUp || this.hud?.transcriptionReady === false) return null;
+    if (!api || !this.available || this.hud?.transcriptionReady === false) return null;
     const stream: Stream = {
       opening: Promise.resolve(),
       id: null,
       buffered: [],
       bufferedBytes: 0,
       queued: [],
+      pending: new Set(),
       broken: false,
     };
-    stream.opening = api.remote.voice.openStream({}).then(
+    stream.opening = api.remote.voice.openStream({}, LIVE).then(
       (result) => {
         const id = result.success ? result.data.streamId : null;
         if (!id) {
@@ -855,8 +1066,8 @@ export class VoiceStore {
           stream.queued = [];
           return;
         }
-        if (this.stream !== stream) {
-          void api.remote.voice.abortStream({ streamId: id }).catch(() => {});
+        if (this.stream !== stream || stream.broken) {
+          void api.remote.voice.abortStream({ streamId: id }, LIVE).catch(() => {});
           return;
         }
         stream.id = id;
@@ -880,6 +1091,11 @@ export class VoiceStore {
 
   private flushStream(stream: Stream): void {
     if (stream.bufferedBytes === 0 || stream.broken) return;
+    if (stream.pending.size + stream.queued.length >= MAX_PENDING_BATCHES) {
+      stream.broken = true;
+      stream.queued = [];
+      return;
+    }
     const encoded = bytesToBase64(concatBytes(stream.buffered));
     stream.buffered = [];
     stream.bufferedBytes = 0;
@@ -890,7 +1106,7 @@ export class VoiceStore {
   private pushAudio(stream: Stream, pcm: string): void {
     const api = this.api;
     if (!api || !stream.id) return;
-    api.remote.voice.pushAudio({ streamId: stream.id, pcm }).then(
+    const sent = api.remote.voice.pushAudio({ streamId: stream.id, pcm }, LIVE).then(
       (result) => {
         if (!result.success) stream.broken = true;
       },
@@ -898,6 +1114,8 @@ export class VoiceStore {
         stream.broken = true;
       }
     );
+    stream.pending.add(sent);
+    void sent.then(() => stream.pending.delete(sent));
   }
 
   /** The live stream's final text, or null when the recording has to be uploaded instead. */
@@ -906,16 +1124,20 @@ export class VoiceStore {
     const api = this.api;
     if (!stream || !api) return null;
     await stream.opening;
+    if (this.stream !== stream) return null;
     this.flushStream(stream);
-    if (this.stream === stream) this.stream = null;
+    // A partial upload must not produce an apparently valid, truncated command.
+    await Promise.all(stream.pending);
+    if (this.stream !== stream) return null;
+    this.stream = null;
     if (!stream.id) return null;
     const streamId = stream.id;
     if (stream.broken) {
-      void api.remote.voice.abortStream({ streamId }).catch(() => {});
+      void api.remote.voice.abortStream({ streamId }, LIVE).catch(() => {});
       return null;
     }
     try {
-      const result = await api.remote.voice.closeStream({ streamId });
+      const result = await api.remote.voice.closeStream({ streamId }, LIVE);
       // An empty live transcript is not trusted: the upload gets a second opinion.
       return result.success && result.data.text.trim() ? result.data.text : null;
     } catch {
@@ -928,11 +1150,9 @@ export class VoiceStore {
     this.stream = null;
     if (!stream) return;
     stream.broken = true;
-    void stream.opening.then(() => {
-      if (stream.id) {
-        void this.api?.remote.voice.abortStream({ streamId: stream.id }).catch(() => {});
-      }
-    });
+    if (stream.id) {
+      void this.api?.remote.voice.abortStream({ streamId: stream.id }, LIVE).catch(() => {});
+    }
   }
 
   private onLevel(level: number, elapsedMs: number): void {
@@ -951,14 +1171,8 @@ export class VoiceStore {
 
   // ── Notices ────────────────────────────────────────────────────────────────
 
-  private setNotice(
-    kind: VoiceNotice['kind'],
-    title: string,
-    body: string,
-    retry?: () => void
-  ): void {
-    this.notice = { kind, title, body, canRetry: retry !== undefined };
-    this.retryAction = retry ?? null;
+  private setNotice(kind: VoiceNotice['kind'], title: string, body: string): void {
+    this.notice = { kind, title, body };
   }
 
   /** A command's problems show in the HUD; a dictation has no HUD, so they go to a toast. */
@@ -1057,7 +1271,7 @@ export class VoiceStore {
   }
 
   private speakReply(text: string, mode: RemoteVoiceState['speech']): void {
-    if (this.muted || this.capture.phase !== 'idle') return;
+    if (this.muted || this.previewing || this.capture.phase !== 'idle') return;
     if (document.visibilityState !== 'visible') return;
     this.queuedAnnouncement = null;
     this.speech.speak(text, mode);
@@ -1065,7 +1279,7 @@ export class VoiceStore {
 
   /** "<task> needs you": local to this device, never over a recording or a reply. */
   private announce(sentence: string): void {
-    if (!this.announceAttention || this.muted || this.capture.phase !== 'idle') return;
+    if (!this.announceAttention || this.muted || this.previewing || this.isRecording) return;
     if (document.visibilityState !== 'visible') return;
     if (this.speaking) {
       this.queuedAnnouncement = sentence;
@@ -1097,7 +1311,7 @@ export class VoiceStore {
 
   // ── Host link ──────────────────────────────────────────────────────────────
 
-  private attach(api: RemoteApi): void {
+  private attach(api: VoiceApi): void {
     if (this.api === api) return;
     this.detach();
     this.api = api;
@@ -1131,7 +1345,7 @@ export class VoiceStore {
     });
   }
 
-  private followHud(api: RemoteApi): void {
+  private followHud(api: VoiceApi): void {
     if (this.api !== api) return;
     const store = createImmutableMobxStore<RemoteVoiceState>();
     const replica = new ReplicaState<RemoteVoiceState>(
@@ -1154,8 +1368,23 @@ export class VoiceStore {
   }
 
   private detach(): void {
-    this.job += 1;
-    if (this.capture.phase !== 'idle') this.dispatch({ type: 'cancel' });
+    this.typedTarget = null;
+    if (this.isRecording) {
+      // Keep recording across a network handover, but require review even if it comes back.
+      this.reviewOnly = true;
+      this.abortStream();
+    } else {
+      this.interrupt();
+      this.job += 1;
+    }
+    if (this.responding) {
+      this.setNotice(
+        'offline',
+        'Answer not confirmed',
+        'Check the current request. No answer will be replayed.'
+      );
+      this.responding = false;
+    }
     this.speech.stop();
     this.attention.clear();
     this.unsubscribeEvents?.();
@@ -1172,10 +1401,7 @@ export class VoiceStore {
     this.supersededReplyAt = null;
     this.heard = '';
     this.partial = '';
-    this.notice = null;
-    this.retryAction = null;
-    this.dictationKey = null;
-    this.dictationSink = null;
+    this.endDictation();
     this.queuedAnnouncement = null;
     this.setAwaiting(false);
   }

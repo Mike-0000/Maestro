@@ -123,6 +123,13 @@ export const tuiSessionResumeStateSchema = z.object({
 
 export type TuiSessionResumeState = z.infer<typeof tuiSessionResumeStateSchema>;
 
+/** A delayed Enter also needs the unbroken input sequence of its paste. */
+export const tuiInputGuardSchema = z.object({
+  sessionStartedAt: z.number().int(),
+  promptId: z.string().uuid().optional(),
+});
+export type TuiInputGuard = z.infer<typeof tuiInputGuardSchema>;
+
 export const tuiSessionStateSchema = z.object({
   conversationId: z.string(),
   providerId: z.string().optional(),
@@ -136,6 +143,8 @@ export const tuiSessionStateSchema = z.object({
   isRemote: z.boolean().optional(),
   title: z.string().optional(),
   resume: tuiSessionResumeStateSchema.nullable(),
+  /** Older runtimes ignore sendInput.guard; never use guarded delivery unless advertised. */
+  guardedInput: z.literal(true).optional(),
   /** Unix ms timestamp when the session was started. */
   startedAt: z.number().int(),
   /**

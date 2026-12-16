@@ -10,6 +10,7 @@ import {
   type ContractDefinitions,
   type Controller,
 } from '@emdash/wire/rpc';
+import { guardOwnerControllers } from '@core/features/client-mode/api/owner-connection';
 import { ownerHostWireContract } from '@core/features/client-mode/api/owner-contract';
 import { conversationsContract } from '@core/features/conversations/api';
 import { terminalsContract } from '@core/features/terminals/api';
@@ -47,7 +48,7 @@ export type ClientHandledDomain = {
 
 /**
  * A view of the host's owner contract whose calls wait for the first attach (`ready` never
- * rejects) and, after that, ride the link's one Wire connection, which holds them across drops.
+ * rejects). The gateway checks commands before this barrier; the link fences the actual send.
  */
 export function queuedOwnerClient(ready: () => Promise<OwnerHostClient>): OwnerHostClient {
   return queuedClient(ownerHostWireContract, ready);
@@ -55,6 +56,7 @@ export function queuedOwnerClient(ready: () => Promise<OwnerHostClient>): OwnerH
 
 export function buildClientControllers(options: {
   host: OwnerHostClient;
+  attached(): boolean;
   handled: Record<ClientHandledDomain, Controller>;
   /** Client-only domains outside the desktop contract (`clientSession`). */
   extra?: Record<string, Controller>;
@@ -69,6 +71,7 @@ export function buildClientControllers(options: {
     if (!controller) throw new Error(`Client mode has no controller for the '${domain}' domain`);
     controllers[domain] = controller;
   }
+  guardOwnerControllers(controllers, options.attached);
   for (const [domain, controller] of Object.entries(options.extra ?? {})) {
     if (controllers[domain]) throw new Error(`Client domain '${domain}' is already registered`);
     controllers[domain] = controller;

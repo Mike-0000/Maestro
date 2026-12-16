@@ -1,7 +1,12 @@
 import { DefaultDeserializer, serialize } from 'node:v8';
 import type { Unsubscribe } from '@emdash/shared';
 import { WEBSOCKET_MAX_MESSAGE_BYTES, type WebSocketPipe } from '@emdash/wire/node';
-import { isWireMessage, type WireMessage, type WireTransport } from '@emdash/wire/rpc';
+import {
+  isWireMessage,
+  WireSocketWriter,
+  type WireMessage,
+  type WireTransport,
+} from '@emdash/wire/rpc';
 
 // The owner link between a Maestro client and its host. The desktop Wire contract was written for
 // Electron's MessagePort, which structured-clones every message (`Uint8Array`, `Date`, `Map`,
@@ -12,6 +17,8 @@ import { isWireMessage, type WireMessage, type WireTransport } from '@emdash/wir
 /** The part of a {@link WebSocketPipe} the transport uses; tests pass an in-memory fake. */
 export type V8MessagePipe = Pick<WebSocketPipe, 'send' | 'onMessage' | 'onClose' | 'close'> & {
   readonly closed: boolean;
+  readonly bufferedAmount?: number;
+  onDrain?(cb: () => void): Unsubscribe;
 };
 
 export type V8MessageTransportOptions = {
@@ -42,10 +49,12 @@ export function v8MessageTransport(
   const messageListeners = new Set<(message: WireMessage) => void>();
   const disconnectListeners = new Set<() => void>();
   let disconnected = false;
+  const writer = new WireSocketWriter(pipe);
 
   const notifyDisconnect = (): void => {
     if (disconnected) return;
     disconnected = true;
+    writer.dispose();
     const listeners = [...disconnectListeners];
     disconnectListeners.clear();
     for (const listener of listeners) listener();
@@ -70,7 +79,7 @@ export function v8MessageTransport(
   pipe.onClose(notifyDisconnect);
 
   return {
-    post(message) {
+    post(message, orderedTopic) {
       if (disconnected || pipe.closed) throw new Error('Owner link is closed');
       let bytes: Uint8Array;
       try {
@@ -84,7 +93,7 @@ export function v8MessageTransport(
           `Wire message of ${bytes.byteLength} bytes is over the ${maxMessageBytes} byte limit`
         );
       }
-      pipe.send(bytes);
+      writer.post(message, bytes, orderedTopic);
     },
     onMessage(cb): Unsubscribe {
       messageListeners.add(cb);

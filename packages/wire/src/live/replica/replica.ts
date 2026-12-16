@@ -86,8 +86,8 @@ export function createLiveModelReplicaCache<Group extends LiveModelDef>(
     resolveState(key, name) {
       return resourceCachedLiveSource(source, key, (instance) => stateFor(instance, name));
     },
-    async runMutation(name, envelope) {
-      return runReplicaMutation(name, envelope);
+    async runMutation(name, envelope, meta) {
+      return runReplicaMutation(name, envelope, meta);
     },
     dispose() {
       return source.dispose();

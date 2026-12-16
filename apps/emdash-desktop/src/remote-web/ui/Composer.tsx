@@ -1,21 +1,21 @@
-import { ArrowUp, Mic, Square } from 'lucide-react';
+import { ArrowUp, Check, Mic, Square } from 'lucide-react';
 import { observer } from 'mobx-react-lite';
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { appendDictation } from '../lib/voice-logic';
-import { useVoice } from './app-context';
-import { Spinner } from './controls';
+import { promptOutbox, type PendingPrompt } from '../state/prompt-outbox';
+import type { TerminalSession } from '../state/terminal-session';
+import { useApp, useVoice } from './app-context';
+import { Spinner, TextAction } from './controls';
 import { cx } from './hooks';
+import { DictationReview } from './VoiceCards';
 
 type ComposerProps = {
   placeholder: string;
-  /** Drafts are kept per key for the life of the page, so switching agents does not lose one. */
   draftKey: string;
-  /** Resolves true when the text was delivered; the draft is kept otherwise. */
-  onSubmit(text: string): Promise<boolean>;
+  session: TerminalSession | null;
 };
 
 const MAX_HEIGHT_PX = 148;
-const drafts = new Map<string, string>();
 
 /**
  * The prompt box. Multi-line, grows with its content, and sends with the button; on a
@@ -26,36 +26,48 @@ const drafts = new Map<string, string>();
 export const Composer = observer(function Composer({
   placeholder,
   draftKey,
-  onSubmit,
+  session,
 }: ComposerProps) {
+  const app = useApp();
   const voice = useVoice();
+  const outbox = promptOutbox(app);
+  const { queue } = outbox.thread(draftKey);
+  const text = outbox.text(draftKey);
+  const editing = queue.some((item) => item.status === 'editing');
   const dictation = voice.dictationPhase(draftKey);
-  const [text, setText] = useState(() => drafts.get(draftKey) ?? '');
-  const [sending, setSending] = useState(false);
   const fieldRef = useRef<HTMLTextAreaElement>(null);
-  const canSend = text.trim().length > 0 && !sending;
+  const problem = outbox.problem(draftKey, session?.pasteMode() ?? null);
+  const canSend = outbox.ready && !!text.trim() && !problem && dictation === 'idle';
+  const delivered = outbox.delivered.has(draftKey);
+  const [showReceipt, setShowReceipt] = useState(false);
 
   useEffect(() => {
-    if (text) drafts.set(draftKey, text);
-    else drafts.delete(draftKey);
-  }, [draftKey, text]);
+    setShowReceipt(delivered);
+    if (!delivered) return;
+    const timer = window.setTimeout(() => setShowReceipt(false), 3_000);
+    return () => window.clearTimeout(timer);
+  }, [delivered]);
 
   useLayoutEffect(() => {
     const field = fieldRef.current;
     if (!field) return;
+    const top = field.scrollTop;
     field.style.height = 'auto';
     field.style.height = `${Math.min(field.scrollHeight, MAX_HEIGHT_PX)}px`;
+    if (top) field.scrollTop = top;
   }, [text]);
 
-  // Leaving the screen ends a dictation that was meant for it.
-  useEffect(() => () => voice.cancelDictation(draftKey), [draftKey, voice]);
+  const ready = outbox.ready;
+  useEffect(() => {
+    if (ready) return () => voice.leaveDictation(draftKey);
+  }, [draftKey, ready, voice]);
 
-  const send = async (): Promise<void> => {
-    if (!canSend) return;
-    setSending(true);
-    const delivered = await onSubmit(text);
-    setSending(false);
-    if (delivered) setText('');
+  const insert = (dictated: string): void => {
+    outbox.setText(draftKey, appendDictation(outbox.text(draftKey), dictated));
+  };
+
+  const send = (): void => {
+    if (canSend) outbox.submit(draftKey, session?.pasteMode() ?? null);
   };
 
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>): void => {
@@ -63,70 +75,144 @@ export const Composer = observer(function Composer({
     const hardwareKeyboard = window.matchMedia('(pointer: fine)').matches;
     if (!hardwareKeyboard && !(event.metaKey || event.ctrlKey)) return;
     event.preventDefault();
-    void send();
+    if (!event.repeat) send();
   };
 
   return (
-    <form
-      onSubmit={(event) => {
-        event.preventDefault();
-        void send();
-      }}
-      className="composer pb-safe-or-2 flex items-end gap-1.5 px-3 pt-1"
-    >
-      <label className="sr-only" htmlFor={`composer-${draftKey}`}>
-        Message the agent
-      </label>
-      <textarea
-        id={`composer-${draftKey}`}
-        ref={fieldRef}
-        value={text}
-        onChange={(event) => setText(event.target.value)}
-        onKeyDown={onKeyDown}
-        rows={1}
-        placeholder={
-          dictation === 'recording'
-            ? 'Listening… tap the mic when you’re done'
-            : dictation === 'transcribing'
-              ? 'Transcribing…'
-              : placeholder
-        }
-        autoCapitalize="sentences"
-        autoComplete="off"
-        enterKeyHint="enter"
-        className="field no-scrollbar text-reading min-h-11 min-w-0 flex-1 resize-none rounded-lg px-3.5 py-2.5"
-      />
-      <DictateButton
-        phase={dictation}
-        level={dictation === 'recording' ? voice.level : 0}
-        disabled={dictation === 'idle' && (voice.isRecording || voice.stage !== 'idle')}
-        onPress={() =>
-          voice.toggleDictation(draftKey, (dictated) =>
-            setText((current) => appendDictation(current, dictated))
-          )
-        }
-        onCancel={() => voice.cancelDictation(draftKey)}
-      />
-      <button
-        type="submit"
-        aria-label="Send"
-        disabled={!canSend}
-        // Sending must not dismiss the on-screen keyboard.
-        onMouseDown={(event) => event.preventDefault()}
-        className={cx(
-          'flex size-11 shrink-0 items-center justify-center rounded-full transition-colors duration-150',
-          canSend || sending ? 'bg-primary text-primary-foreground' : 'text-foreground-passive'
-        )}
+    <>
+      {outbox.ready ? <DictationReview draftKey={draftKey} insert={insert} /> : null}
+      <form
+        onSubmit={(event) => {
+          event.preventDefault();
+          send();
+        }}
+        className="composer pb-safe-or-2 min-w-0 px-3 pt-1"
       >
-        {sending ? (
-          <Spinner />
-        ) : (
-          <ArrowUp className="size-5" strokeWidth={2.25} aria-hidden="true" />
-        )}
-      </button>
-    </form>
+        <div role="status" className="scroll-area text-detail max-h-32 text-foreground-muted">
+          {outbox.otherTab ? <p className="py-1">Switch to this tab to edit messages.</p> : null}
+          {outbox.storageFailed ? (
+            <p className="py-1 text-foreground-warning">Changes aren’t saved outside this tab.</p>
+          ) : null}
+          {queue.map((item, index) => (
+            <div
+              key={item.operationId}
+              className="flex items-center gap-3 border-t border-border-subtle px-1"
+            >
+              <div className="min-w-0 flex-1 py-1">
+                {item.status !== 'editing' ? (
+                  <p className="truncate text-foreground">{item.text}</p>
+                ) : null}
+                <p className="flex items-center gap-1.5">
+                  {item.status === 'sending' ? <Spinner className="size-3" /> : null}
+                  {item.status === 'waiting' && !app.canSend
+                    ? 'Waiting for connection'
+                    : STATUS[item.status]}
+                </p>
+                {item.reason ? <p className="text-foreground-warning">{item.reason}</p> : null}
+                {index === 0 &&
+                item.status === 'uncertain' &&
+                app.canSend &&
+                !outbox.canRetry(draftKey, item) ? (
+                  <p>Retry unavailable. Check the terminal before sending anything else.</p>
+                ) : null}
+              </div>
+              {(item.status === 'failed' || item.status === 'uncertain') && index === 0 ? (
+                <TextAction
+                  className="text-detail"
+                  disabled={!outbox.canRetry(draftKey, item)}
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={() => outbox.retry(draftKey, item)}
+                >
+                  Retry
+                </TextAction>
+              ) : null}
+              {(item.status === 'waiting' || item.status === 'failed') && !editing ? (
+                <TextAction
+                  className="text-detail"
+                  disabled={dictation !== 'idle'}
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={() => {
+                    outbox.edit(draftKey, item);
+                    fieldRef.current?.focus({ preventScroll: true });
+                  }}
+                >
+                  Edit
+                </TextAction>
+              ) : null}
+              {item.status !== 'sending' ? (
+                <TextAction
+                  className="text-detail"
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={() => outbox.cancel(draftKey, item)}
+                >
+                  {item.status === 'uncertain' ? 'Dismiss' : 'Cancel'}
+                </TextAction>
+              ) : null}
+            </div>
+          ))}
+          {!queue.length && delivered && showReceipt ? (
+            <p className="flex items-center gap-1 px-1 pb-1">
+              <Check className="size-3.5" aria-hidden="true" /> Delivered
+            </p>
+          ) : null}
+          {problem ? <p className="px-1 py-1">{problem}</p> : null}
+        </div>
+        <div className="flex items-end gap-1.5">
+          <label className="sr-only" htmlFor={`composer-${draftKey}`}>
+            Message the agent
+          </label>
+          <textarea
+            id={`composer-${draftKey}`}
+            ref={fieldRef}
+            value={text}
+            readOnly={!outbox.ready}
+            onChange={(event) => outbox.setText(draftKey, event.target.value)}
+            onKeyDown={onKeyDown}
+            rows={1}
+            placeholder={
+              dictation === 'recording'
+                ? 'Listening… tap the mic when you’re done'
+                : dictation === 'transcribing'
+                  ? 'Transcribing…'
+                  : placeholder
+            }
+            autoCapitalize="sentences"
+            autoComplete="off"
+            enterKeyHint="enter"
+            className="field no-scrollbar text-reading min-h-11 min-w-0 flex-1 resize-none rounded-lg px-3.5 py-2.5"
+          />
+          <DictateButton
+            phase={dictation}
+            level={dictation === 'recording' ? voice.level : 0}
+            disabled={!outbox.ready || (dictation === 'idle' && !voice.canDictate(draftKey))}
+            onPress={() => voice.toggleDictation(draftKey, insert)}
+            onCancel={() => voice.cancelDictation(draftKey)}
+          />
+          <button
+            type="submit"
+            aria-label="Send"
+            disabled={!canSend}
+            onMouseDown={(event) => event.preventDefault()}
+            className={cx(
+              'flex size-11 shrink-0 items-center justify-center rounded-full transition-colors duration-150',
+              canSend ? 'bg-primary text-primary-foreground' : 'text-foreground-passive'
+            )}
+          >
+            <ArrowUp className="size-5" strokeWidth={2.25} aria-hidden="true" />
+          </button>
+        </div>
+      </form>
+    </>
   );
 });
+
+const STATUS: Record<PendingPrompt['status'], string> = {
+  editing: 'Editing · Send to save',
+  waiting: 'Waiting for earlier messages',
+  sending: 'Sending…',
+  uncertain: 'Delivery uncertain',
+  failed: 'Failed',
+};
 
 function DictateButton({
   phase,

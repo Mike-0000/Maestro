@@ -16,15 +16,7 @@ export const SettingsSheet = observer(function SettingsSheet() {
   const app = useApp();
   const router = useRouter();
   const [confirming, setConfirming] = useState(false);
-  const [busy, setBusy] = useState(false);
   const host = app.overview?.host;
-
-  const signOut = async (): Promise<void> => {
-    setBusy(true);
-    await app.signOut();
-    // The pairing screen replaces everything; drop the sheet's URL with it.
-    router.replace({ name: 'home' });
-  };
 
   return (
     <Sheet title="Settings" onClose={() => router.back()}>
@@ -44,7 +36,15 @@ export const SettingsSheet = observer(function SettingsSheet() {
           </dl>
         </Section>
 
-        <NotificationSettings />
+        {app.canSend ? (
+          <NotificationSettings />
+        ) : (
+          <Section id="settings-notifications" title="Notifications">
+            <p className="text-detail text-foreground-muted">
+              Notification settings will be available when connected.
+            </p>
+          </Section>
+        )}
 
         <VoiceSettings />
 
@@ -52,14 +52,14 @@ export const SettingsSheet = observer(function SettingsSheet() {
           {confirming ? (
             <Card>
               <p className="text-body text-foreground">
-                Sign out of {app.hostName}? This device will need a new pairing code to connect
-                again.
+                Sign out of {app.hostName}? This clears saved agents, drafts, recordings and waiting
+                messages on this device. You’ll need a new pairing code to connect again.
               </p>
               <div className="mt-4 flex justify-end gap-2">
-                <Button variant="ghost" disabled={busy} onClick={() => setConfirming(false)}>
+                <Button variant="ghost" onClick={() => setConfirming(false)}>
                   Cancel
                 </Button>
-                <Button variant="danger" busy={busy} onClick={() => void signOut()}>
+                <Button variant="danger" onClick={() => void app.signOut()}>
                   Sign out
                 </Button>
               </div>
@@ -169,6 +169,7 @@ const NotificationSettings = observer(function NotificationSettings() {
 /** How this device speaks: settings that stay on the device, not on the host. */
 const VoiceSettings = observer(function VoiceSettings() {
   const voice = useVoice();
+  const app = useApp();
   return (
     <Section id="settings-voice" title="Voice">
       <ToggleRow
@@ -194,6 +195,7 @@ const VoiceSettings = observer(function VoiceSettings() {
       >
         <TextAction
           className="text-detail"
+          disabled={!voice.speaking && !app.canSend}
           onClick={() => (voice.speaking ? voice.stopSpeaking() : voice.testVoice())}
         >
           {voice.speaking ? 'Stop' : 'Test voice'}

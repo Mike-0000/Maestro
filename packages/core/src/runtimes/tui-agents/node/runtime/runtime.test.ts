@@ -5,7 +5,7 @@ import { ReplicaLog } from '@emdash/wire/live';
 import { defineContract } from '@emdash/wire/rpc';
 import { peek } from '@emdash/wire/state';
 import { createTestWire } from '@emdash/wire/testing';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import type { TuiAgentStartInput } from '#runtimes/tui-agents/api';
 import { tuiAgentStartInputSchema, tuiAgentsContract } from '#runtimes/tui-agents/api';
 import type {
@@ -21,6 +21,7 @@ import type { ConversationLifecycleReporter } from '#services/conversation-repor
 import { createRecordingConversationLifecycleReporter } from '#services/conversation-reports/node/testing';
 import type { IExecutionContext } from '#services/exec/api';
 import { makeLegacyTmuxSessionName, makeTmuxSessionName } from '#services/pty/api';
+import { PTY_OUTPUT_BATCH_MS } from '#services/pty/api/pty-session';
 import { FakePtySpawner } from '#services/pty/testing';
 import { createMemorySessionIntentStore } from '#services/session-intents/api';
 import {
@@ -30,6 +31,14 @@ import {
 } from '#services/session-lifecycle/node/testing';
 import type { PromptSpillResult } from './prompt-spill';
 import { TuiAgentsRuntime } from './runtime';
+
+// PTY output batches use native timeouts, independently of the lifecycle clock.
+function usePtyClock(): void {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
+}
 
 function createRuntime(
   options: {
@@ -288,9 +297,11 @@ describe('TuiAgentsRuntime', () => {
   });
 
   it('refreshes a retained Wire output follower when a process is replaced', async () => {
+    usePtyClock();
     const { runtime, spawner } = createRuntime();
     await runtime.startSession(startInput());
     spawner.processes[0]!.emitData('original screen');
+    vi.advanceTimersByTime(PTY_OUTPUT_BATCH_MS);
     const contract = defineContract({ output: tuiAgentsContract.output });
     const wire = createTestWire(contract, { output: (key) => runtime.outputLog(key) });
     let screen = '';
@@ -314,13 +325,16 @@ describe('TuiAgentsRuntime', () => {
       expect(screen).toBe('original screen');
       await runtime.resumeSession(startInput({ sessionId: 'provider-session' }));
       spawner.processes[1]!.emitData('resumed screen');
-      await vi.waitFor(() => expect(screen).toBe('resumed screen'));
+      await vi.advanceTimersByTimeAsync(PTY_OUTPUT_BATCH_MS);
+      expect(screen).toBe('resumed screen');
       await runtime.deactivateSession('conversation-1', 'workspace');
       await runtime.resumeSession(startInput({ sessionId: 'provider-session' }));
       spawner.processes[2]!.emitData('replacement screen');
-      await vi.waitFor(() => expect(screen).toBe('replacement screen'));
+      await vi.advanceTimersByTimeAsync(PTY_OUTPUT_BATCH_MS);
+      expect(screen).toBe('replacement screen');
       spawner.processes[2]!.emitData(' and live output');
-      await vi.waitFor(() => expect(screen).toBe('replacement screen and live output'));
+      await vi.advanceTimersByTimeAsync(PTY_OUTPUT_BATCH_MS);
+      expect(screen).toBe('replacement screen and live output');
     } finally {
       await replica.dispose();
       wire.dispose();
@@ -329,6 +343,7 @@ describe('TuiAgentsRuntime', () => {
   });
 
   it('retains a silent session and its output beyond an hour with an attached client', async () => {
+    usePtyClock();
     const clock = createManualClock(0);
     const { runtime, spawner } = createRuntime({
       clock,
@@ -339,11 +354,20 @@ describe('TuiAgentsRuntime', () => {
     const unsubscribe = await output.subscribe(() => {});
     try {
       spawner.processes[0]!.emitData('previous output\n');
+      vi.advanceTimersByTime(PTY_OUTPUT_BATCH_MS);
+      const before = await output.snapshot();
       await clock.advanceBy(61 * 60_000);
       // Drain the asynchronous sweep before checking the negative assertion.
       await new Promise<void>((resolve) => setImmediate(resolve));
       expect(spawner.processes[0]!.killCount).toBe(0);
       expect(await output.snapshot()).toMatchObject({ data: { text: 'previous output\n' } });
+      expect(await output.snapshot(before)).toMatchObject({ data: { text: '', baseOffset: 16 } });
+      spawner.processes[0]!.emitData('catch');
+      spawner.processes[0]!.emitData(' up');
+      vi.advanceTimersByTime(PTY_OUTPUT_BATCH_MS);
+      expect(await output.snapshot(before)).toMatchObject({
+        data: { text: 'catch up', baseOffset: 16 },
+      });
       expect(
         peek(runtime.sessionsLiveModel.get(undefined)!.states.list)['conversation-1']
       ).toMatchObject({ status: 'running' });
@@ -354,6 +378,7 @@ describe('TuiAgentsRuntime', () => {
   });
 
   it('keeps an existing output subscriber connected after eviction and explicit resume', async () => {
+    usePtyClock();
     const { runtime, spawner } = createRuntime();
     await runtime.startSession(startInput());
     const output = runtime.outputLog({ conversationId: 'conversation-1' });
@@ -364,6 +389,7 @@ describe('TuiAgentsRuntime', () => {
       await runtime.deactivateSession('conversation-1', 'workspace');
       await runtime.resumeSession(startInput({ sessionId: 'provider-session' }));
       spawner.processes[1]!.emitData('resumed output');
+      vi.advanceTimersByTime(PTY_OUTPUT_BATCH_MS);
       expect(updates).toHaveBeenLastCalledWith(
         expect.objectContaining({
           delta: { chunk: 'resumed output' },
@@ -380,10 +406,12 @@ describe('TuiAgentsRuntime', () => {
   });
 
   it('starts a clean output run on resume while keeping stopped history until then', async () => {
+    usePtyClock();
     const { runtime, spawner } = createRuntime();
     await runtime.startSession(startInput());
     const output = runtime.outputLog({ conversationId: 'conversation-1' });
     spawner.processes[0]!.emitData('old screen');
+    vi.advanceTimersByTime(PTY_OUTPUT_BATCH_MS);
     const previous = await output.snapshot();
     await runtime.stopSession('conversation-1');
     expect(await output.snapshot()).toMatchObject({
@@ -394,6 +422,10 @@ describe('TuiAgentsRuntime', () => {
     await runtime.resumeSession(startInput({ sessionId: 'provider-session' }));
     spawner.processes[1]!.emitData('new screen');
     spawner.processes[0]!.emitData('late output from the retired process');
+    vi.advanceTimersByTime(PTY_OUTPUT_BATCH_MS);
+    expect(await output.snapshot(previous)).toMatchObject({
+      data: { text: 'new screen', baseOffset: 0 },
+    });
     expect(await output.snapshot()).toMatchObject({ data: { text: 'new screen' } });
     expect((await output.snapshot()).generation).not.toBe(previous.generation);
     await runtime.dispose();
@@ -620,6 +652,36 @@ describe('TuiAgentsRuntime', () => {
       expect(peek(runtime.agentStatesLiveModel.get(undefined)!.states.list)).toMatchObject({
         'conversation-1': { status: 'completed' },
       });
+    } finally {
+      await runtime.dispose();
+    }
+  });
+
+  it('guards a delayed Enter against restart, another writer and a new permission prompt', async () => {
+    const clock = createManualClock(50);
+    const { runtime, spawner } = createRuntime({ clock });
+    const id = 'conversation-1';
+    const prompt = { sessionStartedAt: 50, promptId: crypto.randomUUID() };
+    try {
+      await runtime.startSession(startInput());
+      expect(runtime.sendInput(id, 'first', prompt).success).toBe(true);
+      runtime.sendInput(id, 'typing');
+      expect(runtime.sendInput(id, '\r', prompt).success).toBe(false);
+      expect(runtime.sendInput(id, 'second', prompt).success).toBe(true);
+      runtime['agentStates'].applyCanonicalEvent(id, 'test', {
+        kind: 'status',
+        type: 'notification',
+        notificationType: 'permission_prompt',
+      });
+      expect(runtime.sendInput(id, '\r', prompt).success).toBe(false);
+      expect(spawner.processes[0]!.writes).toEqual(['first', 'typing', 'second']);
+      await runtime.stopSession(id);
+      await clock.advanceBy(1);
+      await runtime.startSession(startInput());
+      expect(runtime.sendInput(id, 'stale', prompt).success).toBe(false);
+      expect(runtime.sendInput(id, 'stale key', { sessionStartedAt: 50 }).success).toBe(false);
+      expect(runtime.sendInput(id, '\r', prompt).success).toBe(false);
+      expect(spawner.processes[1]!.writes).toEqual([]);
     } finally {
       await runtime.dispose();
     }

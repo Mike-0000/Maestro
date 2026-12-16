@@ -29,6 +29,7 @@ import { sameHostPath } from '@core/primitives/workspaces/api';
 import type { AppDb } from '@core/services/app-db/node/db';
 import { appDbPokes } from '@core/services/app-db/node/pokes';
 import { projects, tasks } from '@core/services/app-db/node/schema';
+import { createRemoteDelivery, type TerminalWrite } from './remote-delivery';
 import type { RemoteVoiceImpl } from './remote-voice';
 
 // Endpoint ids come from where a contract is mounted, so the implementation is built against
@@ -42,7 +43,7 @@ type Failure = { success: false; error: { type?: string; message?: string } };
 /** What remote control needs from the rest of the app; every verb is the one the window uses. */
 export type RemoteControlPorts = {
   db: AppDb;
-  hostInfo(): RemoteOverview['host'];
+  hostInfo(): RemoteOverview['host'] & { bootId: string };
   listProviders(): Promise<RemoteProvider[]>;
   createTask(params: CreateTaskParams): Promise<Result<CreateTaskSuccess, CreateTaskError>>;
   /** Activates the task's workspace and registers its session; a no-op when already active. */
@@ -60,10 +61,7 @@ export type RemoteControlPorts = {
   }): Promise<void>;
   terminal: {
     output(conversationId: string): LiveSource | Promise<LiveSource>;
-    sendInput(input: {
-      conversationId: string;
-      data: string;
-    }): Promise<{ success: true } | Failure>;
+    sendInput(input: TerminalWrite): Promise<{ success: true } | Failure>;
     resize(input: {
       conversationId: string;
       cols: number;
@@ -85,7 +83,8 @@ export type RemoteControlPorts = {
 };
 
 export type RemoteControl = {
-  impl: RemoteControlImpl;
+  /** Bind once per authenticated device. The same binding survives reconnects. */
+  forDevice(authorized: () => boolean): RemoteControlImpl;
   dispose(): void;
 };
 
@@ -94,6 +93,10 @@ const ADOPTION_WAIT_MS = 20_000;
 const ADOPTION_POLL_MS = 250;
 const PREFERRED_PROVIDER_ID = 'claude';
 const TASK_NAME_LIMIT = 60;
+const UNCONFIRMED_START: RemoteControlError = {
+  type: 'uncertain',
+  message: 'The task was created, but launch was not confirmed. Check it before starting another.',
+};
 
 export function createRemoteControl(ports: RemoteControlPorts, scope: Scope): RemoteControl {
   const overview: Query<RemoteOverview> = query({
@@ -149,18 +152,26 @@ export function createRemoteControl(ports: RemoteControlPorts, scope: Scope): Re
           workspace: { kind: 'repository-instance', workspaceId: project.repositoryWorkspaceId },
         },
       });
-      if (!created.success) return err(failed(describeCreateTaskError(created.error)));
+      if (!created.success) {
+        const exists = ports.db
+          .select({ id: tasks.id })
+          .from(tasks)
+          .where(eq(tasks.id, taskId))
+          .get();
+        if (!exists) return err(failed(`The task could not be created (${created.error.type}).`));
+        return err(UNCONFIRMED_START);
+      }
 
       const started = await ensureSession(ports, { projectId, taskId, conversationId });
-      if (!started.success) return started;
+      if (!started.success) return err(UNCONFIRMED_START);
       return ok({ taskId, conversationId });
     },
 
-    openAgent: async ({ conversationId, size }) => {
+    openAgent: async ({ conversationId, size, runningOnly }) => {
       const row = findLinkedConversation(ports.db, conversationId);
       if (!row) return err(notFound('That agent no longer exists on the host.'));
       const kind = row.type === 'acp' ? 'chat' : 'terminal';
-      if (kind === 'terminal') {
+      if (kind === 'terminal' && !runningOnly) {
         const started = await ensureSession(ports, {
           projectId: row.projectId,
           taskId: row.taskId,
@@ -170,16 +181,20 @@ export function createRemoteControl(ports: RemoteControlPorts, scope: Scope): Re
         if (!started.success) return started;
       }
       const { session } = ports.sessions.describe(conversationId);
+      if (runningOnly && session?.status !== 'running') {
+        return err(notFound('The terminal is no longer running.'));
+      }
       return ok({
         kind,
         running: session ? session.status !== 'exited' : false,
+        ...(session?.status === 'running' && session.guardedInput
+          ? { sessionStartedAt: session.startedAt }
+          : {}),
         size: session ? { cols: session.cols, rows: session.rows } : null,
       });
     },
 
     output: ({ conversationId }) => ports.terminal.output(conversationId),
-
-    sendInput: async (input) => toRemoteResult(await ports.terminal.sendInput(input)),
 
     resize: async (input) => toRemoteResult(await ports.terminal.resize(input)),
 
@@ -197,12 +212,65 @@ export function createRemoteControl(ports: RemoteControlPorts, scope: Scope): Re
   };
 
   return {
-    impl,
+    forDevice: createRemoteDelivery({
+      bootId: ports.hostInfo().bootId,
+      remote: impl,
+      write: async (input) => {
+        const result = await ports.terminal.sendInput(input);
+        if (result.success) return ok<void>();
+        if (result.error.type === 'not-found' || result.error.type === 'not-running') {
+          return err(notFound('That terminal is no longer ready for input.'));
+        }
+        return err({
+          type: 'uncertain',
+          message: 'The terminal did not confirm delivery. Check it before resending.',
+        });
+      },
+      canWrite: (conversationId, sessionStartedAt, prompt) => {
+        const { session, agent } = ports.sessions.describe(conversationId);
+        if (
+          !session?.guardedInput ||
+          session.status !== 'running' ||
+          session.startedAt !== sessionStartedAt
+        ) {
+          return false;
+        }
+        if (!prompt) return true;
+        // A conversation can be archived or removed without its process exiting immediately.
+        const row = ports.db
+          .select({ status: conversations.agentStatus, type: conversations.type })
+          .from(conversations)
+          .innerJoin(tasks, eq(tasks.id, conversations.taskId))
+          .innerJoin(projects, eq(projects.id, tasks.projectId))
+          .where(
+            and(
+              eq(conversations.id, conversationId),
+              liveConversations(),
+              isNull(conversations.deletionTombstone),
+              isNull(tasks.deletedAt),
+              isNull(tasks.archivedAt),
+              isNull(projects.deletedAt)
+            )
+          )
+          .get();
+        if (!row || row.type === 'acp') return false;
+        return !inputBlocked(agent, ports.sessions.held?.(conversationId) ?? false, row.status);
+      },
+    }),
     dispose() {
       stopSessionUpdates();
       overview.dispose();
     },
   };
+}
+
+function inputBlocked(
+  agent: TuiAgentState | undefined,
+  held: boolean,
+  storedStatus: string | null
+): boolean {
+  const waiting = (agent?.status ?? storedStatus) === 'awaiting-input';
+  return held || (waiting && agent?.notificationType !== 'idle_prompt');
 }
 
 type AdoptedTask = { taskId: string; projectId: string };
@@ -443,6 +511,10 @@ export async function loadOverview(ports: RemoteControlPorts): Promise<RemoteOve
       kind,
       status,
       running: session ? session.status !== 'exited' : status === 'working',
+      ...(session?.status === 'running' && session.guardedInput
+        ? { sessionStartedAt: session.startedAt }
+        : {}),
+      inputBlocked: inputBlocked(agent, held, row.agentStatus),
       needsAttention: status === 'awaiting-input',
       ...(agent?.message ? { message: agent.message } : {}),
       ...(agent?.lastAssistantMessage ? { lastAssistantMessage: agent.lastAssistantMessage } : {}),

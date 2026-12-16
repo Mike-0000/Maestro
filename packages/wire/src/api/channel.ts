@@ -63,7 +63,8 @@ export type LiveSubscribeOptions = {
 };
 
 export interface LiveSource {
-  snapshot(): LiveSnapshot<unknown> | Promise<LiveSnapshot<unknown>>;
+  /** Logs may return just the retained suffix following this cursor. */
+  snapshot(cursor?: LiveCursor): LiveSnapshot<unknown> | Promise<LiveSnapshot<unknown>>;
   subscribe(
     cb: (update: LiveUpdate) => void,
     options?: LiveSubscribeOptions
