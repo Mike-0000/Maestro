@@ -26,6 +26,7 @@ export {
   remoteProjectSchema,
   remoteProviderSchema,
   remoteStartAgentInputSchema,
+  remoteSubmitPromptInputSchema,
   remoteTerminalSizeSchema,
   type RemoteAdoptConversationInput,
   type RemoteAgent,
@@ -36,5 +37,6 @@ export {
   type RemoteProject,
   type RemoteProvider,
   type RemoteStartAgentInput,
+  type RemoteSubmitPromptInput,
   type RemoteTerminalSize,
 } from './schemas';

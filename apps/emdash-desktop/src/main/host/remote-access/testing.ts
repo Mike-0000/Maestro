@@ -47,6 +47,7 @@ export function idleRemoteVoice(): RemoteVoiceImpl {
  */
 export function testRemoteControl(overrides: Partial<RemoteControlImpl> = {}): RemoteControlImpl {
   return {
+    ping: () => undefined,
     overview: expose(remote.overview, { snapshot: cell(EMPTY_OVERVIEW) }),
     output: () => {
       throw new Error('No terminal in this test');

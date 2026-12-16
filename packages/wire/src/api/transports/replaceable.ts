@@ -1,5 +1,6 @@
 import type { Unsubscribe } from '@emdash/shared';
 import { WireError, type WireMessage, type WireTransport } from '../protocol';
+import { isStructuredCloneError } from '../structured-clone';
 
 export type ReplaceableTransport = WireTransport & {
   readonly connected: boolean;
@@ -66,13 +67,13 @@ export function replaceableTransport(): ReplaceableTransport {
       }
     },
     detach,
-    post(message) {
+    post(message, orderedTopic) {
       const target = current;
       if (!target) throw new WireError('DISCONNECTED', 'Host transport is unavailable');
       try {
-        target.post(message);
+        target.post(message, orderedTopic);
       } catch (error) {
-        if (current === target) detach();
+        if (current === target && !isStructuredCloneError(error)) detach();
         throw error;
       }
     },

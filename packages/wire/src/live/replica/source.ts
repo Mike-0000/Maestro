@@ -8,10 +8,10 @@ export function resourceCachedLiveSource<K, T>(
   getSource: (value: T) => LiveSource
 ): LiveSource {
   return {
-    async snapshot() {
+    async snapshot(cursor) {
       const lease = await source.acquire(key);
       try {
-        return await getSource(await lease.ready()).snapshot();
+        return await getSource(await lease.ready()).snapshot(cursor);
       } finally {
         await lease.release();
       }

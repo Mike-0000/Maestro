@@ -1,5 +1,5 @@
 import { createEmitter, type Unsubscribe } from '@emdash/shared';
-import type { LiveLogSnapshotData, LiveSnapshot, LiveUpdate } from '../../api/channel';
+import type { LiveCursor, LiveLogSnapshotData, LiveSnapshot, LiveUpdate } from '../../api/channel';
 import type { LiveLogDelta } from '../protocol';
 
 /**
@@ -8,6 +8,13 @@ import type { LiveLogDelta } from '../protocol';
  */
 export const LIVE_LOG_DEFAULT_MAX_BUFFER_BYTES = 1024 * 1024;
 const encoder = new TextEncoder();
+let lastGeneration = 0;
+
+// A terminal can be replaced by an entirely new log within the same millisecond.
+function nextGeneration(previous = 0): number {
+  lastGeneration = Math.max(Date.now(), previous + 1, lastGeneration + 1);
+  return lastGeneration;
+}
 
 type RetainedChunk = {
   text: string;
@@ -38,7 +45,7 @@ export class LiveLogSource {
 
   constructor(options: LiveLogSourceOptions = {}) {
     this.maxBufferBytes = Math.max(0, options.maxBufferBytes ?? LIVE_LOG_DEFAULT_MAX_BUFFER_BYTES);
-    this.generation = options.generation ?? Date.now();
+    this.generation = options.generation ?? nextGeneration();
   }
 
   append(chunk: string): void {
@@ -61,21 +68,36 @@ export class LiveLogSource {
     });
   }
 
-  snapshot(): LiveSnapshot<LiveLogSnapshotData> {
+  snapshot(cursor?: LiveCursor): LiveSnapshot<LiveLogSnapshotData> {
+    // One sequence step is one whole append. Count backwards so a reseed chunk
+    // (sequence zero) and evicted chunks need no separate index or UTF-8 slicing.
+    let first = 0;
+    if (
+      cursor?.generation === this.generation &&
+      Number.isSafeInteger(cursor.sequence) &&
+      cursor.sequence >= 0 &&
+      cursor.sequence <= this.sequence
+    ) {
+      const missed = this.sequence - cursor.sequence;
+      if (missed <= this.chunks.length) first = this.chunks.length - missed;
+    }
+    let baseOffset = this.baseOffset + this.bufferedBytes;
+    const parts: string[] = [];
+    for (let i = first; i < this.chunks.length; i++) {
+      const chunk = this.chunks[i]!;
+      baseOffset -= chunk.bytes;
+      parts.push(chunk.text);
+    }
     return {
       generation: this.generation,
       sequence: this.sequence,
       timestamp: Date.now(),
-      data: {
-        baseOffset: this.baseOffset,
-        text: this.chunks.map((chunk) => chunk.text).join(''),
-        truncated: this.truncated,
-      },
+      data: { baseOffset, text: parts.join(''), truncated: this.truncated },
     };
   }
 
   reseed(data?: LiveLogSnapshotData): void {
-    this.generation = Math.max(this.generation + 1, Date.now());
+    this.generation = nextGeneration(this.generation);
     this.sequence = 0;
     this.baseOffset = data?.baseOffset ?? 0;
     this.truncated = data?.truncated ?? false;

@@ -30,6 +30,10 @@ function render(session: FakeClientSession, graceMs = 40) {
       <>
         <ConnectionOverlay session={session} graceMs={graceMs} />
         <button type="button">App control</button>
+        <textarea aria-label="Message the conductor" defaultValue="unsent" />
+        <button type="button" aria-label="Send">
+          Send
+        </button>
       </>
     )
   );
@@ -65,28 +69,48 @@ describe('ConnectionOverlay', () => {
     expect(overlay()).toBeNull();
   });
 
-  it('blocks the window once the drop outlasts the grace period', async () => {
+  it('keeps focus, editing and navigation but stops sends and shortcuts during a long drop', async () => {
     const session = createFakeClientSession(clientStatus());
-    render(session);
-    flushSync(() =>
-      session.setStatus(
-        clientStatus({ phase: 'reconnecting', attempt: 4, lastError: 'socket hang up' })
-      )
-    );
+    render(session, 0);
+    const draft = container.querySelector('textarea')!;
+    const send = button('Send').element();
+    const local = button('App control').element();
+    const submit = vi.fn();
+    const navigate = vi.fn();
+    send.addEventListener('click', submit);
+    local.addEventListener('click', navigate);
+    draft.focus();
+    draft.setSelectionRange(1, 4);
+    flushSync(() => session.setStatus(clientStatus({ phase: 'reconnecting', attempt: 3 })));
+    await expect.element(page.getByRole('status')).toHaveTextContent('Showing last known state');
+    expect(container.querySelector('[role="alertdialog"]')).toBeNull();
+    expect(document.activeElement).toBe(draft);
+    expect([draft.selectionStart, draft.selectionEnd]).toEqual([1, 4]);
 
-    await expect.element(dialog()).toBeVisible();
-    expect(mode()).toBe('blocking');
-    await expect.element(dialog()).toHaveAccessibleName('Reconnecting to rig-vm…');
-    await expect.element(page.getByText('Attempt 4')).toBeVisible();
-    await expect.element(page.getByText('socket hang up')).toBeVisible();
+    const key = (key: string, init: KeyboardEventInit = {}) =>
+      draft.dispatchEvent(
+        new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...init })
+      );
+    expect(key('x')).toBe(true);
+    expect(key('Tab')).toBe(true);
+    expect(key('c', { ctrlKey: true })).toBe(true);
+    expect(key('Enter', { shiftKey: true })).toBe(true);
+    expect(key('Enter')).toBe(false);
+    expect(key('Enter', { ctrlKey: true })).toBe(false);
+    send.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    local.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    expect(submit).not.toHaveBeenCalled();
+    expect(navigate).toHaveBeenCalledOnce();
 
     await button('Retry now').click();
     await vi.waitFor(() => expect(actions(session)).toEqual(['retryNow']));
-    await button('Disconnect and quit').click();
-    await vi.waitFor(() => expect(actions(session)).toEqual(['retryNow', 'quit']));
-
+    expect(document.activeElement).toBe(draft);
     flushSync(() => session.setStatus(clientStatus()));
     expect(overlay()).toBeNull();
+    expect(draft.value).toBe('unsent');
+    expect(document.activeElement).toBe(draft);
+    send.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    expect(submit).toHaveBeenCalledOnce();
   });
 
   it('blocks at once when the host refuses the link', async () => {
@@ -108,6 +132,10 @@ describe('ConnectionOverlay', () => {
       .toBeVisible();
     await button('Reconnect here').click();
     await vi.waitFor(() => expect(actions(session)).toEqual(['takeOver']));
+    flushSync(() => session.setStatus(clientStatus({ phase: 'reconnecting' })));
+    await expect.element(dialog()).toBeVisible();
+    flushSync(() => session.setStatus(clientStatus()));
+    expect(overlay()).toBeNull();
   });
 
   it('offers a restart when the host was forgotten under a running app', async () => {
@@ -131,7 +159,9 @@ describe('ConnectionOverlay', () => {
       window.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', ctrlKey: true }));
       expect(appShortcut).toHaveBeenCalledTimes(1);
 
-      flushSync(() => session.setStatus(clientStatus({ phase: 'reconnecting' })));
+      flushSync(() =>
+        session.setStatus(clientStatus({ phase: 'blocked', blocked: { reason: 'owner-disabled' } }))
+      );
       await expect.element(dialog()).toBeVisible();
       const card = dialog().element();
       expect(card.contains(document.activeElement)).toBe(true);

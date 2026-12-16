@@ -28,7 +28,7 @@ export const App = observer(function App() {
       ) : app.phase === 'unpaired' ? (
         <PairingScreen />
       ) : (
-        <Workspace />
+        <Workspace key={app.deviceKey} />
       )}
       <Toasts />
     </div>
@@ -83,23 +83,18 @@ const Workspace = observer(function Workspace() {
         <AgentList />
       </div>
 
-      {wide ? (
-        <div className="surface-paper h-full min-w-0 flex-1 bg-surface">
+      {wide || detailOpen ? (
+        <div
+          className={cx(
+            wide ? 'surface-paper h-full min-w-0 flex-1 bg-surface' : 'absolute inset-0 z-10',
+            !wide && router.lastNavigation === 'push' && 'animate-screen-in'
+          )}
+        >
           {page.name === 'agent' ? (
             <AgentScreen conversationId={page.conversationId} />
           ) : (
             <NothingSelected />
           )}
-        </div>
-      ) : page.name === 'agent' ? (
-        <div
-          className={cx(
-            'absolute inset-0 z-10',
-            // Arriving by the back gesture, the system already animated; do not animate twice.
-            router.lastNavigation === 'push' && 'animate-screen-in'
-          )}
-        >
-          <AgentScreen conversationId={page.conversationId} />
         </div>
       ) : null}
 
@@ -116,12 +111,18 @@ const NothingSelected = observer(function NothingSelected() {
   return (
     <div className="flex h-full flex-col items-center justify-center px-8 text-center">
       <h2 className="text-title text-foreground">
-        {waiting > 0
-          ? `${waiting} ${waiting === 1 ? 'agent needs' : 'agents need'} you`
-          : 'Nothing needs you'}
+        {!app.canSend
+          ? 'Your agents'
+          : waiting > 0
+            ? `${waiting} ${waiting === 1 ? 'agent needs' : 'agents need'} you`
+            : 'Nothing needs you'}
       </h2>
       <p className="text-body mt-3 max-w-xs text-balance text-foreground-muted">
-        {waiting > 0 ? 'Pick one from the list to answer it.' : 'Pick an agent to watch it work.'}
+        {!app.canSend
+          ? 'Maestro will catch up automatically.'
+          : waiting > 0
+            ? 'Pick one from the list to answer it.'
+            : 'Pick an agent to watch it work.'}
       </p>
     </div>
   );

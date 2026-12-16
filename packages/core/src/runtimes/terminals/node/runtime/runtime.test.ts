@@ -19,6 +19,7 @@ import type {
 } from '#primitives/terminal-shell/api';
 import type { TerminalSessionState } from '#runtimes/terminals/api';
 import { makeLegacyTmuxSessionName, makeTmuxSessionName } from '#services/pty/api';
+import { PTY_OUTPUT_BATCH_MS } from '#services/pty/api/pty-session';
 import { FakePtySpawner } from '#services/pty/testing';
 import {
   expectNoSessionResidue,
@@ -212,6 +213,37 @@ describe('TerminalsRuntime', () => {
     spawner.processes[0]!.emitExit({ exitCode: 0, signal: null });
     await waitFor(async () => Object.keys(await devServers(runtime)).length === 0);
     await scope.dispose();
+  });
+
+  it('replays only terminal batches missed before exit and resets on restart', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const spawner = new FakePtySpawner();
+    const scope = createScope({ label: 'test-terminals' });
+    const runtime = new TerminalsRuntime({ spawner, userEnv: async () => testUserEnv(), scope });
+    const key = { workspace: testWorkspace(), id: 'terminal-1' };
+    const spec = { cwd: '/repo', env: {} };
+    try {
+      await runtime.start({ key, spec });
+      const output = runtime.outputLog(key);
+      spawner.processes[0]!.emitData('字');
+      vi.advanceTimersByTime(PTY_OUTPUT_BATCH_MS);
+      const cursor = await output.snapshot();
+      spawner.processes[0]!.emitData('last');
+      expect(await output.snapshot(cursor)).toMatchObject({ data: { text: '', baseOffset: 3 } });
+      spawner.processes[0]!.emitExit({ exitCode: 0, signal: null });
+      expect(await output.snapshot(cursor)).toMatchObject({
+        data: { text: 'last', baseOffset: 3 },
+      });
+      await runtime.start({ key, spec });
+      spawner.processes[1]!.emitData('new');
+      vi.advanceTimersByTime(PTY_OUTPUT_BATCH_MS);
+      const restarted = await runtime.outputLog(key).snapshot(cursor);
+      expect(restarted.generation).not.toBe(cursor.generation);
+      expect(restarted.data).toMatchObject({ text: 'new', baseOffset: 0 });
+    } finally {
+      await scope.dispose();
+      vi.useRealTimers();
+    }
   });
 
   it('retains exited terminals with scrollback instead of evicting them', async () => {

@@ -1,5 +1,5 @@
 import { toSerializedError, type SerializedError, type Unsubscribe } from '@emdash/shared';
-import type { LiveUpdate } from './channel';
+import type { LiveCursor, LiveUpdate } from './channel';
 
 export type WireErrorCode =
   | 'CANCELLED'
@@ -19,6 +19,7 @@ export type WireCallMessage = {
   id: string;
   path: string;
   input: unknown;
+  requireConnected?: boolean;
   upload?: {
     channel: string;
     meta: WireFileMeta;
@@ -29,6 +30,7 @@ export type WireSnapshotMessage = {
   kind: 'snapshot';
   id: string;
   topic: string;
+  cursor?: LiveCursor;
 };
 
 export type WireAttachMessage = {
@@ -136,7 +138,8 @@ export type WireMessage =
   | WireBlobCloseMessage;
 
 export type WireTransport = {
-  post(message: WireMessage): void;
+  /** A local ordering hint binds an attach/snapshot reply to its topic's updates. */
+  post(message: WireMessage, orderedTopic?: string): void;
   onMessage(cb: (message: WireMessage) => void): Unsubscribe;
   onDisconnect(cb: () => void): Unsubscribe;
   /**

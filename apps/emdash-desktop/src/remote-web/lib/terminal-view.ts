@@ -1,6 +1,8 @@
 import type { LogSink } from '@emdash/wire/live';
 import { WebLinksAddon } from '@xterm/addon-web-links';
 import { Terminal, type ITheme } from '@xterm/xterm';
+import { attachTerminalEcho, type TerminalEcho } from '../../shared/browser/terminal-echo';
+import { createTerminalOutput, disposeTerminalOutput } from '../../shared/browser/terminal-output';
 import {
   clampFontSize,
   fitFontSize,
@@ -54,6 +56,8 @@ export class TerminalView {
   private stickToBottom = true;
   private scrollRemainder = 0;
   private momentumFrame = 0;
+  private readonly echo: TerminalEcho;
+  private connected = false;
   private inputEnabled = false;
   private disposed = false;
 
@@ -83,6 +87,7 @@ export class TerminalView {
     // xterm's DOM renderer, as in the desktop app: it follows any font size exactly, which the
     // fit-to-width scaling depends on.
     this.terminal.open(this.stage);
+    this.echo = attachTerminalEcho(this.terminal);
 
     const element = this.terminal.element;
     if (element) element.style.padding = `${PADDING_PX}px`;
@@ -105,56 +110,34 @@ export class TerminalView {
     );
 
     this.attachGestures();
-    this.resizeObserver = new ResizeObserver(() => this.layout());
+    this.resizeObserver = new ResizeObserver((entries) => {
+      if (entries.some((entry) => entry.target === viewport)) this.layout();
+      else this.alignStage();
+    });
     this.resizeObserver.observe(viewport);
+    // xterm can finish measuring the font after layout() without the viewport ever changing.
+    // Follow that final height too, without triggering another round of font fitting.
+    this.resizeObserver.observe(this.stage);
     this.layout();
   }
 
   // ── Output ─────────────────────────────────────────────────────────────────
 
-  /**
-   * The sink the host's output log is replicated into. Appends are coalesced to one write per
-   * frame so a redraw storm from a TUI does not schedule a write per chunk.
-   */
+  setConnected(connected: boolean): void {
+    this.connected = connected;
+    this.echo.setConnected(connected && this.stickToBottom);
+  }
+
   createSink(): LogSink {
-    let pending = '';
-    let epoch = 0;
-    let scheduled = false;
-    return {
-      reset: (data) => {
-        epoch += 1;
-        pending = '';
-        scheduled = false;
-        // Replaying history makes xterm answer the queries in it; those answers are stale and
-        // must not reach the program, so input is held until the replay has been parsed.
-        this.inputEnabled = false;
-        this.terminal.reset();
-        if (data.truncated) this.terminal.write(TRUNCATED_NOTICE);
-        const replayed = (): void => {
-          if (this.disposed) return;
-          this.inputEnabled = true;
-          this.stickToBottom = true;
-          this.terminal.scrollToBottom();
-          this.layout();
-        };
-        if (data.text) this.terminal.write(data.text, replayed);
-        else replayed();
+    return createTerminalOutput(this.terminal, {
+      truncatedNotice: TRUNCATED_NOTICE,
+      onReplay: (active) => {
+        // Do not return answers to historical terminal queries to the live program.
+        this.inputEnabled = !active;
+        if (active) this.stopMomentum();
+        else this.layout();
       },
-      append: (chunk) => {
-        if (!chunk) return;
-        pending += chunk;
-        if (scheduled) return;
-        scheduled = true;
-        const scheduledEpoch = epoch;
-        requestAnimationFrame(() => {
-          if (scheduledEpoch !== epoch || this.disposed) return;
-          scheduled = false;
-          const text = pending;
-          pending = '';
-          this.terminal.write(text);
-        });
-      },
-    };
+    });
   }
 
   // ── Geometry ───────────────────────────────────────────────────────────────
@@ -167,7 +150,6 @@ export class TerminalView {
     if (grid.cols !== this.terminal.cols || grid.rows !== this.terminal.rows) {
       this.terminal.resize(grid.cols, grid.rows);
     }
-    this.stickToBottom = true;
     this.layout();
   }
 
@@ -224,6 +206,8 @@ export class TerminalView {
     this.stopMomentum();
     this.resizeObserver.disconnect();
     for (const cleanup of this.cleanups.splice(0)) cleanup();
+    this.echo.dispose();
+    disposeTerminalOutput(this.terminal);
     this.terminal.dispose();
     this.stage.remove();
   }
@@ -268,8 +252,13 @@ export class TerminalView {
       this.applyFontSize(this.zoom);
     }
 
+    this.alignStage();
+  }
+
+  private alignStage(): void {
     const maxOffset = this.maxOffset();
     this.offsetY = this.stickToBottom ? maxOffset : Math.min(this.offsetY, maxOffset);
+    this.stickToBottom = this.offsetY >= maxOffset;
     this.applyOffset();
     this.emitState();
   }
@@ -279,6 +268,7 @@ export class TerminalView {
   }
 
   private applyOffset(): void {
+    this.echo.setConnected(this.connected && this.stickToBottom);
     this.stage.style.transform = this.offsetY > 0 ? `translateY(${-this.offsetY}px)` : '';
   }
 
@@ -287,7 +277,7 @@ export class TerminalView {
     this.options.onState({
       fontSize: this.fontSize,
       zoom: this.zoom,
-      scrolledBack: buffer.viewportY < buffer.baseY,
+      scrolledBack: !this.stickToBottom || buffer.viewportY < buffer.baseY,
     });
   }
 
@@ -404,6 +394,7 @@ export class TerminalView {
     this.offsetY = next;
     this.stickToBottom = next >= this.maxOffset();
     this.applyOffset();
+    this.emitState();
     return true;
   }
 

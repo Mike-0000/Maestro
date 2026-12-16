@@ -65,7 +65,7 @@ export function ConnectionPill({
           </span>
         ) : null}
       </DropdownMenu.Trigger>
-      <DropdownMenu.Content align="end" width="content" className="min-w-60">
+      <DropdownMenu.Content align="end" width="content" className="min-w-60" data-client-local="">
         <div className="flex max-w-72 flex-col px-2 pt-1.5 pb-2">
           <span className="truncate text-sm text-foreground">{host}</span>
           {address && address !== host ? (
@@ -92,6 +92,11 @@ export function ConnectionPill({
               state
             )}
           </span>
+          {status.phase === 'reconnecting' && status.lastError ? (
+            <span className="mt-1 text-xs break-words text-foreground-muted">
+              {status.lastError}
+            </span>
+          ) : null}
         </div>
         <DropdownMenu.Separator />
         {canCreateShortcut ? (

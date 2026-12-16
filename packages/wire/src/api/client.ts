@@ -8,6 +8,7 @@ import {
 } from './blob-channel';
 import type {
   EventStreamSnapshotData,
+  LiveCursor,
   LiveLogSnapshotData,
   LiveMutationResult,
   LiveSnapshot,
@@ -52,9 +53,9 @@ import { isEndpointDef } from './define';
 import type { LiveEndpointKinds } from './endpoint-kinds';
 import type { WireError } from './protocol';
 
-export type MutationCallOptions = {
-  signal?: AbortSignal;
-  timeoutMs?: number;
+export type ProcedureCallOptions = Pick<CallOptions, 'signal' | 'timeoutMs' | 'requireConnected'>;
+
+export type MutationCallOptions = ProcedureCallOptions & {
   mutationId?: string;
   /**
    * Explicit opt-in retry on `DISCONNECTED`/`TIMEOUT` rejections. There is no
@@ -65,7 +66,6 @@ export type MutationCallOptions = {
   };
 };
 
-export type ProcedureCallOptions = Pick<CallOptions, 'signal' | 'timeoutMs'>;
 export type FileUploadCallOptions = ProcedureCallOptions & {
   onProgress?: (progress: { sent: number; total?: number }) => void;
 };
@@ -76,7 +76,7 @@ export type ClientOptions = {
 
 export type LiveClientHandle<T = unknown> = {
   readonly topic: string;
-  snapshot(): Promise<LiveSnapshot<T>>;
+  snapshot(cursor?: LiveCursor): Promise<LiveSnapshot<T>>;
   attach(push: (update: LiveUpdate) => void, options?: AttachOptions): Promise<Unsubscribe>;
   asLiveSource(): LiveSource;
 };
@@ -135,8 +135,8 @@ export type LiveModelClientHandle<Def extends LiveModelDef = LiveModelDef> =
 export type LiveJobClientHandle<Def extends LiveJobEndpointDef = LiveJobEndpointDef> = {
   readonly kind: 'liveJobClientHandle';
   readonly def: Def;
-  start(input: JobInput<Def>): Promise<{ jobId: string }>;
-  cancel(jobId: string): Promise<void>;
+  start(input: JobInput<Def>, options?: ProcedureCallOptions): Promise<{ jobId: string }>;
+  cancel(jobId: string, options?: ProcedureCallOptions): Promise<void>;
   handle(jobId: string): LiveClientHandle<LiveJobStateFor<Def>>;
 };
 
@@ -277,6 +277,8 @@ function buildContractClient(
           try {
             return (await connection.call(fullPath, input, {
               signal: options?.signal,
+              timeoutMs: options?.timeoutMs,
+              requireConnected: options?.requireConnected,
               upload: { channel, meta },
             })) as Result<unknown, unknown>;
           } finally {
@@ -304,11 +306,11 @@ export function createLiveClientHandle<T>(
 ): LiveClientHandle<T> {
   return {
     topic,
-    snapshot: () => connection.snapshot(topic) as Promise<LiveSnapshot<T>>,
+    snapshot: (cursor) => connection.snapshot(topic, cursor) as Promise<LiveSnapshot<T>>,
     attach: (push, options) => connection.attach(topic, push, options),
     asLiveSource() {
       return {
-        snapshot: () => connection.snapshot(topic),
+        snapshot: (cursor) => connection.snapshot(topic, cursor),
         subscribe: (cb, options) =>
           connection.attach(topic, cb, {
             onReattach: options?.onGap,

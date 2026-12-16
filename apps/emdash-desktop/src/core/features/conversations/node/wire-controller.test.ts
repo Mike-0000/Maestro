@@ -6,9 +6,13 @@ import {
   type HostRef,
 } from '@emdash/core/primitives/host/api';
 import { err, ok, type Result } from '@emdash/shared';
+import { deferred } from '@emdash/shared/testing';
 import type { LiveSource } from '@emdash/wire/rpc';
 import { encodeTopic, isDownloadFileOpenResult, WireError, type WireFile } from '@emdash/wire/rpc';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { ProjectAttachmentError } from '@core/features/projects/api';
+import type { ProjectProvider } from '@core/features/projects/api/node/project-provider';
+import { appDbPokes } from '@core/services/app-db/node/pokes';
 import { conversationsContract } from '../api';
 import type { ConversationsRuntimeResolveError as RuntimeResolveError } from '../api/runtime-adapter';
 import {
@@ -17,7 +21,11 @@ import {
   type CodexAccountMover,
   type OmpAccountMover,
 } from './claude-account-move';
-import { createConversationsWireController } from './wire-controller';
+import {
+  createConversationsWireController,
+  type ConversationRuntimeTarget,
+  type CreateConversationsWireControllerOptions,
+} from './wire-controller';
 
 vi.mock('@core/features/conversations/node/controller', () => ({
   createConversationOperations: () => ({
@@ -833,6 +841,307 @@ describe('createConversationsWireController', () => {
     });
   });
 
+  describe('live TUI input routing', () => {
+    function setupLive(localUpdates?: {
+      recordInputSubmitted(projectId: string, taskId: string): Promise<() => void>;
+    }) {
+      let current: ConversationRuntimeTarget = { ...target, conversationType: 'pty' };
+      let attached = {};
+      let detached = false;
+      const sendInput = vi.fn(async (_input: { data: string }) => ok(undefined));
+      const resolveTarget = vi.fn(async () => current);
+      const beforeRuntime = vi.fn(async () => {});
+      const resolvedHosts: HostRef[] = [];
+      const source: LiveSource = {
+        snapshot: async () => ({
+          generation: 1,
+          sequence: 0,
+          timestamp: 0,
+          data: { baseOffset: 0, text: '', truncated: false },
+        }),
+        subscribe: () => () => {},
+      };
+      const controller = setupController({
+        client: {
+          tuiAgents: { sendInput, output: { handle: () => ({ asLiveSource: () => source }) } },
+        },
+        resolveTarget,
+        resolvedHosts,
+        beforeRuntime,
+        localUpdates,
+        projects: {
+          requireAttached: (): Result<ProjectProvider, ProjectAttachmentError> =>
+            detached
+              ? err({ type: 'project-missing', projectId: target.projectId })
+              : ok(attached as ProjectProvider),
+        },
+      });
+      const open = async () => {
+        const lease = controller.acquireLive(
+          encodeTopic(conversationsContract.tui.output.id, {
+            conversationId: target.conversationId,
+          })
+        );
+        if (!lease) throw new Error('Missing output lease');
+        try {
+          const live = await lease.ready();
+          const unsubscribe = await live.subscribe(() => {});
+          return async () => {
+            unsubscribe();
+            await lease.release();
+          };
+        } catch (error) {
+          await lease.release();
+          throw error;
+        }
+      };
+      return {
+        controller,
+        open,
+        sendInput,
+        resolveTarget,
+        resolvedHosts,
+        beforeRuntime,
+        send: (data = 'a') =>
+          controller.call('tui.sendInput', {
+            conversationId: target.conversationId,
+            data,
+          }),
+        changeHost: () => {
+          current = { ...current, host: hostRef('remote', 'other-host') };
+        },
+        assignProviderSession: (sessionId: string) => {
+          current = { ...current, sessionId };
+        },
+        detach: () => {
+          detached = true;
+        },
+        reattach: () => {
+          detached = false;
+          attached = {};
+        },
+      };
+    }
+
+    it('uses the subscribed route for concurrent keys and resolves again after the last viewer leaves', async () => {
+      const test = setupLive();
+      const closeFirst = await test.open();
+      const closeSecond = await test.open();
+      test.resolveTarget.mockClear();
+      await Promise.all([test.send('a'), test.send('b'), test.send('\r')]);
+      expect(test.resolveTarget).not.toHaveBeenCalled();
+      await closeFirst();
+      await test.send('c');
+      expect(test.resolveTarget).not.toHaveBeenCalled();
+      await closeSecond();
+      await test.send('d');
+      expect(test.resolveTarget).toHaveBeenCalledOnce();
+      expect(test.sendInput.mock.calls.map(([input]) => input.data)).toEqual([
+        'a',
+        'b',
+        '\r',
+        'c',
+        'd',
+      ]);
+    });
+
+    it.each(['projects', 'tasks', 'workspaces', 'conversations'] as const)(
+      'invalidates routing when %s identity changes and never sends to the old host',
+      async (channel) => {
+        const test = setupLive();
+        const close = await test.open();
+        test.resolveTarget.mockClear();
+        test.changeHost();
+        appDbPokes[channel].poke({ projectId: target.projectId });
+        await expect(test.send()).rejects.toThrow('Conversation input target changed');
+        expect(test.resolveTarget).toHaveBeenCalledOnce();
+        expect(test.sendInput).not.toHaveBeenCalled();
+        await close();
+        await test.send();
+        expect(test.resolvedHosts.at(-1)).toEqual(hostRef('remote', 'other-host'));
+      }
+    );
+
+    it('preserves the running-session fence on the worker input', async () => {
+      const test = setupLive();
+      const close = await test.open();
+      const input = {
+        conversationId: target.conversationId,
+        data: 'paste',
+        guard: { sessionStartedAt: 1234 },
+      };
+      await test.controller.call('tui.sendInput', input);
+      expect(test.sendInput).toHaveBeenCalledWith(input, {});
+      await close();
+    });
+
+    it('keeps typing when the same live PTY receives or changes its provider session ID', async () => {
+      const test = setupLive();
+      const close = await test.open();
+      test.resolveTarget.mockClear();
+      test.assignProviderSession('first-provider-session');
+      appDbPokes.conversations.poke({ projectId: target.projectId });
+      await test.send('first');
+      await test.send('still-first');
+      test.assignProviderSession('resumed-provider-session');
+      appDbPokes.conversations.poke({ projectId: target.projectId });
+      await test.send('resumed');
+      await test.send('still-resumed');
+      expect(test.resolveTarget).toHaveBeenCalledTimes(2);
+      expect(test.sendInput.mock.calls.map(([input]) => input.data)).toEqual([
+        'first',
+        'still-first',
+        'resumed',
+        'still-resumed',
+      ]);
+      await close();
+    });
+
+    it('renews an unchanged live identity after a poke without retaining repeated key lookups', async () => {
+      const test = setupLive();
+      const close = await test.open();
+      test.resolveTarget.mockClear();
+      appDbPokes.conversations.poke({ projectId: target.projectId });
+      await test.send('a');
+      await test.send('b');
+      expect(test.resolveTarget).toHaveBeenCalledOnce();
+      expect(test.sendInput.mock.calls.map(([input]) => input.data)).toEqual(['a', 'b']);
+      await close();
+    });
+
+    it('does not invalidate another project and refuses a detached project', async () => {
+      const test = setupLive();
+      const close = await test.open();
+      test.resolveTarget.mockClear();
+      appDbPokes.projects.poke({ projectId: 'unrelated-project' });
+      await test.send();
+      expect(test.resolveTarget).not.toHaveBeenCalled();
+      test.detach();
+      await expect(test.send()).rejects.toThrow('Conversation input target changed');
+      expect(test.sendInput).toHaveBeenCalledOnce();
+      test.reattach();
+      await expect(test.send()).rejects.toThrow('Conversation input target changed');
+      await close();
+      await test.send();
+      expect(test.resolveTarget).toHaveBeenCalledOnce();
+    });
+
+    it('rejects a changed host during Enter and never routes queued keys away from the active viewer', async () => {
+      const { promise: checked, resolve: checking } = deferred<void>();
+      const { promise: gate, resolve: allow } = deferred<() => void>();
+      const release = vi.fn();
+      const test = setupLive({
+        recordInputSubmitted: () => {
+          checking();
+          return gate;
+        },
+      });
+      const close = await test.open();
+      const enter = test.send('\r');
+      const rejected = expect(enter).rejects.toThrow('Conversation input target changed');
+      const next = expect(test.send('next')).rejects.toThrow('Conversation input target changed');
+      await checked;
+      test.changeHost();
+      appDbPokes.workspaces.poke({ projectId: target.projectId });
+      allow(release);
+      await rejected;
+      await next;
+      expect(release).toHaveBeenCalledOnce();
+      expect(test.sendInput).not.toHaveBeenCalled();
+      await close();
+      await test.send('fresh');
+      expect(test.resolvedHosts.at(-1)).toEqual(hostRef('remote', 'other-host'));
+    });
+
+    it('delivers Enter and later keys after a non-conflicting poke during the install check', async () => {
+      const checking = deferred<void>();
+      const gate = deferred<() => void>();
+      const release = vi.fn();
+      const test = setupLive({
+        recordInputSubmitted: () => {
+          checking.resolve();
+          return gate.promise;
+        },
+      });
+      const close = await test.open();
+      const enter = test.send('\r');
+      const next = test.send('next');
+      await checking.promise;
+      appDbPokes.conversations.poke({ projectId: target.projectId, taskId: 'another-task' });
+      gate.resolve(release);
+      await Promise.all([enter, next]);
+      expect(test.sendInput.mock.calls.map(([input]) => input.data)).toEqual(['\r', 'next']);
+      expect(release).toHaveBeenCalledOnce();
+      await close();
+    });
+
+    it('revalidates a harmless poke during runtime lookup without dropping the key', async () => {
+      const test = setupLive();
+      const close = await test.open();
+      const lookingUp = deferred<void>();
+      const runtimeReady = deferred<void>();
+      test.beforeRuntime.mockImplementationOnce(() => {
+        lookingUp.resolve();
+        return runtimeReady.promise;
+      });
+      const sent = test.send('key');
+      await lookingUp.promise;
+      appDbPokes.conversations.poke({ projectId: target.projectId });
+      runtimeReady.resolve();
+      await sent;
+      expect(test.sendInput).toHaveBeenCalledWith(
+        { conversationId: target.conversationId, data: 'key' },
+        {}
+      );
+      await close();
+    });
+
+    it('does not mix a fallback target with a different live viewer established during its lookup', async () => {
+      const test = setupLive();
+      const resolving = deferred<void>();
+      const resolved = deferred<ConversationRuntimeTarget>();
+      test.resolveTarget.mockImplementationOnce(() => {
+        resolving.resolve();
+        return resolved.promise;
+      });
+      const rejected = expect(test.send()).rejects.toThrow('Conversation input target changed');
+      await resolving.promise;
+      test.changeHost();
+      const close = await test.open();
+      resolved.resolve({ ...target, conversationType: 'pty' });
+      await rejected;
+      expect(test.sendInput).not.toHaveBeenCalled();
+      await close();
+    });
+
+    it('fails closed when a second poke supersedes an identity re-resolution', async () => {
+      const test = setupLive();
+      const close = await test.open();
+      const resolving = deferred<void>();
+      const resolved = deferred<ConversationRuntimeTarget>();
+      test.resolveTarget.mockImplementationOnce(() => {
+        resolving.resolve();
+        return resolved.promise;
+      });
+      appDbPokes.conversations.poke({ projectId: target.projectId });
+      const rejected = expect(test.send()).rejects.toThrow('Conversation input target changed');
+      await resolving.promise;
+      appDbPokes.workspaces.poke({ projectId: target.projectId });
+      resolved.resolve({ ...target, conversationType: 'pty' });
+      await rejected;
+      expect(test.sendInput).not.toHaveBeenCalled();
+      await close();
+    });
+
+    it('rejects conflicting active output targets instead of choosing another host', async () => {
+      const test = setupLive();
+      const close = await test.open();
+      test.changeHost();
+      await expect(test.open()).rejects.toThrow(/target/i);
+      await close();
+    });
+  });
+
   it('records submitted TUI input only after a successful carriage return', async () => {
     const sendInput = vi.fn(async () => ok(undefined));
     const recordTuiInput = vi.fn(async () => {});
@@ -1074,6 +1383,9 @@ describe('createConversationsWireController', () => {
 
 function setupController(options: {
   client: object;
+  resolveTarget?: CreateConversationsWireControllerOptions['resolveTarget'];
+  beforeRuntime?: () => Promise<void>;
+  projects?: CreateConversationsWireControllerOptions['projects'];
   host?: HostRef;
   conversationType?: 'acp' | 'pty';
   runtimeError?: RuntimeResolveError;
@@ -1094,6 +1406,7 @@ function setupController(options: {
     recordTuiInput: (target: TestRuntimeTarget) => Promise<void>;
   }>;
 }) {
+  const attached = {} as never;
   const hooks = {
     persistAcpConfigOption: async () => {},
     recordTuiInput: async () => {},
@@ -1106,27 +1419,30 @@ function setupController(options: {
     runtimes: {
       client: async (host: HostRef) => {
         options.resolvedHosts?.push(host);
+        await options.beforeRuntime?.();
         return options.runtimeError ? err(options.runtimeError) : ok(options.client);
       },
     } as never,
     workspaceIdentity: {} as never,
     sessionLaunchContexts: {} as never,
     telemetry: { capture: vi.fn() } as never,
-    projects: {
+    projects: options.projects ?? {
       requireAttached: vi.fn(() =>
-        options.attachmentError ? err(options.attachmentError) : ok({} as never)
+        options.attachmentError ? err(options.attachmentError) : ok(attached)
       ),
     },
     taskSessions: { getTask: vi.fn() },
     withCompensation: async ({ action }) => action(),
     hostIsReachable: () => true,
     localUpdates: options.localUpdates as never,
-    resolveTarget: async () => ({
-      ...target,
-      host: options.host ?? target.host,
-      conversationType: options.conversationType ?? target.conversationType,
-      acpInput: (options.acpInput ?? target.acpInput) as typeof target.acpInput,
-    }),
+    resolveTarget:
+      options.resolveTarget ??
+      (async () => ({
+        ...target,
+        host: options.host ?? target.host,
+        conversationType: options.conversationType ?? target.conversationType,
+        acpInput: (options.acpInput ?? target.acpInput) as typeof target.acpInput,
+      })),
     hooks,
   });
 }

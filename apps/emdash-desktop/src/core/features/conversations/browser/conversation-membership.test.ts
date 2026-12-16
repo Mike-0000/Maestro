@@ -1,7 +1,9 @@
 import { formatHostRef, LOCAL_HOST_REF } from '@emdash/core/primitives/host/api';
 import type { TuiSessionList, TuiSessionState } from '@emdash/core/runtimes/tui-agents/api';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { setClientConnected } from '@core/features/client-mode/api/browser/observe-client-connected';
 import { ConversationManagerStore } from '@core/features/conversations/api/browser/conversation-manager';
+import { setClientModeForTesting } from '@core/primitives/client-mode/browser/client-mode';
 import type { Conversation, ConversationEvent } from '@core/primitives/conversations/api';
 
 const { client, listeners } = vi.hoisted(() => ({
@@ -205,6 +207,29 @@ describe('conversation membership and task attention', () => {
       expect(manager.taskStatus).toBeNull();
     }
   );
+
+  it('does not send a delete deferred across a client reconnect', async () => {
+    setClientModeForTesting(true);
+    setClientConnected(true);
+    try {
+      const manager = await createManager();
+      const original = manager.conversations.get('conversation-1');
+      const deleting = manager.deleteConversation('conversation-1');
+      setClientConnected(false);
+      setClientConnected(true);
+      await expect(deleting).rejects.toThrow();
+      expect(client.deleteConversation).not.toHaveBeenCalled();
+      expect(manager.conversations.get('conversation-1')).toBe(original);
+
+      setClientConnected(false);
+      await expect(manager.deleteConversation('conversation-1')).rejects.toThrow();
+      expect(manager.conversations.get('conversation-1')).toBe(original);
+      expect(client.deleteConversation).not.toHaveBeenCalled();
+    } finally {
+      setClientConnected(false);
+      setClientModeForTesting(undefined);
+    }
+  });
 
   it('keeps optimistic deletion hidden during reload and restores the original stores on failure', async () => {
     const manager = await createManager();

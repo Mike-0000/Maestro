@@ -10,7 +10,15 @@ import {
 import { isDownloadFileOpenResult } from './blob-channel';
 import type { Controller } from './controller';
 import type { WireInstrumentation } from './instrumentation';
-import { serializeWireError, WireError, type WireMessage, type WireTransport } from './protocol';
+import {
+  serializeWireError,
+  WireError,
+  type SerializedWireError,
+  type WireCallMessage,
+  type WireMessage,
+  type WireSnapshotMessage,
+  type WireTransport,
+} from './protocol';
 import { formatStructuredCloneFailure, isStructuredCloneError } from './structured-clone';
 
 export type ServeOptions = {
@@ -38,9 +46,9 @@ export function serve(
   const blobConsumers = new Map<string, BlobConsumer>();
   const instrumentation = options.instrumentation;
 
-  function tryPost(message: WireMessage): PostAttempt {
+  function tryPost(message: WireMessage, topic?: string): PostAttempt {
     try {
-      transport.post(message);
+      transport.post(message, topic);
       return { ok: true };
     } catch (error) {
       return { ok: false, error };
@@ -54,9 +62,10 @@ export function serve(
   function postSuccessfulResult(
     id: string,
     value: unknown,
-    context: string
-  ): ReturnType<typeof serializeWireError> | undefined {
-    const attempt = tryPost({ kind: 'result', id, ok: true, value });
+    context: string,
+    topic?: string
+  ): SerializedWireError | undefined {
+    const attempt = tryPost({ kind: 'result', id, ok: true, value }, topic);
     if (attempt.ok || !isStructuredCloneError(attempt.error)) return undefined;
 
     const serialized = serializeWireError(
@@ -69,12 +78,12 @@ export function serve(
         { cause: attempt.error }
       )
     );
-    post({ kind: 'result', id, ok: false, ...serialized });
+    tryPost({ kind: 'result', id, ok: false, ...serialized }, topic);
     return serialized;
   }
 
   function replyRequest(
-    id: string,
+    { id, topic }: { id: string; topic?: string },
     context: string,
     work: (signal: AbortSignal) => Promise<unknown> | unknown,
     onEnd?: (event: {
@@ -113,7 +122,7 @@ export function serve(
             );
             responseValue = { success: true, data: { meta: value.data.meta, channel } };
           }
-          const serializationError = postSuccessfulResult(id, responseValue, context);
+          const serializationError = postSuccessfulResult(id, responseValue, context, topic);
           if (serializationError) {
             if (downloadChannel) {
               blobProducers.get(downloadChannel)?.close();
@@ -147,7 +156,7 @@ export function serve(
             errorCode: serialized.code,
             errorMessage: serialized.message,
           });
-          post({ kind: 'result', id, ok: false, ...serialized });
+          tryPost({ kind: 'result', id, ok: false, ...serialized }, topic);
         }
       )
       .finally(() => {
@@ -155,12 +164,8 @@ export function serve(
       });
   }
 
-  function replyControllerCallWithUpload(
-    id: string,
-    path: string,
-    input: unknown,
-    upload?: { channel: string; meta: Record<string, unknown> }
-  ): void {
+  function replyControllerCallWithUpload(message: WireCallMessage): void {
+    const { id, path, input, upload } = message;
     instrumentation?.callStart?.({ callId: id, path, input, side: 'server' });
     const logger = options.logger ?? getCurrentLogger();
     const uploadConsumer = upload
@@ -168,13 +173,14 @@ export function serve(
       : undefined;
     if (uploadConsumer) blobConsumers.set(uploadConsumer.channel, uploadConsumer);
     replyRequest(
-      id,
+      message,
       `call '${path}'`,
       async (signal) => {
         try {
           return await runWithLogger(logger.child({ wireCallId: id, wirePath: path }), () =>
             controller.call(path, input, {
               signal,
+              ...(message.requireConnected === true ? { requireConnected: true } : {}),
               uploadFile: uploadConsumer
                 ? createWireFile(upload?.meta as never, uploadConsumer)
                 : undefined,
@@ -201,15 +207,16 @@ export function serve(
     );
   }
 
-  function replySnapshot(id: string, topic: string): void {
+  function replySnapshot(message: WireSnapshotMessage): void {
+    const { id, topic, cursor } = message;
     const start = performanceNow();
-    replyRequest(id, `snapshot '${topic}'`, async (signal) => {
+    replyRequest(message, `snapshot '${topic}'`, async (signal) => {
       if (signal.aborted) throw new WireError('CANCELLED', 'Wire snapshot cancelled');
       try {
         const lease = requireLiveLease(controller, topic);
         try {
           const source = await lease.ready();
-          const snapshot = await source.snapshot();
+          const snapshot = await source.snapshot(cursor);
           instrumentation?.snapshot?.({
             requestId: id,
             topic,
@@ -268,13 +275,13 @@ export function serve(
   function handleMessage(message: WireMessage): void {
     switch (message.kind) {
       case 'call':
-        replyControllerCallWithUpload(message.id, message.path, message.input, message.upload);
+        replyControllerCallWithUpload(message);
         break;
       case 'snapshot':
-        replySnapshot(message.id, message.topic);
+        replySnapshot(message);
         break;
       case 'attach':
-        replyRequest(message.id, `attach '${message.topic}'`, async (signal) => {
+        replyRequest(message, `attach '${message.topic}'`, async (signal) => {
           if (signal.aborted) throw new WireError('CANCELLED', 'Wire attach cancelled');
           const existing = attached.get(message.topic);
           if (existing) {

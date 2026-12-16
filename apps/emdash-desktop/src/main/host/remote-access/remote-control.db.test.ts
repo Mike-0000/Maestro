@@ -16,6 +16,7 @@ import {
 import { idleRemoteVoice } from './testing';
 
 describe('remote control', () => {
+  const bootId = crypto.randomUUID();
   let fixture: Awaited<ReturnType<typeof openFixture>>;
   let scope: Scope;
   let agents: Map<string, TuiAgentState>;
@@ -31,7 +32,7 @@ describe('remote control', () => {
     created = [];
     ports = {
       db: fixture.db,
-      hostInfo: () => ({ id: 'host-1', name: 'studio', appVersion: '1.0.0' }),
+      hostInfo: () => ({ id: 'host-1', name: 'studio', appVersion: '1.0.0', bootId }),
       listProviders: async () => [
         { id: 'codex', name: 'Codex' },
         { id: 'claude', name: 'Claude Code' },
@@ -112,9 +113,8 @@ describe('remote control', () => {
     });
   }
 
-  function api() {
-    const control = createRemoteControl(ports, scope);
-    const wire = createInProcessWire(remoteDeviceWireContract, { remote: control.impl });
+  function api(device = createRemoteControl(ports, scope).forDevice(() => true)) {
+    const wire = createInProcessWire(remoteDeviceWireContract, { remote: device });
     scope.add(() => wire.dispose());
     return wire.client.remote;
   }
@@ -204,6 +204,76 @@ describe('remote control', () => {
     expect(ports.hydrateConversation).toHaveBeenCalledWith(
       expect.objectContaining({ taskId: params.id, initialSize: { cols: 120, rows: 36 } })
     );
+  });
+
+  it('returns the original agent across reconnect and rejects changed payloads and old boots', async () => {
+    seedProject('p1', '/code/app');
+    const control = createRemoteControl(ports, scope);
+    const device = control.forDevice(() => true);
+    const input = { bootId, operationId: crypto.randomUUID(), projectId: 'p1', prompt: 'Deploy' };
+    const first = api(device).startAgent(input);
+    const reconnected = api(device);
+    expect(await reconnected.startAgent(input)).toEqual(await first);
+    expect(await reconnected.startAgent(input)).toEqual(await first);
+    expect(await reconnected.startAgent({ ...input, prompt: 'Different' })).toMatchObject({
+      success: false,
+      error: { type: 'uncertain' },
+    });
+    expect(await reconnected.startAgent({ ...input, bootId: crypto.randomUUID() })).toMatchObject({
+      success: false,
+      error: { type: 'uncertain' },
+    });
+    expect(created).toHaveLength(1);
+    expect((await api(control.forDevice(() => true)).startAgent(input)).success).toBe(true);
+    expect(created).toHaveLength(2);
+  });
+
+  it('never resurrects a stopped session to inspect its size on reconnect', async () => {
+    seedProject('p1', '/code/app');
+    seedTask('t1', 'p1');
+    seedConversation('c1', { projectId: 'p1', taskId: 't1' });
+    const remote = api();
+    expect(await remote.openAgent({ conversationId: 'c1', runningOnly: true })).toMatchObject({
+      success: false,
+      error: { type: 'not-found' },
+    });
+    expect(ports.hydrateConversation).not.toHaveBeenCalled();
+  });
+
+  it('rejects stale keys and refuses queued prompts during a permission prompt', async () => {
+    seedProject('p1', '/code/app');
+    seedTask('t1', 'p1');
+    seedConversation('c1', { projectId: 'p1', taskId: 't1' });
+    sessions.set('c1', {
+      conversationId: 'c1',
+      sessionId: null,
+      status: 'running',
+      cols: 120,
+      rows: 30,
+      resume: null,
+      startedAt: 2,
+      guardedInput: true,
+    });
+    agents.set('c1', {
+      conversationId: 'c1',
+      status: 'awaiting-input',
+      notificationType: 'permission_prompt',
+      updatedAt: 5,
+    });
+    const remote = api();
+    const input = { conversationId: 'c1', data: 'y', bootId, sessionStartedAt: 2 };
+    const overview = await loadOverview(ports);
+    expect(overview.agents[0]).toMatchObject({ inputBlocked: true, sessionStartedAt: 2 });
+    expect((await remote.sendInput({ ...input, sessionStartedAt: 1 })).success).toBe(false);
+    const queued = await remote.submitPrompt({ ...input, operationId: crypto.randomUUID() });
+    expect(queued.success).toBe(false);
+    expect(ports.terminal.sendInput).not.toHaveBeenCalled();
+    expect((await remote.sendInput(input)).success).toBe(true);
+    expect(ports.terminal.sendInput).toHaveBeenCalledWith({
+      conversationId: 'c1',
+      data: 'y',
+      guard: { sessionStartedAt: 2 },
+    });
   });
 
   it('refuses to start an agent in an unknown project or with an unknown provider', async () => {

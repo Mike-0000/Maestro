@@ -84,6 +84,8 @@ describe('reconnectingTransport', () => {
       'Fake transport post failed'
     );
     expect(disconnects).toEqual(['disconnected']);
+    expect(first.disconnectSubscriberCount).toBe(0);
+    expect(() => first.post({ kind: 'detach', topic: 'old' })).toThrow('closed');
 
     secondReady.resolve(second);
     await transport.ready();

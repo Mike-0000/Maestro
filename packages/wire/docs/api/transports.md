@@ -4,7 +4,7 @@ A `WireTransport` is the protocol boundary:
 
 ```ts
 type WireTransport = {
-  post(message: WireMessage): void;
+  post(message: WireMessage, orderedTopic?: string): void;
   onMessage(cb: (message: WireMessage) => void): Unsubscribe;
   onDisconnect(cb: () => void): Unsubscribe;
   onReconnect?(cb: () => void): Unsubscribe;
@@ -105,6 +105,13 @@ trigger disconnect listeners. `close()` stops parsing and clears local listeners
 it does not close the readable or writable streams because those streams are owned
 by the caller.
 
+## WebSockets
+
+Socket transports limit queued bytes and messages. A slow reader lets small replies,
+terminal echoes and input pass unsent bulk data. Calls, each topic's snapshots and
+updates, and blob frames keep their respective order. A stalled or overloaded socket
+disconnects instead of silently losing part of a stream.
+
 ## Reconnecting
 
 `reconnectingTransport(connectOnce, options?)` wraps an async transport factory:
@@ -161,6 +168,12 @@ inner transport exists throws a `WireError('DISCONNECTED')`; robustness is
 owned entirely by `connect()`, which holds calls issued while disconnected
 until the next reconnect or the call deadline. When an inner transport
 disconnects, listeners are notified, readiness resets, and reconnection starts.
+
+For commands that must not wait for reconnection, pass `{ requireConnected: true }`
+as the call options. A missing peer rejects the call with `DISCONNECTED` and
+`delivery: 'not-sent'`. This includes calls made through a queued or forwarded
+client. A disconnect after sending still has uncertain delivery; do not replay it
+automatically.
 
 `ready()` resolves after the current `connectOnce` succeeds and its candidate is
 installed. After a disconnect, a new call to `ready()` waits for the replacement

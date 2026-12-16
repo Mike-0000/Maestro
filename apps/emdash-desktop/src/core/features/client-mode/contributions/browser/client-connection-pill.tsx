@@ -37,8 +37,12 @@ export function ClientConnectionPill() {
   const forget = async () => {
     const outcome = await openConfirm({
       title: `Forget ${host}?`,
-      description:
-        'This client stops connecting to it and restarts. Agents on the host keep running. To use the host again, pair with a new full-access code.',
+      description: (
+        <p data-client-local="">
+          This client stops connecting to it and restarts. Agents on the host keep running. To use
+          the host again, pair with a new full-access code.
+        </p>
+      ),
       confirmLabel: 'Forget',
       variant: 'destructive',
     });

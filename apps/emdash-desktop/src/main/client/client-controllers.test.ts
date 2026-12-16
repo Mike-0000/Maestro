@@ -122,7 +122,11 @@ function renderer() {
     Controller
   >;
   handled.terminals = createClientTerminalsController(owner, { localFiles, logger });
-  const controllers = buildClientControllers({ host: owner, handled });
+  const controllers = buildClientControllers({
+    host: owner,
+    handled,
+    attached: () => link.current().phase === 'connected',
+  });
   const pair = memoryTransportPair();
   serve(pair.right, router(controllers));
   return client(desktopWireContract, connect(pair.left));
@@ -134,7 +138,9 @@ describe('client controllers', () => {
     const handled = Object.fromEntries(
       HANDLED.filter((domain) => domain !== 'browser').map((domain) => [domain, stub(domain)])
     ) as Record<ClientHandledDomain, Controller>;
-    expect(() => buildClientControllers({ host: owner, handled })).toThrow(/'browser'/);
+    expect(() => buildClientControllers({ host: owner, handled, attached: () => false })).toThrow(
+      /'browser'/
+    );
   });
 
   it('answers local domains before the host is attached', async () => {
@@ -144,9 +150,13 @@ describe('client controllers', () => {
     );
   });
 
-  it('queues forwarded calls until the first attach, then forwards them', async () => {
+  it('waits for data but refuses deletes before the first attach', async () => {
     const desktop = renderer();
-    const pending = desktop.mementos.deleteAll(undefined);
+    const pending = desktop.notifications.feed.state(undefined, 'list').snapshot();
+    await expect(desktop.mementos.deleteAll(undefined)).rejects.toMatchObject({
+      code: 'DISCONNECTED',
+      delivery: 'not-sent',
+    });
     link.start({
       url: 'http://127.0.0.1:7462',
       hostId: 'host-1',
@@ -155,7 +165,8 @@ describe('client controllers', () => {
       token: 't',
       pairedAt: 0,
     });
-    await expect(pending).resolves.toEqual({ success: true, data: { deleted: 3 } });
+    await expect(pending).resolves.toMatchObject({ data: {} });
+    await expect(desktop.mementos.deleteAll(undefined)).resolves.toMatchObject({ success: true });
   });
 
   it('forwards a live model and an event stream, across a reconnect', async () => {
@@ -198,6 +209,7 @@ describe('client controllers', () => {
       token: 't',
       pairedAt: 0,
     });
+    await link.ready();
     const clientFile = join(directory, 'screenshot.txt');
     await writeFile(clientFile, 'hello');
     const hostPath = '/home/dev/.drops/emdash-drop-1.png';

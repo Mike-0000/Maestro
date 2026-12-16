@@ -5,6 +5,7 @@ import {
   tuiAgentStartInputSchema,
   tuiAgentStateListSchema,
   tuiInputErrorSchema,
+  tuiInputGuardSchema,
   tuiResumeErrorSchema,
   tuiResumeOutcomeSchema,
   tuiSessionControlErrorSchema,
@@ -77,7 +78,10 @@ export const tuiAgentsContract = defineContract({
    * Writes raw bytes into the PTY stdin.
    */
   sendInput: fallible({
-    input: conv.extend({ data: z.string() }),
+    input: conv.extend({
+      data: z.string(),
+      guard: tuiInputGuardSchema.optional(),
+    }),
     data: z.void(),
     error: tuiInputErrorSchema,
   }),

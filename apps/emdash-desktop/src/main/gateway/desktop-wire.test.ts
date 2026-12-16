@@ -1,3 +1,4 @@
+import { LiveLogSource } from '@emdash/wire/live';
 import type { Controller } from '@emdash/wire/rpc';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ControllersBundle } from '@main/bootstrap/boot/phases/controllers';
@@ -63,6 +64,9 @@ describe('desktop wire gateway', () => {
     installDesktopWire();
     const routing = mocks.exposeWireToWindows.mock.calls[0][1] as Controller;
 
+    await expect(
+      routing.call('projects.open', {}, { requireConnected: true })
+    ).rejects.toMatchObject({ code: 'DISCONNECTED', delivery: 'not-sent' });
     let settled = false;
     const pending = routing.call('projects.list', { input: true }).finally(() => {
       settled = true;
@@ -74,6 +78,7 @@ describe('desktop wire gateway', () => {
     registerDesktopWireControllers(bundleWith({ projects }));
 
     await expect(pending).resolves.toBe('routed-result');
+    expect(projects.call).toHaveBeenCalledOnce();
     expect(projects.call).toHaveBeenCalledWith('list', { input: true }, undefined);
   });
 
@@ -113,6 +118,23 @@ describe('desktop wire gateway', () => {
 
     await expect(deferredSource!.snapshot()).resolves.toBe(snapshot);
     await expect(lease!.ready()).resolves.toBe(source);
+  });
+
+  it('retains a terminal resume cursor across deferred registration', async () => {
+    // Each test starts before registration, with a fresh gateway singleton.
+    const gateway = await import('./desktop-wire');
+    const source = new LiveLogSource();
+    source.append('previous');
+    const snapshot = source.snapshot();
+    source.append('next');
+    const deferred = gateway.createDesktopWireController().resolveLive('terminals.output');
+    const pending = deferred!.snapshot({
+      generation: snapshot.generation,
+      sequence: snapshot.sequence,
+    });
+    const terminals = stubController({ resolveLive: () => source });
+    gateway.registerDesktopWireControllers(bundleWith({ terminals }));
+    await expect(pending).resolves.toMatchObject({ data: { text: 'next', baseOffset: 8 } });
   });
 
   it('rejects unknown wire paths after registration', async () => {

@@ -180,6 +180,7 @@ export async function clientMain(): Promise<void> {
   const host = queuedOwnerClient(ready);
   const controllers = buildClientControllers({
     host,
+    attached: () => link.current().phase === 'connected',
     handled: createHandledControllers({
       host,
       loopback,
@@ -229,7 +230,8 @@ export async function clientMain(): Promise<void> {
   });
   signals.windowPhaseReady = true;
 
-  watchSystemWake(link);
+  watchSystemWake(link, lifetime.signal);
+  window.on('focus', link.probe);
   startOwnerNotificationBridge({
     host: ready,
     createSink: createSystemNotificationSink,
@@ -406,10 +408,19 @@ function registerBootChannels(): void {
   ipcMain.on('emdash:boot-usable-workspace', () => {});
 }
 
-function watchSystemWake(link: HostLink): void {
-  const probe = () => link.probe();
-  powerMonitor.on('resume', probe);
-  powerMonitor.on('unlock-screen', probe);
+function watchSystemWake(link: HostLink, signal: AbortSignal): void {
+  powerMonitor.on('suspend', link.suspend);
+  powerMonitor.on('resume', link.probe);
+  powerMonitor.on('unlock-screen', link.probe);
+  signal.addEventListener(
+    'abort',
+    () => {
+      powerMonitor.off('suspend', link.suspend);
+      powerMonitor.off('resume', link.probe);
+      powerMonitor.off('unlock-screen', link.probe);
+    },
+    { once: true }
+  );
 }
 
 function reloadMainWindow(): void {

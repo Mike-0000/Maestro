@@ -9,6 +9,7 @@ import { confirmOpenExternalLink } from '@core/features/workbench/api/browser/op
 import { copyTextToClipboard } from '@core/primitives/desktop-host/browser/host-client';
 import { log } from '@core/primitives/logging/browser/logger';
 import { cssColorToHex, cssVar } from '@core/primitives/styling/browser/cssVars';
+import { disposeTerminalOutput } from '../../../../../../shared/browser/terminal-output';
 import { decodeOsc52ClipboardData } from '../../../browser/pty/pty-clipboard';
 import { ensureXtermHost } from '../../../browser/pty/xterm-host';
 import { attachWebglRenderer } from './canvas-webgl';
@@ -509,6 +510,7 @@ export class FrontendPty {
     this.webglRefCount = 0;
     this.sizeSync.dispose();
     this.queryGuard.dispose();
+    disposeTerminalOutput(this.terminal);
     this.scaleObserver?.disconnect();
     this.scaleObserver = null;
     try {

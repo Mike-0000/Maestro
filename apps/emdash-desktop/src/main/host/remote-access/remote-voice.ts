@@ -6,11 +6,10 @@ import {
 } from '@emdash/core/services/remote-control/api';
 import { err, ok, type Result, type Unsubscribe } from '@emdash/shared';
 import type { Scope } from '@emdash/shared/concurrency';
-import { createEventStreamHost, type EventStreamHost } from '@emdash/wire/live';
+import { createEventStreamHost } from '@emdash/wire/live';
 import type { ContractClient, ContractImpl, WireFile } from '@emdash/wire/rpc';
 import { cell, expose } from '@emdash/wire/state';
 import type {
-  remoteAccessContract,
   RemoteConductorCommand,
   RemoteConductorSnapshot,
 } from '@core/features/remote-access/api';
@@ -41,19 +40,20 @@ const DEFAULT_SAMPLE_RATE = 24_000;
 /** Owned ids are forgotten after this long even if their stream never reported an end. */
 const OWNED_ID_TTL_MS = 10 * 60_000;
 
-export type ConductorCommandHost = EventStreamHost<typeof remoteAccessContract.conductorCommands>;
-
 export type RemoteVoice = {
   impl: RemoteVoiceImpl;
   /** The window reported the conductor's display. */
-  publishConductorState(snapshot: RemoteConductorSnapshot): void;
+  publishConductorState(snapshot: RemoteConductorSnapshot | undefined): void;
   dispose(): void;
 };
 
 export type RemoteVoiceOptions = {
   voice: VoiceClient;
-  /** Carries device commands to the conductor in the window. */
-  conductorCommands: ConductorCommandHost;
+  /** The brain acknowledges acceptance, not completion. A lost answer is ambiguous. */
+  send(
+    snapshot: RemoteConductorSnapshot,
+    command: RemoteConductorCommand
+  ): Promise<'accepted' | 'refused' | 'uncertain'>;
   /** The display the window reported before this was created, if it already has. */
   snapshot?: RemoteConductorSnapshot;
   scope: Scope;
@@ -66,7 +66,7 @@ export type RemoteVoiceOptions = {
  * no key ever reaches a device.
  */
 export function createRemoteVoice(options: RemoteVoiceOptions): RemoteVoice {
-  const { voice, scope, conductorCommands } = options;
+  const { voice, scope } = options;
   const state = cell<RemoteVoiceState>(UNAVAILABLE_STATE);
   const events = createEventStreamHost(voiceRemote.events);
   // Streams and speech requests opened by devices; the window's own never leave this computer.
@@ -209,8 +209,8 @@ export function createRemoteVoice(options: RemoteVoiceOptions): RemoteVoice {
       return ok<void>();
     },
 
-    say: async ({ text }) => deliver({ type: 'utterance', text }),
-    respond: async ({ decision }) => deliver({ type: 'respond', decision }),
+    say: ({ text }) => deliver({ type: 'utterance', text }),
+    respond: ({ decision, targetId }) => deliver({ type: 'respond', decision, targetId }),
 
     speak: async ({ requestId, text }) => {
       await refreshSpeechMode();
@@ -235,22 +235,43 @@ export function createRemoteVoice(options: RemoteVoiceOptions): RemoteVoice {
     },
   };
 
-  function deliver(command: RemoteConductorCommand): Result<void, RemoteControlError> {
+  async function deliver(
+    command:
+      | { type: 'utterance'; text: string }
+      | { type: 'respond'; decision: 'yes' | 'no'; targetId: string }
+  ): Promise<Result<void, RemoteControlError>> {
     if (!snapshot) {
       return err({
         type: 'unavailable',
         message: 'The Maestro window on the host is not ready for voice commands yet.',
       });
     }
-    conductorCommands.emit(undefined, command);
-    return ok<void>();
+    const proposal = snapshot.plan?.status === 'proposed' ? snapshot.plan : null;
+    const waiting = snapshot.pending ?? proposal;
+    if (command.type === 'respond' ? waiting?.targetId !== command.targetId : waiting) {
+      return err({
+        type: 'failed',
+        message: 'Check the current confirmation or plan and answer it on its card.',
+      });
+    }
+    const result = await options.send(snapshot, { ...command, epoch: snapshot.epoch });
+    if (result === 'accepted') return ok<void>();
+    return result === 'refused'
+      ? err({
+          type: 'failed',
+          message: 'The conductor changed or is busy. Check the current request first.',
+        })
+      : err({
+          type: 'uncertain',
+          message: 'The conductor did not confirm receipt. Check its activity before resending.',
+        });
   }
 
   return {
     impl,
     publishConductorState(next) {
       snapshot = next;
-      vocabulary = next.vocabulary;
+      vocabulary = next?.vocabulary ?? [];
       publish();
       void refreshSpeechMode();
     },

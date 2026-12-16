@@ -137,6 +137,33 @@ Wire; there is nothing to install, probe, or update on the other side. SSH-only 
 `webSocketTransport`. `pnpm run build` builds it; `pnpm run dev:remote-web` serves it with a
 proxy to a running listener.
 
+### Reopening and signing out on a phone
+
+The service worker caches only the installed app shell, never session checks, API responses or
+Wire traffic. An update takes effect on the next navigation without reloading an open recording
+or draft. After pairing, the browser can also reopen the last agent list, selected agent, filters,
+scroll position and open sheet without waiting for the computer. The header shows when the view
+was saved. A saved view is not proof of authorization: controls that affect the computer wait for
+the same host and device to be verified and a fresh overview to arrive. A lost connection keeps
+the current page mounted and retries automatically; lightweight `remote.ping` checks do not
+download the agent list.
+
+On browsers that support Web Crypto and IndexedDB, Maestro encrypts this local data with a
+non-extractable, per-pairing AES-GCM key in the browser profile. The workspace preview and view
+settings expire after 24 hours; saved drafts, waiting messages and voice data expire after seven
+days from their last save. Expired records are ignored and cleaned up when opening the app.
+The preview includes agent and project names and status, not project paths, conversation text,
+permission prompts or terminal output. The session token stays in its HttpOnly cookie. This
+protects stored records, not an unlocked browser or code running on the same origin. Private
+browsing or blocked storage can prevent restoration; there is no plaintext fallback.
+
+Signing out closes the workspace and clears the local records and key. If the computer cannot
+confirm sign-out, the app says so and offers **Retry sign-out**; it does not silently pair again.
+A pending sign-out marker contains the host and device IDs, not a credential. The device can also
+be revoked on the computer under **Settings → Remote access**. When the app learns that a pairing
+was revoked or that the host or device changed, it discards the previous pairing's local data.
+A disconnected device cannot learn of a remote revocation until it reconnects.
+
 ## Web client (full UI in a browser)
 
 The web client is the desktop UI itself in a browser: a tablet opens `<listener>/app/` and gets

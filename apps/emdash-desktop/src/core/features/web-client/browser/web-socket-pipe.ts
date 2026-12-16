@@ -20,20 +20,26 @@ export function openWebSocketPipe(
     }
     const socket = new WebSocket(url);
     socket.binaryType = 'arraybuffer';
-    let opened = false;
-    const timer = setTimeout(() => {
-      if (opened) return;
-      socket.close();
-      reject(new WebSocketOpenError('The host did not answer in time'));
-    }, options.timeoutMs ?? 15_000);
-    const onAbort = (): void => {
-      if (!opened) {
-        clearTimeout(timer);
-        socket.close();
-        reject(new WebSocketOpenError('Aborted'));
-      }
-    };
+    let opening = true;
+    const timer = setTimeout(
+      () => failOpen('The host did not answer in time'),
+      options.timeoutMs ?? 15_000
+    );
+    const onAbort = (): void => failOpen('Aborted');
     options.signal?.addEventListener('abort', onAbort, { once: true });
+
+    function finishOpening(): void {
+      opening = false;
+      clearTimeout(timer);
+      options.signal?.removeEventListener('abort', onAbort);
+    }
+
+    function failOpen(message: string): void {
+      if (!opening) return;
+      finishOpening();
+      reject(new WebSocketOpenError(message));
+      socket.close();
+    }
 
     const messageListeners = new Set<(bytes: Uint8Array) => void>();
     const closeListeners = new Set<() => void>();
@@ -47,10 +53,15 @@ export function openWebSocketPipe(
     };
 
     socket.addEventListener('open', () => {
-      opened = true;
-      clearTimeout(timer);
-      options.signal?.removeEventListener('abort', onAbort);
+      if (!opening) {
+        socket.close();
+        return;
+      }
+      finishOpening();
       resolve({
+        get bufferedAmount() {
+          return socket.bufferedAmount;
+        },
         send(bytes) {
           if (closed || socket.readyState !== WebSocket.OPEN) throw new Error('Socket is closed');
           socket.send(bytes as Uint8Array<ArrayBuffer>);
@@ -83,14 +94,15 @@ export function openWebSocketPipe(
       for (const listener of [...messageListeners]) listener(bytes);
     });
     socket.addEventListener('close', () => {
-      if (!opened) {
-        clearTimeout(timer);
+      if (opening) {
+        finishOpening();
         reject(new WebSocketOpenError('The host closed the connection'));
       }
       markClosed();
     });
     socket.addEventListener('error', () => {
-      // `close` follows and settles everything.
+      if (opening) failOpen('The host closed the connection');
+      else markClosed();
     });
   });
 }

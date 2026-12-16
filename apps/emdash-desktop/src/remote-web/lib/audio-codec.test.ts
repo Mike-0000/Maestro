@@ -13,6 +13,7 @@ import {
   rms,
   STT_SAMPLE_RATE,
   wavBytesFor,
+  wavFromPcm,
 } from './audio-codec';
 
 function sine(length: number, sampleRate: number, frequency = 440): Float32Array {
@@ -94,6 +95,12 @@ describe('encodeWav', () => {
     const view = new DataView(wav.buffer);
     const samples = [0, 1, 2, 3, 4, 5].map((index) => view.getInt16(44 + index * 2, true));
     expect(samples).toEqual([0, 32767, -32768, 32767, -32768, 16383]);
+  });
+
+  it('reassembles split PCM views without changing samples or the WAV length', () => {
+    const samples = Float32Array.of(-1, 1, 0.77, -0.25, 0);
+    const pcm = pcm16Bytes(samples);
+    expect(wavFromPcm([pcm.subarray(0, 4), pcm.subarray(4)])).toEqual(encodeWav(samples));
   });
 
   it('keeps five minutes under the host upload limit', () => {

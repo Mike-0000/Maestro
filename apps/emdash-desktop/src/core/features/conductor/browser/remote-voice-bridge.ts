@@ -1,10 +1,13 @@
 import { comparer, reaction } from 'mobx';
 import type { CanvasStore } from '@core/features/canvas/api/browser/stores/canvas-store';
-import type {
-  RemoteConductorCommand,
-  RemoteConductorSnapshot,
+import {
+  remoteConductorCommandSchema,
+  type RemoteConductorCommand,
+  type RemoteConductorSnapshot,
 } from '@core/features/remote-access/api';
 import { getRemoteAccessClient } from '@core/features/remote-access/api/browser/client';
+import { brainRole } from '@core/features/viewers/api/browser/brain-role';
+import { onBrainCommand } from '@core/features/viewers/api/browser/relay';
 import { log } from '@core/primitives/logging/browser/logger';
 import type { ConductorStore } from './conductor-store';
 import { buildRoster } from './roster';
@@ -13,13 +16,28 @@ const PUBLISH_DELAY_MS = 80;
 const SUBTASK_DETAIL_CHARS = 200;
 const VOCABULARY_LIMIT = 200;
 
+// IDs are scoped to the current object and lease, not a label, plan summary or reused counter.
+// Re-arming a confirmation replaces its object, so an old card cannot answer the new prompt.
+const targets = new WeakMap<object, string>();
+
+function targetId(target: object, epoch: number): string {
+  let id = targets.get(target);
+  if (!id) {
+    id = crypto.randomUUID();
+    targets.set(target, id);
+  }
+  return `${epoch}:${id}`;
+}
+
 /** The conductor's heads-up display, in the shape paired devices mirror. */
 export function conductorSnapshot(
   conductor: ConductorStore,
-  canvas: CanvasStore
+  canvas: CanvasStore,
+  brain: Pick<RemoteConductorSnapshot, 'viewerId' | 'epoch' | 'channel'>
 ): RemoteConductorSnapshot {
   const plan = conductor.plans.plan;
   return {
+    ...brain,
     phase: conductor.phase,
     activity: conductor.activity,
     lastUtterance: conductor.lastUtterance,
@@ -28,6 +46,9 @@ export function conductorSnapshot(
     error: conductor.error?.message ?? null,
     pending: conductor.pending
       ? {
+          ...(!conductor.pending.held
+            ? { targetId: targetId(conductor.pending, brain.epoch) }
+            : {}),
           id: conductor.pending.id,
           label: conductor.pending.label,
           kind: conductor.pending.kind,
@@ -37,6 +58,7 @@ export function conductorSnapshot(
       : null,
     plan: plan
       ? {
+          ...(plan.status === 'proposed' ? { targetId: targetId(plan, brain.epoch) } : {}),
           goal: plan.goal,
           status: plan.status,
           subtasks: plan.subtasks.map((subtask) => ({
@@ -52,33 +74,70 @@ export function conductorSnapshot(
   };
 }
 
-/**
- * Carries out what a paired device asked for. Device input arrives as typed text: the
- * conductor then shows its reply without speaking it on this computer, and the device voices
- * it instead. "yes" and "no" go through the same grammar a spoken answer does, so
- * confirmations and plan approval behave exactly as they do here.
- */
+/** Accept synchronously, before any await or generic utterance queue can change the target. */
 export function runRemoteConductorCommand(
-  conductor: Pick<ConductorStore, 'handleUtterance'>,
+  conductor: ConductorStore,
   command: RemoteConductorCommand
-): Promise<void> {
-  return conductor.handleUtterance(
-    command.type === 'utterance' ? command.text : command.decision,
-    'typed'
-  );
+): boolean {
+  if (conductor.isView) return false;
+  const pending = conductor.pending;
+  const plan = conductor.plans.plan;
+  if (command.type === 'utterance') {
+    // A busy conductor queues typed input. A queued "yes" must never answer a later request.
+    if (pending || plan?.status === 'proposed' || conductor.busy) return false;
+    void conductor
+      .handleUtterance(command.text, 'typed')
+      .catch((error: unknown) => log.warn('remote voice: command failed', { error }));
+    return true;
+  }
+  if (pending) {
+    const now = Date.now();
+    if (
+      pending.held ||
+      now < pending.armedAt ||
+      now >= pending.startedAt + pending.durationMs ||
+      command.targetId !== targetId(pending, command.epoch)
+    ) {
+      return false;
+    }
+    if (command.decision === 'yes') conductor.confirmPending();
+    else conductor.cancelPending();
+    return true;
+  }
+  if (plan?.status !== 'proposed' || command.targetId !== targetId(plan, command.epoch)) {
+    return false;
+  }
+  if (command.decision === 'yes') {
+    void conductor.plans
+      .approve()
+      .catch((error: unknown) => log.warn('remote voice: plan launch failed', { error }));
+  } else conductor.plans.cancel();
+  return true;
 }
 
-/**
- * Makes this window's conductor reachable from paired devices: its display is published as it
- * changes, and commands from devices are run here, where the canvas and the agents are.
- */
-export function startRemoteVoiceBridge(conductor: ConductorStore, canvas: CanvasStore): () => void {
-  let disposed = false;
-  let unsubscribe: (() => void) | undefined;
+/** Only this lease's brain can publish the HUD or acknowledge a command through its inbox. */
+export function startRemoteVoiceBridge(
+  conductor: ConductorStore,
+  canvas: CanvasStore,
+  role = brainRole
+): () => void {
+  const channel = crypto.randomUUID();
+  const stopCommands = onBrainCommand(channel, (payload) => {
+    const command = remoteConductorCommandSchema.safeParse(payload);
+    if (!command.success || !role.isBrain || command.data.epoch !== role.epoch) {
+      return false;
+    }
+    return runRemoteConductorCommand(conductor, command.data);
+  });
 
   const stopPublishing = reaction(
-    () => conductorSnapshot(conductor, canvas),
+    () => {
+      const { epoch, viewerId } = role;
+      if (epoch === null || !role.isBrain) return null;
+      return conductorSnapshot(conductor, canvas, { channel, viewerId, epoch });
+    },
     (snapshot) => {
+      if (!snapshot) return;
       void getRemoteAccessClient()
         .then((client) => client.publishConductorState(snapshot))
         .catch((error: unknown) => log.warn('remote voice: publishing state failed', { error }));
@@ -86,23 +145,8 @@ export function startRemoteVoiceBridge(conductor: ConductorStore, canvas: Canvas
     { fireImmediately: true, delay: PUBLISH_DELAY_MS, equals: comparer.structural }
   );
 
-  void getRemoteAccessClient()
-    .then(async (client) => {
-      const next = await client.conductorCommands.subscribe(undefined, {
-        onEvent: (command) => {
-          void runRemoteConductorCommand(conductor, command).catch((error: unknown) =>
-            log.warn('remote voice: command failed', { error })
-          );
-        },
-      });
-      if (disposed) next();
-      else unsubscribe = next;
-    })
-    .catch((error: unknown) => log.warn('remote voice: subscribing failed', { error }));
-
   return () => {
-    disposed = true;
     stopPublishing();
-    unsubscribe?.();
+    stopCommands();
   };
 }

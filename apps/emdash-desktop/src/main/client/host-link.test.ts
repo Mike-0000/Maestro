@@ -60,6 +60,57 @@ describe('host link', () => {
     expect(link.started).toBe(false);
   });
 
+  it('coalesces wake probes and fences the sleeping socket until reattached', async () => {
+    const { host, link, pipes } = harness();
+    const calls = vi.spyOn(host.controller, 'call');
+    link.start(CONNECTION);
+    const owner = await link.ready();
+    link.probe();
+    link.probe();
+    link.probe();
+    await vi.waitFor(() => expect(link.current().latencyMs).not.toBeNull());
+    expect(calls.mock.calls.filter(([path]) => path === 'session.ping')).toHaveLength(1);
+
+    link.suspend();
+    expect(pipes[0]!.closed).toBe(true);
+    await expect(owner.desktop.mementos.deleteAll(undefined)).rejects.toMatchObject({
+      delivery: 'not-sent',
+    });
+    link.probe();
+    await vi.waitFor(() => expect(host.attaches).toHaveLength(2));
+    await expect(owner.desktop.host.getPlatform(undefined)).resolves.toBe('linux');
+  });
+
+  it('closes a late result from a dial abandoned by manual retry', async () => {
+    const host = createFakeOwnerHost();
+    const [old] = memoryPipePair();
+    let finish!: (pipe: MemoryPipe) => void;
+    const first = new Promise<MemoryPipe>((resolve) => {
+      finish = resolve;
+    });
+    const [client, server] = memoryPipePair();
+    host.accept(v8MessageTransport(server));
+    const dial = vi.fn().mockReturnValueOnce(first).mockResolvedValue(client);
+    const link = createHostLink({
+      build: TEST_BUILD,
+      clientName: 'laptop',
+      clientPlatform: 'win32',
+      backoffMs: [60_000],
+      pingIntervalMs: 0,
+      log: silent,
+      dial,
+    });
+    links.push(link);
+    link.start(CONNECTION);
+    await vi.waitFor(() => expect(dial).toHaveBeenCalledOnce());
+    link.retryNow();
+    await link.ready();
+    finish(old);
+    await vi.waitFor(() => expect(old.closed).toBe(true));
+    expect(host.attaches).toHaveLength(1);
+    expect(client.closed).toBe(false);
+  });
+
   it('attaches before anything else and then serves calls', async () => {
     const { host, link } = harness();
     link.start(CONNECTION);
@@ -81,16 +132,36 @@ describe('host link', () => {
     expect(link.current().connectedAt).not.toBeNull();
   });
 
-  it('holds calls across a drop and re-attaches without a reload', async () => {
+  it('re-attaches without a reload, carrying reads but never writes, input or approvals', async () => {
     const { host, link, pipes, state, onHostChanged } = harness();
     link.start(CONNECTION);
     const owner = await link.ready();
     state.refuse = 502;
     pipes[0]!.drop();
     await vi.waitFor(() => expect(link.current().phase).toBe('reconnecting'));
-    const held = owner.desktop.mementos.deleteAll(undefined);
+    const held = owner.desktop.host.getPlatform(undefined);
+    const notSent = { code: 'DISCONNECTED', delivery: 'not-sent' };
+    await expect(owner.desktop.mementos.deleteAll(undefined)).rejects.toMatchObject(notSent);
+    await expect(
+      owner.desktop.host.getPlatform(undefined, { requireConnected: true })
+    ).rejects.toMatchObject(notSent);
+    await expect(
+      owner.desktop.host.persistDroppedBlob({ name: 'a', bytes: new Uint8Array([1]) })
+    ).rejects.toMatchObject(notSent);
+    await expect(
+      owner.desktop.conversations.tui.sendInput({ conversationId: 'c', data: 'y' })
+    ).rejects.toMatchObject(notSent);
+    await expect(
+      owner.desktop.conversations.acp.resolvePermission({
+        conversationId: 'c',
+        requestId: 'r',
+        optionId: 'allow_once',
+      })
+    ).rejects.toMatchObject(notSent);
+
     state.refuse = null;
-    await expect(held).resolves.toMatchObject({ success: true });
+    await expect(held).resolves.toBe('linux');
+    expect(host.droppedBlobs).toEqual([]);
     await vi.waitFor(() => expect(link.current().phase).toBe('connected'));
     expect(host.attaches).toHaveLength(2);
     expect(onHostChanged).not.toHaveBeenCalled();

@@ -1,6 +1,12 @@
 import { createEmitter, type PendingLease, type Unsubscribe } from '@emdash/shared';
 import { stableStringify } from '@emdash/shared/util';
-import type { LiveLogSnapshotData, LiveSnapshot, LiveSource, LiveUpdate } from '../../api/channel';
+import type {
+  LiveCursor,
+  LiveLogSnapshotData,
+  LiveSnapshot,
+  LiveSource,
+  LiveUpdate,
+} from '../../api/channel';
 import type { LiveLogClientHandle } from '../../api/client';
 import type { LiveLogEndpointDef, LiveLogKey } from '../../api/define';
 import type { WireInstrumentation } from '../../api/instrumentation';
@@ -41,16 +47,35 @@ export class ReplicaLog implements LiveSource {
   ) {
     if (!options.store) this.local = new LiveLogSource(options);
     this.client = new LiveLogClient({
-      refetchSnapshot: () => handle.snapshot(),
+      refetchSnapshot: (cursor) => handle.snapshot(cursor),
       onReset: (data) => this.reset(data),
       onAppend: (chunk) => this.append(chunk),
       onResyncFailed: options.onResyncFailed ?? resyncRetry(),
       instrumentation: options.instrumentation,
       topic: handle.topic,
     });
-    this.ready = handle.snapshot().then((snapshot) => this.client.seed(snapshot));
-    this.detachPromise = handle.attach((update) => this.client.applyUpdate(update), {
-      onReattach: () => this.client.invalidate(),
+    // Subscribe before the snapshot so nothing can fall in the gap. While the
+    // first screen is in flight remember only the newest cursor, not its bytes.
+    let pending: LiveCursor | undefined;
+    this.detachPromise = handle.attach(
+      (update) => {
+        if (this.client.isReady()) this.client.applyUpdate(update);
+        else pending = { generation: update.generation, sequence: update.sequence };
+      },
+      { onReattach: () => this.client.invalidate() }
+    );
+    this.ready = this.detachPromise.then(async () => {
+      if (this.disposed) return;
+      const snapshot = await handle.snapshot();
+      if (this.disposed) return;
+      this.client.seed(snapshot);
+      if (
+        pending &&
+        (pending.generation !== snapshot.generation || pending.sequence > snapshot.sequence)
+      ) {
+        this.client.invalidate();
+      }
+      pending = undefined;
     });
   }
 
@@ -65,9 +90,9 @@ export class ReplicaLog implements LiveSource {
     return this.appendEmitter.subscribe(cb);
   }
 
-  async snapshot(): Promise<LiveSnapshot<LiveLogSnapshotData>> {
+  async snapshot(cursor?: LiveCursor): Promise<LiveSnapshot<LiveLogSnapshotData>> {
     await this.ready;
-    return this.localSource().snapshot();
+    return this.localSource().snapshot(cursor);
   }
 
   subscribe(cb: (update: LiveUpdate) => void): Unsubscribe {

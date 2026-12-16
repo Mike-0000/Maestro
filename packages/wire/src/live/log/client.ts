@@ -1,6 +1,6 @@
 import type { Logger } from '@emdash/shared/logger';
 import type { Clock } from '@emdash/shared/scheduling';
-import type { LiveLogSnapshotData, LiveSnapshot, LiveUpdate } from '../../api/channel';
+import type { LiveCursor, LiveLogSnapshotData, LiveSnapshot, LiveUpdate } from '../../api/channel';
 import type { WireInstrumentation } from '../../api/instrumentation';
 import {
   LiveFollower,
@@ -11,7 +11,7 @@ import {
 import type { LiveLogDelta } from '../protocol';
 
 export type LiveLogClientDeps = {
-  refetchSnapshot: () => Promise<LiveSnapshot<LiveLogSnapshotData>>;
+  refetchSnapshot: (cursor?: LiveCursor) => Promise<LiveSnapshot<LiveLogSnapshotData>>;
   onReset: (data: LiveLogSnapshotData) => void;
   onAppend: (chunk: string) => void;
   /** Required policy deciding what happens when a resync refetch fails. */
@@ -28,10 +28,11 @@ export class LiveLogClient {
 
   constructor(private readonly deps: LiveLogClientDeps) {
     this.materializer = new LiveLogMaterializer(deps);
-    this.follower = new LiveFollower(deps.refetchSnapshot, this.materializer, {
-      ...deps,
-      label: 'live log',
-    });
+    this.follower = new LiveFollower(
+      () => deps.refetchSnapshot(this.follower.cursor),
+      this.materializer,
+      { ...deps, label: 'live log' }
+    );
   }
 
   get writtenOffset(): number {
@@ -52,6 +53,8 @@ export class LiveLogClient {
   }
 
   applyUpdate(update: LiveUpdate): void {
+    const cursor = this.follower.cursor;
+    if (cursor?.generation === update.generation && cursor.sequence >= update.sequence) return;
     this.follower.applyUpdate(update);
   }
 

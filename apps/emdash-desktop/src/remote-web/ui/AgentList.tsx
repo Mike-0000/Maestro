@@ -1,7 +1,7 @@
 import type { RemoteAgent } from '@emdash/core/services/remote-control/api';
 import { Archive, Plus, Settings } from 'lucide-react';
 import { observer } from 'mobx-react-lite';
-import type { MouseEvent, ReactNode } from 'react';
+import { useLayoutEffect, useRef, type MouseEvent, type ReactNode } from 'react';
 import { agentPreview, type AgentGroup } from '../lib/agent-groups';
 import { describeRelativeTime, formatRelativeTime } from '../lib/relative-time';
 import { routePath, type Route } from '../state/router';
@@ -41,6 +41,10 @@ export const AgentList = observer(function AgentList() {
   const groups = app.groups;
   const selectedId = router.page.name === 'agent' ? router.page.conversationId : null;
   const openNew = (): void => router.push({ name: 'new' });
+  const list = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (!loading && list.current) list.current.scrollTop = app.listScroll;
+  }, [app, loading]);
 
   return (
     <section aria-label="Agents" className="relative flex h-full min-w-0 flex-col bg-surface">
@@ -50,20 +54,14 @@ export const AgentList = observer(function AgentList() {
             <h1 className="text-title text-foreground">Agents</h1>
             <p className="text-detail flex min-w-0 items-center gap-1.5 text-foreground-muted">
               <span className="truncate">{app.hostName}</span>
-              {loading ? null : (
-                <>
-                  <span aria-hidden="true" className="text-foreground-passive">
-                    ·
-                  </span>
-                  <span className="shrink-0">{attentionSummary(app.attentionCount)}</span>
-                </>
+              <span aria-hidden="true" className="text-foreground-passive">
+                ·
+              </span>
+              {app.linkStatus !== 'online' || app.slow ? (
+                <ConnectionStatus className="shrink-0" />
+              ) : (
+                <span className="shrink-0">{attentionSummary(app.attentionCount)}</span>
               )}
-              {app.linkStatus === 'online' ? null : (
-                <span aria-hidden="true" className="text-foreground-passive">
-                  ·
-                </span>
-              )}
-              <ConnectionStatus showOnline={false} className="shrink-0" />
             </p>
           </div>
           <IconButton label="Settings" onClick={() => router.push({ name: 'settings' })}>
@@ -82,7 +80,11 @@ export const AgentList = observer(function AgentList() {
         <FilterBar />
       </header>
 
-      <div className="scroll-area px-safe min-h-0 flex-1">
+      <div
+        ref={list}
+        className="scroll-area px-safe min-h-0 flex-1"
+        onScroll={(event) => app.rememberListScroll(event.currentTarget.scrollTop)}
+      >
         {loading ? (
           <ListLoading />
         ) : groups.length === 0 ? (

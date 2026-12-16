@@ -1,13 +1,13 @@
 import { ArrowUp, ChevronDown, Square, Volume2, VolumeX, X } from 'lucide-react';
 import { observer } from 'mobx-react-lite';
-import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { useEffect, useRef, type ReactNode } from 'react';
 import { examplePhrases } from '../lib/voice-logic';
 import type { VoiceStore } from '../state/voice-store';
 import { useApp, useVoice } from './app-context';
 import { IconButton, Spinner } from './controls';
 import { cx, useIsWide } from './hooks';
 import { StateMark, type StateMarkState } from './StatusIndicator';
-import { PendingCard, PlanCard, ProblemCard } from './VoiceCards';
+import { PendingCard, PlanCard, ProblemCard, RecordingReview, StorageWarning } from './VoiceCards';
 import { HudTalkButton, Waveform } from './VoiceMic';
 
 /** Whether a key pressed with this element focused belongs to the page rather than a control. */
@@ -38,8 +38,7 @@ function useVoiceKeys(voice: VoiceStore): void {
           voice.cancelTalking();
           swallow(event);
         } else if (isFreeForShortcuts(event.target) && voice.hudOpen) {
-          if (voice.hud?.pending) void voice.respond('no');
-          else voice.closeHud();
+          voice.closeHud();
           swallow(event);
         }
         return;
@@ -51,7 +50,7 @@ function useVoiceKeys(voice: VoiceStore): void {
         return;
       }
       if (event.repeat || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
-      if (!isFreeForShortcuts(event.target) || !voice.available) return;
+      if (!isFreeForShortcuts(event.target) || !voice.drafts.notes.has(null)) return;
       swallow(event);
       if (voice.commandRecording) {
         voice.finishTalking();
@@ -70,7 +69,7 @@ function useVoiceKeys(voice: VoiceStore): void {
     const onBlur = (): void => {
       if (!spaceHeld) return;
       spaceHeld = false;
-      voice.pressEnd({ cancel: true, latch: false });
+      voice.interrupt();
     };
     window.addEventListener('keydown', onKeyDown, true);
     window.addEventListener('keyup', onKeyUp, true);
@@ -117,14 +116,21 @@ function statusOf(voice: VoiceStore, hostName: string): { text: string; tone: To
   if (voice.commandRecording) {
     return voice.capture.phase === 'starting'
       ? { text: 'Opening the microphone…', tone: 'busy' }
-      : { text: 'Listening', tone: 'recording' };
+      : { text: voice.keepForReview ? 'Recording for review' : 'Recording', tone: 'recording' };
   }
   if (voice.commandActive) {
-    if (voice.stage === 'waiting-link') return { text: 'Waiting to reconnect…', tone: 'busy' };
     if (voice.stage === 'transcribing') return { text: 'Transcribing…', tone: 'busy' };
     return { text: 'Sending…', tone: 'busy' };
   }
-  if (!hud) return { text: 'Connecting…', tone: 'busy' };
+  if (voice.responding) return { text: 'Sending answer…', tone: 'busy' };
+  const note = voice.drafts.notes.get(null);
+  if (note) {
+    if (note.delivery === 'uncertain' || note.delivery === 'unverifiable') {
+      return { text: 'Delivery uncertain', tone: 'waiting' };
+    }
+    return { text: note.text === undefined ? 'Recorded · not sent' : 'Not sent', tone: 'waiting' };
+  }
+  if (!hud) return { text: 'Waiting for connection', tone: 'idle' };
   if (!hud.available) return { text: 'Not ready', tone: 'idle' };
   if (hud.pending) {
     return {
@@ -221,32 +227,13 @@ const HudBody = observer(function HudBody() {
     if (area) area.scrollTop = area.scrollHeight;
   }, [reply, pendingId, planStatus, noticeKind, voice.thinking, voice.stage]);
 
-  if (!hud) {
-    return (
-      <div className="flex items-center justify-center px-5 py-10 text-foreground-passive">
-        <Spinner className="size-5" />
-        <span className="sr-only">Connecting to the conductor</span>
-      </div>
-    );
-  }
-
-  if (!hud.available) {
-    return (
-      <div className="flex flex-col items-center px-8 pt-6 pb-8 text-center">
-        <h3 className="text-heading font-semibold text-balance text-foreground">
-          Open Maestro on {app.hostName}
-        </h3>
-        <p className="text-body mt-2 max-w-xs text-balance text-foreground-muted">
-          The conductor runs in the Maestro window on that computer. Once the window is open, you
-          can talk to it from here.
-        </p>
-      </div>
-    );
-  }
-
+  const note = voice.drafts.notes.get(null);
   const utterance = voice.utterance;
   const working = voice.commandActive && voice.capture.phase === 'idle';
   const quiet =
+    !!hud?.available &&
+    !note &&
+    !voice.drafts.typed &&
     !utterance &&
     !reply &&
     !hud.pending &&
@@ -257,6 +244,10 @@ const HudBody = observer(function HudBody() {
     !voice.thinking;
   // While only recording, the footer says it all; an empty body would be a blank band.
   const empty =
+    !!hud?.available &&
+    !note &&
+    !voice.drafts.storageFailed &&
+    !voice.received &&
     !quiet &&
     !utterance &&
     !working &&
@@ -271,6 +262,20 @@ const HudBody = observer(function HudBody() {
 
   return (
     <div ref={scrollRef} className="scroll-area flex min-h-0 flex-1 flex-col gap-3 px-4 pt-3 pb-3">
+      {!voice.available && !voice.commandRecording ? (
+        <p className="text-detail px-1 text-foreground-muted">
+          {!app.canSend
+            ? 'Offline. Type or record now, then review when you reconnect.'
+            : !hud
+              ? 'Connecting to the conductor…'
+              : `Open Maestro on ${app.hostName} to send commands.`}
+        </p>
+      ) : null}
+      {voice.available && !app.overview?.host.bootId ? (
+        <p className="text-detail px-1 text-foreground-muted">
+          Update Maestro on {app.hostName} to send commands safely.
+        </p>
+      ) : null}
       {quiet ? <Examples /> : null}
 
       {utterance && !quiet ? (
@@ -279,36 +284,41 @@ const HudBody = observer(function HudBody() {
         </p>
       ) : null}
 
+      {voice.received ? (
+        <p role="status" className="text-caption self-end text-foreground-muted">
+          Received by the conductor
+        </p>
+      ) : null}
       {working ? (
         <BusyLine
-          text={
-            voice.stage === 'waiting-link'
-              ? `Recorded. Waiting for ${app.hostName}…`
-              : voice.stage === 'transcribing'
-                ? 'Transcribing…'
-                : 'Sending…'
-          }
+          text={voice.stage === 'transcribing' ? 'Recorded · transcribing…' : 'Sending…'}
           action={
-            <IconButton label="Cancel" onClick={() => voice.cancelTalking()}>
-              <X className="size-4" aria-hidden="true" />
-            </IconButton>
+            voice.stage === 'transcribing' ? (
+              <IconButton
+                label="Stop transcription and keep recording"
+                onClick={() => voice.interrupt()}
+              >
+                <X className="size-4" aria-hidden="true" />
+              </IconButton>
+            ) : null
           }
         />
-      ) : voice.thinking && !hud.pending ? (
+      ) : voice.thinking && hud && !hud.pending ? (
         <BusyLine text={hud.activity || (hud.phase === 'acting' ? 'Working…' : 'Thinking…')} />
       ) : null}
 
       {reply && !voice.thinking && !working ? <Reply text={reply} /> : null}
 
-      {hud.pending ? <PendingCard pending={hud.pending} /> : null}
-      {hud.plan ? <PlanCard plan={hud.plan} /> : null}
+      {hud?.pending ? <PendingCard key={hud.pending.targetId} pending={hud.pending} /> : null}
+      {hud?.plan ? <PlanCard key={hud.plan.targetId} plan={hud.plan} /> : null}
+      {note && !voice.commandActive ? <RecordingReview draftKey={null} note={note} /> : null}
+      {voice.drafts.storageFailed ? <StorageWarning /> : null}
 
       {voice.notice ? (
         <ProblemCard
           kind={voice.notice.kind}
           title={voice.notice.title}
           body={voice.notice.body}
-          onRetry={voice.notice.canRetry ? () => voice.retry() : undefined}
           onDismiss={() => voice.dismissNotice()}
         />
       ) : null}
@@ -321,7 +331,7 @@ const HudBody = observer(function HudBody() {
         />
       ) : null}
 
-      {!hud.transcriptionReady && !voice.notice ? (
+      {hud?.transcriptionReady === false && !voice.notice ? (
         <p className="text-detail px-1 text-foreground-muted">
           Speech-to-text isn’t set up on {app.hostName} yet (Settings → Voice &amp; Conductor
           there). Until then, type your commands.
@@ -399,25 +409,11 @@ const Examples = observer(function Examples() {
  */
 const HudFooter = observer(function HudFooter() {
   const voice = useVoice();
-  const [sending, setSending] = useState(false);
-
-  if (!voice.available) return <div className="pb-safe-or-3 shrink-0" />;
-
-  const text = voice.typed;
+  const text = voice.drafts.typed;
   const capturing = voice.commandRecording;
   const tapMode = capturing && voice.recordingMode === 'tap';
   const armed = voice.cancelArmed;
-  const busy = voice.stage !== 'idle' || sending || voice.dictationKey !== null;
   const hasText = text.trim().length > 0;
-
-  const submit = async (event: FormEvent): Promise<void> => {
-    event.preventDefault();
-    if (!hasText || busy || capturing) return;
-    setSending(true);
-    const delivered = await voice.sendTyped(text);
-    setSending(false);
-    if (delivered) voice.setTyped('');
-  };
 
   return (
     <footer className="hud-footer pb-safe-or-3 shrink-0 px-3 pt-2">
@@ -426,7 +422,13 @@ const HudFooter = observer(function HudFooter() {
           {voice.partial}
         </p>
       ) : null}
-      <form onSubmit={(event) => void submit(event)} className="flex items-center gap-2">
+      <form
+        onSubmit={(event) => {
+          event.preventDefault();
+          void voice.sendTyped();
+        }}
+        className="flex items-center gap-2"
+      >
         {tapMode ? (
           <IconButton
             key="cancel"
@@ -460,6 +462,8 @@ const HudFooter = observer(function HudFooter() {
             <input
               id="voice-command"
               value={text}
+              disabled={!voice.drafts.notes.has(null)}
+              maxLength={20_000}
               onChange={(event) => voice.setTyped(event.target.value)}
               placeholder="Type instead…"
               autoComplete="off"
@@ -474,22 +478,32 @@ const HudFooter = observer(function HudFooter() {
             key="send"
             type="submit"
             aria-label="Send"
-            disabled={busy}
+            disabled={!voice.canSubmitTyped}
             // Sending must not dismiss the on-screen keyboard.
             onMouseDown={(event) => event.preventDefault()}
             className="bg-primary text-primary-foreground hover:bg-primary-hover flex size-12 shrink-0 items-center justify-center rounded-full transition-[background-color,opacity] duration-150 disabled:opacity-40"
           >
-            {sending ? (
+            {voice.stage === 'sending' || voice.responding ? (
               <Spinner />
             ) : (
               <ArrowUp className="size-5" strokeWidth={2.25} aria-hidden="true" />
             )}
           </button>
         ) : (
-          <HudTalkButton key="talk" disabled={busy} />
+          <HudTalkButton key="talk" disabled={!capturing && !voice.canDictate(null)} />
         )}
       </form>
-      {capturing ? <RecordingHint /> : null}
+      {capturing ? (
+        <RecordingHint />
+      ) : hasText && !voice.canSubmitTyped && !voice.commandActive ? (
+        <p className="text-caption mt-1 text-center text-foreground-muted">
+          {voice.hasDecision || voice.drafts.typedAnswer
+            ? 'Use the buttons to answer the current request.'
+            : voice.drafts.notes.get(null)
+              ? 'Review the previous command first.'
+              : 'Draft only · send when connected'}
+        </p>
+      ) : null}
     </footer>
   );
 });
@@ -501,15 +515,19 @@ const RecordingHint = observer(function RecordingHint() {
   const hint =
     voice.capture.phase === 'starting'
       ? 'Waiting for the microphone…'
-      : voice.recordingMode === 'tap'
-        ? keyboard
-          ? 'Send when you’re done · Esc cancels'
-          : 'Tap send when you’re done'
-        : armed
-          ? 'Release to cancel'
-          : keyboard
-            ? 'Release to send · Esc cancels'
-            : 'Release to send · slide away to cancel';
+      : voice.keepForReview && !armed
+        ? voice.recordingMode === 'tap'
+          ? 'Tap stop to keep for review'
+          : 'Release to keep for review'
+        : voice.recordingMode === 'tap'
+          ? keyboard
+            ? 'Send when you’re done · Esc cancels'
+            : 'Tap send when you’re done'
+          : armed
+            ? 'Release to cancel'
+            : keyboard
+              ? 'Release to send · Esc cancels'
+              : 'Release to send · slide away to cancel';
   return (
     <p
       aria-live="polite"

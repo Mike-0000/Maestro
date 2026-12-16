@@ -19,6 +19,13 @@ const BODY_LENGTH_BYTES = 4;
 const MAX_FRAME_BYTES = 16 * 1024 * 1024;
 
 export function streamTransport(input: ReadableLike, output: WritableLike): WireTransport {
+  return framedStreamTransport(input, (_message, bytes) => output.write(bytes));
+}
+
+export function framedStreamTransport(
+  input: ReadableLike,
+  write: (message: WireMessage, bytes: Uint8Array, orderedTopic?: string) => void
+): WireTransport {
   const messageListeners = new Set<(message: WireMessage) => void>();
   const disconnectListeners = new Set<() => void>();
   let buffer: Bytes = new Uint8Array(0);
@@ -44,15 +51,27 @@ export function streamTransport(input: ReadableLike, output: WritableLike): Wire
   input.on('error', notifyDisconnect);
 
   return {
-    post(message) {
+    post(message, orderedTopic) {
       if (disconnected) throw new Error('Stream transport disconnected');
-      output.write(encodeFrame(message));
+      let bytes: Uint8Array;
+      try {
+        bytes = encodeFrame(message);
+      } catch (cause) {
+        const error = new Error('Wire message could not be encoded', { cause });
+        error.name = 'DataCloneError';
+        throw error;
+      }
+      write(message, bytes, orderedTopic);
     },
     onMessage(cb): Unsubscribe {
       messageListeners.add(cb);
       return () => messageListeners.delete(cb);
     },
     onDisconnect(cb): Unsubscribe {
+      if (disconnected) {
+        queueMicrotask(cb);
+        return () => {};
+      }
       disconnectListeners.add(cb);
       return () => disconnectListeners.delete(cb);
     },
@@ -73,6 +92,7 @@ function encodeFrame(message: WireMessage): Uint8Array {
       seq: message.seq,
     });
     const body = message.data;
+    if (body.byteLength > MAX_FRAME_BYTES) throw new RangeError('Wire blob chunk is too large');
     const frame = new Uint8Array(
       HEADER_BYTES + header.byteLength + BODY_LENGTH_BYTES + body.byteLength
     );
@@ -153,7 +173,9 @@ function emitParsedMessage(
 }
 
 function encodeJson(value: unknown): Uint8Array {
-  return encodeText(JSON.stringify(value));
+  const encoded = encodeText(JSON.stringify(value));
+  if (encoded.byteLength > MAX_FRAME_BYTES) throw new RangeError('Wire JSON frame is too large');
+  return encoded;
 }
 
 function concat(left: Bytes, right: Bytes): Bytes {

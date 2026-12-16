@@ -47,8 +47,15 @@ import {
 import { err, ok, type Result } from '@emdash/shared';
 import { createEventStreamHost, LiveLogSource } from '@emdash/wire/live';
 import { acceptWebSocket, isWebSocketUpgrade } from '@emdash/wire/node';
-import { createController, serve, type ContractImpl, type WireTransport } from '@emdash/wire/rpc';
+import {
+  createController,
+  serve,
+  type ContractImpl,
+  type Controller,
+  type WireTransport,
+} from '@emdash/wire/rpc';
 import { cell, expose, peek } from '@emdash/wire/state';
+import { createRemoteDelivery } from '../../main/host/remote-access/remote-delivery';
 
 const PORT = Number(process.env.FAKE_HOST_PORT ?? 7462);
 const SERVE_STATIC = process.env.FAKE_HOST_STATIC === '1';
@@ -56,7 +63,7 @@ const START_EMPTY = process.env.FAKE_HOST_EMPTY === '1';
 const STATIC_ROOT = resolve('out/remote-web');
 const PAIRING_CODE = 'ABCDEFGH';
 const COOKIE = 'maestro_dev_session';
-const HOST = { id: 'host-dev', name: 'Studio PC', appVersion: '0.0.0-dev' };
+const HOST = { id: 'host-dev', name: 'Studio PC', appVersion: '0.0.0-dev', bootId: randomUUID() };
 
 const ESC = '\x1b';
 const dim = (text: string): string => `${ESC}[2m${text}${ESC}[0m`;
@@ -66,7 +73,8 @@ const color = (code: number, text: string): string => `${ESC}[${code}m${text}${E
 // ── State ────────────────────────────────────────────────────────────────────
 
 const devices = new Map<string, { id: string; name: string }>();
-const sockets = new Set<WireTransport>();
+const sockets = new Map<WireTransport, string>();
+const controllers = new Map<string, Controller>();
 /** While this is in the future, Wire upgrades are refused: a host that is briefly out of reach. */
 let pausedUntil = 0;
 
@@ -195,7 +203,11 @@ const overview = cell<RemoteOverview>({
     { id: 'website', name: 'website', path: 'C:/Github/website', local: true },
     { id: 'infra', name: 'infra', path: '/srv/infra', local: false },
   ],
-  agents: seedAgents(),
+  agents: seedAgents().map((agent) => ({
+    ...agent,
+    inputBlocked: agent.needsAttention,
+    sessionStartedAt: agent.kind === 'terminal' && agent.running ? Date.now() : undefined,
+  })),
   providers: [
     { id: 'claude', name: 'Claude Code' },
     { id: 'codex', name: 'Codex' },
@@ -209,7 +221,12 @@ function patchAgent(conversationId: string, patch: Partial<RemoteAgent>): void {
     ...current,
     agents: current.agents.map((agent) =>
       agent.conversationId === conversationId
-        ? { ...agent, lastActivityAt: Date.now(), ...patch }
+        ? {
+            ...agent,
+            lastActivityAt: Date.now(),
+            ...patch,
+            inputBlocked: patch.needsAttention ?? agent.inputBlocked,
+          }
         : agent
     ),
   }));
@@ -487,8 +504,16 @@ function hold(label: string, run: () => void) {
   patchVoice({
     phase: 'idle',
     activity: '',
-    pending: { id: nextPendingId++, label, kind: 'confirm', startedAt: Date.now(), durationMs: 0 },
+    pending: {
+      id: nextPendingId++,
+      label,
+      kind: 'confirm',
+      startedAt: Date.now(),
+      durationMs: 30_000,
+      targetId: randomUUID(),
+    },
   });
+  conductorTimer = setTimeout(() => settlePending('no'), 30_000);
 }
 
 function settlePending(decision: 'yes' | 'no'): void {
@@ -504,14 +529,14 @@ function settlePlan(decision: 'yes' | 'no'): void {
   const plan = peek(voiceState).plan;
   if (!plan) return;
   if (decision === 'no') {
-    patchVoice({ plan: { ...plan, status: 'cancelled' } });
+    patchVoice({ plan: { ...plan, targetId: undefined, status: 'cancelled' } });
     conductorReply('Plan discarded.');
     return;
   }
-  patchVoice({ plan: { ...plan, status: 'running' } });
+  patchVoice({ plan: { ...plan, targetId: undefined, status: 'running' } });
   conductorReply(`Starting ${plan.subtasks.length} agents.`);
   conductorTimer = setTimeout(() => {
-    patchVoice({ plan: { ...plan, status: 'done' } });
+    patchVoice({ plan: { ...plan, targetId: undefined, status: 'done' } });
     conductorReply('The plan is finished. All three branches are ready to review.');
   }, 4_000);
 }
@@ -545,6 +570,7 @@ function conductorHear(text: string): void {
         phase: 'idle',
         activity: '',
         plan: {
+          targetId: randomUUID(),
           goal: 'Ship the settings migration',
           status: 'proposed',
           subtasks: [
@@ -699,10 +725,23 @@ const voice: ContractImpl<typeof voiceRemote> = {
         message: 'The Maestro window on the host is not ready for voice commands yet.',
       } as const);
     }
+    const state = peek(voiceState);
+    if (state.pending || state.plan?.status === 'proposed' || state.phase !== 'idle') {
+      return err({ type: 'failed', message: 'Check the current request first.' } as const);
+    }
     conductorHear(text);
     return ok<void>();
   },
-  respond: ({ decision }) => {
+  respond: ({ decision, targetId }) => {
+    const { available, pending, plan } = peek(voiceState);
+    const target = pending ?? (plan?.status === 'proposed' ? plan : null);
+    if (
+      !available ||
+      target?.targetId !== targetId ||
+      (pending && Date.now() >= pending.startedAt + pending.durationMs)
+    ) {
+      return err({ type: 'failed', message: 'That decision has expired.' } as const);
+    }
     recordVoice({ call: 'respond', decision });
     conductorRespond(decision);
     return ok<void>();
@@ -755,7 +794,21 @@ const notFound = (conversationId: string): RemoteControlError => ({
   message: `No agent with id ${conversationId}`,
 });
 
-const controller = createController(remoteDeviceWireContract, {
+const forDevice = createRemoteDelivery({
+  bootId: HOST.bootId,
+  canWrite: (conversationId, sessionStartedAt, prompt) => {
+    const agent = findAgent(conversationId);
+    return Boolean(
+      agent?.running &&
+      (!prompt || (!agent.inputBlocked && !agent.archived)) &&
+      agent.sessionStartedAt === sessionStartedAt
+    );
+  },
+  write: async ({ conversationId, data }) => {
+    if (!findAgent(conversationId)) return err(notFound(conversationId));
+    terminalFor(conversationId).input(data);
+    return ok<void>();
+  },
   remote: {
     overview: expose(remoteDeviceWireContract.remote.overview, { snapshot: overview }),
 
@@ -779,6 +832,8 @@ const controller = createController(remoteDeviceWireContract, {
         kind: 'terminal',
         status: 'working' satisfies RemoteAgentStatus,
         running: true,
+        sessionStartedAt: Date.now(),
+        inputBlocked: false,
         needsAttention: false,
         lastActivityAt: Date.now(),
         archived: false,
@@ -788,27 +843,26 @@ const controller = createController(remoteDeviceWireContract, {
       return ok({ taskId, conversationId });
     },
 
-    openAgent: ({ conversationId, size }) => {
+    openAgent: ({ conversationId, size, runningOnly }) => {
       const agent = findAgent(conversationId);
-      if (!agent) return err(notFound(conversationId));
+      if (!agent || (runningOnly && !agent.running)) return err(notFound(conversationId));
       if (agent.kind === 'chat')
         return ok({ kind: 'chat' as const, running: agent.running, size: null });
       const terminal = terminalFor(conversationId);
       if (!agent.running) {
         if (size) terminal.size = size;
-        patchAgent(conversationId, { running: true, status: 'idle' });
+        patchAgent(conversationId, { running: true, status: 'idle', sessionStartedAt: Date.now() });
       }
       terminal.start();
-      return ok({ kind: 'terminal' as const, running: true, size: terminal.size });
+      return ok({
+        kind: 'terminal' as const,
+        running: true,
+        sessionStartedAt: findAgent(conversationId)?.sessionStartedAt,
+        size: terminal.size,
+      });
     },
 
     output: ({ conversationId }) => terminalFor(conversationId).log,
-
-    sendInput: ({ conversationId, data }) => {
-      if (!findAgent(conversationId)) return err(notFound(conversationId));
-      terminalFor(conversationId).input(data);
-      return ok<void>();
-    },
 
     resize: ({ conversationId, cols, rows }) => {
       if (!findAgent(conversationId)) return err(notFound(conversationId));
@@ -923,24 +977,32 @@ const server = createServer((request, response) => {
     if (route === 'POST /api/signout') {
       const cookie = request.headers.cookie ?? '';
       const token = new RegExp(`(?:^|;\\s*)${COOKIE}=([^;]+)`).exec(cookie)?.[1];
+      const device = deviceOf(request);
+      if (device) {
+        controllers.delete(device.id);
+        for (const [transport, id] of sockets) {
+          if (id === device.id) transport.close?.();
+        }
+      }
       if (token) devices.delete(token);
       response.writeHead(204, { 'Set-Cookie': `${COOKIE}=; Path=/; HttpOnly; Max-Age=0` }).end();
       return;
     }
     if (route === 'POST /dev/drop') {
-      for (const socket of [...sockets]) socket.close?.();
+      for (const socket of sockets.keys()) socket.close?.();
       json(response, 200, { dropped: true });
       return;
     }
     if (route === 'POST /dev/pause') {
       pausedUntil = Date.now() + Number(url.searchParams.get('ms') ?? 4000);
-      for (const socket of [...sockets]) socket.close?.();
+      for (const socket of sockets.keys()) socket.close?.();
       json(response, 200, { pausedUntil });
       return;
     }
     if (route === 'POST /dev/revoke') {
       devices.clear();
-      for (const socket of [...sockets]) socket.close?.();
+      controllers.clear();
+      for (const socket of sockets.keys()) socket.close?.();
       json(response, 200, { revoked: true });
       return;
     }
@@ -985,12 +1047,20 @@ server.on('upgrade', (request, socket, head) => {
     socket.end('HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n');
     return;
   }
-  if (url.pathname !== '/wire' || !isWebSocketUpgrade(request) || !deviceOf(request)) {
+  const device = deviceOf(request);
+  if (url.pathname !== '/wire' || !isWebSocketUpgrade(request) || !device) {
     socket.end('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n');
     return;
   }
   const transport = acceptWebSocket(request, socket, head);
-  sockets.add(transport);
+  sockets.set(transport, device.id);
+  let controller = controllers.get(device.id);
+  if (!controller) {
+    controller = createController(remoteDeviceWireContract, {
+      remote: forDevice(() => controllers.has(device.id)),
+    });
+    controllers.set(device.id, controller);
+  }
   const stop = serve(transport, controller);
   transport.onDisconnect(() => {
     sockets.delete(transport);
@@ -999,6 +1069,8 @@ server.on('upgrade', (request, socket, head) => {
 });
 
 server.listen(PORT, '127.0.0.1', () => {
-  console.log(`Fake Maestro host on http://127.0.0.1:${PORT}  (pairing code: ABCD-EFGH)`);
+  const address = server.address();
+  if (!address || typeof address === 'string') throw new Error('Expected a TCP listener');
+  console.log(`Fake Maestro host on http://127.0.0.1:${address.port}  (pairing code: ABCD-EFGH)`);
   if (SERVE_STATIC) console.log(`Serving the production build from ${STATIC_ROOT}`);
 });

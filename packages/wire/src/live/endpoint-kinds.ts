@@ -16,6 +16,7 @@ import {
   type MutationCallOptions,
 } from '../api/client';
 import type { Connection } from '../api/connect';
+import type { CallMeta } from '../api/controller';
 import type {
   EventStreamEndpointDef,
   EventStreamEvent,
@@ -182,12 +183,12 @@ function bindLiveJob(
         },
       ],
       procedures: [
-        { path: `${fullPath}.start`, handler: (input) => impl.start(input as never) },
+        { path: `${fullPath}.start`, handler: (input, meta) => impl.start(input as never, meta) },
         {
           path: `${fullPath}.cancel`,
-          handler: async (input) => {
+          handler: async (input, meta) => {
             const parsed = jobKeySchema.parse(input);
-            await impl.cancel(parsed.jobId);
+            await impl.cancel(parsed.jobId, meta);
             return undefined;
           },
         },
@@ -206,8 +207,8 @@ function bindLiveJob(
       procedures: [
         {
           path: `${fullPath}.start`,
-          handler: async (input) => {
-            const lease = await impl.start(input as never);
+          handler: async (input, meta) => {
+            const lease = await impl.start(input as never, meta);
             try {
               const job = await lease.ready();
               return { jobId: job.jobId };
@@ -218,9 +219,9 @@ function bindLiveJob(
         },
         {
           path: `${fullPath}.cancel`,
-          handler: async (input) => {
+          handler: async (input, meta) => {
             const parsed = jobKeySchema.parse(input);
-            await impl.cancel(parsed.jobId);
+            await impl.cancel(parsed.jobId, meta);
             return undefined;
           },
         },
@@ -265,9 +266,9 @@ function bindLiveModel(
     ),
     procedures: Object.keys(def.mutations).map((mutationName) => ({
       path: `${fullPath}.${mutationName}`,
-      handler: async (input: unknown) => {
+      handler: async (input: unknown, meta: CallMeta) => {
         const envelope = parseLiveModelMutationInput(input);
-        return await provider.runMutation(mutationName, envelope as never);
+        return await provider.runMutation(mutationName, envelope as never, meta);
       },
     })),
   };
@@ -309,7 +310,7 @@ function resolveLiveModelProvider(
       kind: 'liveModelProvider',
       contract: def,
       resolveState: (key, name) => entryImpl.state(key, name).asLiveSource(),
-      runMutation: (name, envelope) => entryImpl.mutate(name, envelope),
+      runMutation: (name, envelope, meta) => entryImpl.mutate(name, envelope, meta),
     };
   }
 
@@ -423,11 +424,11 @@ function createLiveJobClientHandle<Def extends LiveJobEndpointDef>(
   return {
     kind: 'liveJobClientHandle',
     def,
-    async start(input) {
-      return (await connection.call(`${path}.start`, input)) as { jobId: string };
+    async start(input, options) {
+      return (await connection.call(`${path}.start`, input, options)) as { jobId: string };
     },
-    async cancel(jobId) {
-      await connection.call(`${path}.cancel`, { jobId });
+    async cancel(jobId, options) {
+      await connection.call(`${path}.cancel`, { jobId }, options);
     },
     handle(jobId) {
       return createLiveClientHandle(connection, encodeTopic(def.id, { jobId }));
@@ -475,9 +476,10 @@ async function callMutationWithRetry(
     connection.call(path, addMutationId(input, mutationId), {
       signal: options.signal,
       timeoutMs: options.timeoutMs,
+      requireConnected: options.requireConnected,
     });
   const retry = options.retry;
-  if (!retry) return call();
+  if (!retry || options.requireConnected) return call();
   return await retryOperation(call, {
     signal: options.signal,
     schedule: retry.schedule,

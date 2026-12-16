@@ -103,6 +103,27 @@ describe('connection call deadline', () => {
 });
 
 describe('hold-until-deadline while disconnected', () => {
+  it('never holds an interactive call, including a disconnect discovered by post', async () => {
+    const transport = scriptedTransport({ reconnectCapable: true });
+    // The initial disconnect predated the logical connection.
+    transport.goDown();
+    const connection = connect(transport);
+    const send = () => connection.call('sendInput', 'enter', { requireConnected: true });
+    const offline = { code: 'DISCONNECTED', delivery: 'not-sent' };
+    await expect(send()).rejects.toMatchObject(offline);
+    transport.goUp();
+    const inFlight = send();
+    transport.goDown();
+    await expect(inFlight).rejects.toMatchObject({ code: 'DISCONNECTED', delivery: undefined });
+    await expect(send()).rejects.toMatchObject(offline);
+    const held = connection.call('refresh', {});
+    transport.goUp();
+    expect(transport.sent.map(callPath)).toEqual(['sendInput', 'refresh']);
+    transport.replyToLatestCall('done');
+    await expect(held).resolves.toBe('done');
+    connection.dispose();
+  });
+
   it('holds a call issued while disconnected and completes it after reconnect', async () => {
     const clock = createManualClock();
     const transport = scriptedTransport({ reconnectCapable: true });

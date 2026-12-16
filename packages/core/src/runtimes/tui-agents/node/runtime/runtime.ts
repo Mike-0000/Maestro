@@ -15,6 +15,7 @@ import type {
   TuiAgentDevServerList,
   TuiAgentStartInput,
   TuiInputError,
+  TuiInputGuard,
   TuiResumeOutcome,
   TuiResumeError,
   TuiSessionControlError,
@@ -104,6 +105,8 @@ type TuiAgentSession = {
   conversationId: string;
   output: LiveLogSource;
   pty: PtySession | null;
+  /** Only the next input to this process may submit this paste. */
+  pendingPaste?: string;
   config: TuiSessionConfig | null;
   provider: ResolvedTuiProvider | null;
 };
@@ -469,12 +472,35 @@ export class TuiAgentsRuntime {
     return ok(undefined);
   }
 
-  sendInput(conversationId: string, data: string): Result<void, TuiInputError> {
+  sendInput(
+    conversationId: string,
+    data: string,
+    guard?: TuiInputGuard
+  ): Result<void, TuiInputError> {
     const active = this.sessions.get(conversationId);
     if (!active?.pty) return err({ type: 'not-found', conversationId });
+    if (guard) {
+      const session = peek(this.sessionsList.states.list)[conversationId];
+      if (session?.status !== 'running' || session.startedAt !== guard.sessionStartedAt) {
+        return err({ type: 'not-found', conversationId });
+      }
+      if (guard.promptId) {
+        const agent = this.agentStates.current(conversationId);
+        if (
+          (agent?.status === 'awaiting-input' && agent.notificationType !== 'idle_prompt') ||
+          (data === '\r' && active.pendingPaste !== guard.promptId)
+        ) {
+          return err({ type: 'not-found', conversationId });
+        }
+      }
+    }
+    active.pendingPaste = data === '\r' ? undefined : guard?.promptId;
     active.pty.write(data);
     this.lifecycle.recordInput(conversationId);
-    this.agentStates.markInputSubmitted(conversationId, active.provider, data);
+    // Embedded returns inside bracketed paste aren't submissions.
+    if (!guard?.promptId || data === '\r') {
+      this.agentStates.markInputSubmitted(conversationId, active.provider, data);
+    }
     return ok(undefined);
   }
 
@@ -489,7 +515,7 @@ export class TuiAgentsRuntime {
 
   outputLog(key: { conversationId: string }): LiveSource {
     return {
-      snapshot: async () => this.outputFor(key.conversationId).source.snapshot(),
+      snapshot: (cursor) => this.outputFor(key.conversationId).source.snapshot(cursor),
       subscribe: (cb) => {
         const log = this.outputFor(key.conversationId);
         log.subscribers++;
@@ -728,6 +754,7 @@ export class TuiAgentsRuntime {
     }
 
     session.pty = pty;
+    session.pendingPaste = undefined;
     // A viewer resize that landed while the process was being created was only recorded.
     const currentSize = this.sizeFor(config.input);
     if (currentSize.cols !== spawnSize.cols || currentSize.rows !== spawnSize.rows) {
@@ -999,7 +1026,7 @@ export class TuiAgentsRuntime {
 
   private syncSessionState(state: TuiSessionState): void {
     const activity = this.lifecycle.activity(state.conversationId);
-    const next: TuiSessionState = { ...state };
+    const next: TuiSessionState = { ...state, guardedInput: true };
     if (activity.lastInputAt !== null) {
       next.lastInputAt = activity.lastInputAt;
     }

@@ -110,11 +110,15 @@ describe('createTerminalsWireController', () => {
     });
 
     await expect(
-      controller.call('sendInput', {
-        workspaceId: identity.workspaceId,
-        terminalId: 'pty:project-1:task-1:terminal-1',
-        data: 'echo ready\r',
-      })
+      controller.call(
+        'sendInput',
+        {
+          workspaceId: identity.workspaceId,
+          terminalId: 'pty:project-1:task-1:terminal-1',
+          data: 'echo ready\r',
+        },
+        { requireConnected: true }
+      )
     ).resolves.toEqual(ok(undefined));
 
     expect(sendInput).toHaveBeenCalledWith(
@@ -125,7 +129,7 @@ describe('createTerminalsWireController', () => {
         },
         data: 'echo ready\r',
       },
-      {}
+      { requireConnected: true }
     );
     expect(client).toHaveBeenCalledOnce();
   });

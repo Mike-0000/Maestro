@@ -1,6 +1,5 @@
 import type { Result } from '@emdash/shared';
 import type { Scope } from '@emdash/shared/concurrency';
-import type { EventStreamHost } from '@emdash/wire/live';
 import { createController, type Controller } from '@emdash/wire/rpc';
 import { expose, type Readable } from '@emdash/wire/state';
 import {
@@ -29,7 +28,6 @@ export type RemoteAccessOperations = {
   setTrigger(trigger: RemoteAccessTrigger): Promise<Result<void, RemoteAccessError>>;
   removeTrigger(name: string): Promise<void>;
   publishConductorState(snapshot: RemoteConductorSnapshot): void;
-  readonly conductorCommands: EventStreamHost<typeof remoteAccessContract.conductorCommands>;
   getTailscale(): Promise<RemoteAccessTailscale>;
   setTailscaleServe(enabled: boolean): Promise<Result<RemoteAccessTailscale, RemoteAccessError>>;
   setOwnerAccess(patch: RemoteAccessOwnerSettingsPatch): Promise<Result<void, RemoteAccessError>>;
@@ -51,7 +49,6 @@ export function createRemoteAccessWireController(
     setTrigger: (trigger) => operations.setTrigger(trigger),
     removeTrigger: ({ name }) => operations.removeTrigger(name),
     publishConductorState: (snapshot) => operations.publishConductorState(snapshot),
-    conductorCommands: operations.conductorCommands,
     getTailscale: () => operations.getTailscale(),
     setTailscaleServe: ({ enabled }) => operations.setTailscaleServe(enabled),
     setOwnerAccess: (patch) => operations.setOwnerAccess(patch),

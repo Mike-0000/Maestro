@@ -1,8 +1,7 @@
 import { Button, Spinner } from '@emdash/ui/react/primitives';
-import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import type { ClientSessionStatus } from '../api/client-session-contract';
 import { BlockedPanel } from './blocked-panel';
-import { AttemptLine } from './client-gate';
 import { attemptLabel, hostLabel, RECONNECT_GRACE_MS } from './client-session-format';
 import {
   getClientSessionStore,
@@ -14,23 +13,47 @@ import { QuitAction, StatePanel, useSessionAction } from './state-panel';
 
 export type ConnectionOverlayProps = {
   session?: ClientSession;
-  /** Window controls for a frameless window, kept reachable above the scrim. */
   windowChrome?: ReactNode;
-  /** How long a dropped link stays a quiet banner before the window is blocked. */
+  /** How long before the status adds stale-data details. It never takes focus on a drop. */
   graceMs?: number;
-  /** Tests only: the client's own updater. */
   getUpdatesClient?: () => Promise<ClientUpdatesPort>;
 };
 
 const FOCUSABLE =
   'button:not([disabled]), input:not([disabled]), [href], [tabindex]:not([tabindex="-1"])';
+const LOCAL =
+  '[data-client-local], [data-connection-overlay], [data-client-connection-pill], [data-slot="dialog-content"]:has([data-client-local])';
+const ACTION = [
+  '[data-tone="destructive"]',
+  '[data-variant="destructive"]',
+  '[data-slot="permission-band"] button',
+  '[data-slot="queued-prompts-band"] button',
+  'button[aria-label="Send"]',
+  'button[aria-label="Send message"]',
+  'button[aria-label="Queue message"]',
+].join(', ');
+const PROMPT = '.ProseMirror, textarea[aria-label="Message the conductor"]';
 
 /**
- * The link's state over the running app, in client mode only. A drop starts as a quiet banner,
- * because most drops heal within seconds. After the grace period the window is blocked with a
- * dialog over the scrim: calls to the host would only queue, so the app behind it must not look
- * usable. The work itself is untouched; agents keep running on the host.
+ * Prevent optimistic actions (especially clearing a draft on submit) before the app sees them.
+ * The network hop independently rejects writes, including non-DOM calls and a racing disconnect.
+ * Keep native editing, selection, scrolling, copy and local navigation available.
  */
+function guardStaleInput(event: Event): void {
+  const target = event.target instanceof Element ? event.target : null;
+  if (target?.closest(LOCAL)) return;
+  if (event instanceof KeyboardEvent) {
+    if (event.isComposing || (event.key !== 'Enter' && event.key !== ' ')) return;
+    const submit = event.key === 'Enter' && !event.shiftKey && target?.closest(PROMPT);
+    if (!submit && !target?.closest(ACTION)) return;
+  } else if (!target?.closest(ACTION)) {
+    return;
+  }
+  event.preventDefault();
+  event.stopImmediatePropagation();
+}
+
+/** Only a refusal or removal locks the workspace. Retrying it must not reveal private content. */
 export function ConnectionOverlay({
   session = getClientSessionStore(),
   windowChrome,
@@ -39,95 +62,78 @@ export function ConnectionOverlay({
 }: ConnectionOverlayProps) {
   const { status } = useClientSession(session);
   const phase = status?.phase;
-  const down = phase !== undefined && phase !== 'connected';
   const linking = phase === 'connecting' || phase === 'reconnecting';
-  const pastGrace = usePastGrace(down, graceMs);
-  const blocking = down && (!linking || pastGrace);
-
-  const card = useRef<HTMLDivElement>(null);
-  const blockingRef = useRef(blocking);
-  blockingRef.current = blocking;
+  const refused = phase === 'blocked' || phase === 'unpaired';
+  const [locked, setLocked] = useState(false);
+  const blocking = refused || (linking && locked);
+  const card = useRef<HTMLDialogElement>(null);
   const titleId = useId();
   const descriptionId = useId();
 
-  // Registered once, before the workspace mounts its own window listeners, so that while the
-  // window is blocked no app shortcut fires and Tab stays inside the dialog.
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
+  useLayoutEffect(() => {
+    if (!linking) setLocked(refused);
+  }, [linking, refused]);
+
+  // Installed before workspace shortcuts. Read the store at dispatch, not the last render.
+  useLayoutEffect(() => {
+    const controller = new AbortController();
+    const guard = (event: Event) => {
+      const current = session.getSnapshot().status?.phase;
+      if (!current || current === 'connected') return;
       const dialog = card.current;
-      if (!blockingRef.current || !dialog) return;
+      if (!dialog) {
+        guardStaleInput(event);
+        return;
+      }
+      if (!(event instanceof KeyboardEvent)) return;
       event.stopImmediatePropagation();
-      const inside = event.target instanceof Node && dialog.contains(event.target);
-      if (event.key !== 'Tab') {
-        if (!inside) event.preventDefault();
-        return;
-      }
-      const focusable = [...dialog.querySelectorAll<HTMLElement>(FOCUSABLE)];
-      if (focusable.length === 0) {
+      if (event.type !== 'keydown' || event.key !== 'Tab') return;
+      const controls = dialog.querySelectorAll<HTMLElement>(FOCUSABLE);
+      const first = controls[0];
+      const last = controls[controls.length - 1];
+      if (document.activeElement === (event.shiftKey ? first : last)) {
         event.preventDefault();
-        dialog.focus();
-        return;
-      }
-      const first = focusable[0]!;
-      const last = focusable[focusable.length - 1]!;
-      const active = document.activeElement;
-      if (!inside || (event.shiftKey && active === first) || (!event.shiftKey && active === last)) {
-        event.preventDefault();
-        (event.shiftKey ? last : first).focus();
+        (event.shiftKey ? last : first)?.focus();
       }
     };
-    window.addEventListener('keydown', onKeyDown, true);
-    return () => window.removeEventListener('keydown', onKeyDown, true);
-  }, []);
+    for (const name of ['keydown', 'pointerdown', 'mousedown', 'click']) {
+      window.addEventListener(name, guard, { capture: true, signal: controller.signal });
+    }
+    return () => controller.abort();
+  }, [session]);
 
-  // Focus moves into the dialog while it blocks and returns to where it was afterwards.
-  useEffect(() => {
-    if (!blocking) return;
-    const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    card.current?.focus();
+  useLayoutEffect(() => {
+    const dialog = card.current;
+    if (!dialog || !blocking) return;
+    // Native modal inertness also covers portalled menus and dialogs from before the refusal.
+    const previous = document.activeElement;
+    dialog.showModal();
     return () => {
-      if (previous?.isConnected) previous.focus();
+      dialog.close();
+      // React can remove the dialog before close(), losing native focus restoration.
+      if (previous instanceof HTMLElement && previous.isConnected) {
+        previous.focus({ preventScroll: true });
+      }
     };
   }, [blocking]);
 
-  if (!status || !down) return null;
-
-  if (!blocking) {
-    return (
-      <div
-        role="status"
-        data-connection-overlay="banner"
-        // Level with the title bar, whose middle is empty: it covers no content and takes no clicks.
-        className="surface-elevated pointer-events-none fixed top-1.5 left-1/2 z-9990 flex h-7 max-w-[calc(100%-2rem)] -translate-x-1/2 items-center gap-2 rounded-md bg-(--em-surface) px-2.5 text-xs text-foreground shadow-md ring-1 ring-border-subtle motion-safe:animate-in motion-safe:duration-300 motion-safe:fade-in"
-      >
-        <Spinner size="sm" className="shrink-0 text-foreground-passive" />
-        <span className="truncate">Reconnecting to {hostLabel(status.host)}…</span>
-      </div>
-    );
-  }
+  if (!status || phase === 'connected') return null;
+  if (!blocking) return <ReconnectBanner session={session} status={status} graceMs={graceMs} />;
 
   return (
-    <div
+    <dialog
+      ref={card}
+      role="alertdialog"
       data-connection-overlay="blocking"
-      className="fixed inset-0 z-9990 flex items-center justify-center overflow-y-auto bg-overlay p-4 motion-safe:animate-in motion-safe:duration-300 motion-safe:fade-in"
+      aria-labelledby={titleId}
+      aria-describedby={descriptionId}
+      onCancel={(event) => event.preventDefault()}
+      className="fixed inset-0 m-0 h-full max-h-none w-full max-w-none items-center justify-center overflow-y-auto bg-background p-4 text-foreground open:flex"
     >
       {windowChrome}
-      <div
-        ref={card}
-        role="alertdialog"
-        aria-modal="true"
-        aria-labelledby={titleId}
-        aria-describedby={descriptionId}
-        tabIndex={-1}
-        className="surface-elevated my-auto w-full max-w-130 rounded-xl bg-(--em-surface) p-6 text-sm text-foreground shadow-xl ring-1 ring-border-subtle outline-none"
-      >
+      <div className="surface-elevated my-auto w-full max-w-130 rounded-xl bg-(--em-surface) p-6 text-sm ring-1 ring-border-subtle">
         {linking ? (
-          <ReconnectingPanel
-            session={session}
-            status={status}
-            titleId={titleId}
-            descriptionId={descriptionId}
-          />
+          <CheckingAccess session={session} titleId={titleId} descriptionId={descriptionId} />
         ) : phase === 'blocked' ? (
           <BlockedPanel
             session={session}
@@ -141,50 +147,69 @@ export function ConnectionOverlay({
           <UnpairedPanel session={session} titleId={titleId} descriptionId={descriptionId} />
         )}
       </div>
+    </dialog>
+  );
+}
+
+function ReconnectBanner({
+  session,
+  status,
+  graceMs,
+}: {
+  session: ClientSession;
+  status: ClientSessionStatus;
+  graceMs: number;
+}) {
+  const [stale, setStale] = useState(false);
+  const action = useSessionAction();
+  useEffect(() => {
+    const timer = setTimeout(() => setStale(true), graceMs);
+    return () => clearTimeout(timer);
+  }, [graceMs]);
+
+  return (
+    <div
+      data-connection-overlay="banner"
+      className="surface-elevated pointer-events-none fixed top-1.5 left-1/2 z-9990 flex min-h-7 max-w-[calc(100%-2rem)] -translate-x-1/2 items-center gap-2 rounded-md bg-(--em-surface) px-2.5 text-xs text-foreground ring-1 ring-border-subtle motion-safe:animate-in motion-safe:duration-300 motion-safe:fade-in"
+    >
+      <Spinner size="sm" className="shrink-0 text-foreground-passive" />
+      <span role="status" className="truncate">
+        {stale
+          ? 'Reconnecting · Showing last known state'
+          : `Reconnecting to ${hostLabel(status.host)}…`}
+      </span>
+      {stale && status.attempt > 0 ? (
+        <span className="hidden shrink-0 text-foreground-muted tabular-nums sm:inline">
+          {attemptLabel(status.attempt)}
+        </span>
+      ) : null}
+      {action.error ? <span role="alert">{action.error}</span> : null}
+      <Button
+        type="button"
+        variant="text"
+        size="xs"
+        className="pointer-events-auto shrink-0 [-webkit-app-region:no-drag]"
+        disabled={action.pending !== null}
+        onMouseDown={(event) => event.preventDefault()}
+        onClick={() => action.run('retry', () => session.retryNow())}
+      >
+        Retry now
+      </Button>
     </div>
   );
 }
 
-/** True once `active` has held for `graceMs` without a break. */
-function usePastGrace(active: boolean, graceMs: number): boolean {
-  const [past, setPast] = useState(false);
-  useEffect(() => {
-    if (!active) {
-      setPast(false);
-      return;
-    }
-    const timer = setTimeout(() => setPast(true), graceMs);
-    return () => clearTimeout(timer);
-  }, [active, graceMs]);
-  return active && past;
-}
+type LockedPanelProps = { session: ClientSession; titleId: string; descriptionId: string };
 
-function ReconnectingPanel({
-  session,
-  status,
-  titleId,
-  descriptionId,
-}: {
-  session: ClientSession;
-  status: ClientSessionStatus;
-  titleId: string;
-  descriptionId: string;
-}) {
+function CheckingAccess({ session, titleId, descriptionId }: LockedPanelProps) {
   const action = useSessionAction();
-  const retrying = action.pending === 'retry';
-  const attempt = attemptLabel(status.attempt);
   return (
     <StatePanel
       variant="dialog"
       titleId={titleId}
       descriptionId={descriptionId}
-      title={
-        <span className="flex items-center gap-2.5">
-          <Spinner size="sm" className="shrink-0 text-foreground-passive" />
-          <span role="status">Reconnecting to {hostLabel(status.host)}…</span>
-        </span>
-      }
-      description="The link to the host dropped. Your agents keep running there, and this window picks up where it was as soon as the link is back."
+      title="Checking access…"
+      description="The workspace stays locked until the host confirms access."
       error={action.error}
       primary={
         <Button
@@ -193,33 +218,15 @@ function ReconnectingPanel({
           disabled={action.pending !== null}
           onClick={() => action.run('retry', () => session.retryNow())}
         >
-          {retrying ? <Spinner size="sm" /> : null}
           Retry now
         </Button>
       }
       secondary={<QuitAction session={session} disabled={action.pending !== null} />}
-    >
-      {attempt !== null || status.lastError !== null ? (
-        <AttemptLine
-          className="text-xs break-words text-foreground-muted"
-          attempt={attempt}
-          lastError={status.lastError}
-        />
-      ) : null}
-    </StatePanel>
+    />
   );
 }
 
-/** The stored host is gone while the app was open; only a restart leads back to pairing. */
-function UnpairedPanel({
-  session,
-  titleId,
-  descriptionId,
-}: {
-  session: ClientSession;
-  titleId: string;
-  descriptionId: string;
-}) {
+function UnpairedPanel({ session, titleId, descriptionId }: LockedPanelProps) {
   const action = useSessionAction();
   return (
     <StatePanel

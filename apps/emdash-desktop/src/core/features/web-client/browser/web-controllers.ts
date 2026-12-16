@@ -10,6 +10,7 @@ import {
   type Controller,
 } from '@emdash/wire/rpc';
 import { browserContract } from '@core/features/browser/api/contract';
+import { guardOwnerControllers } from '@core/features/client-mode/api/owner-connection';
 import { ownerHostWireContract } from '@core/features/client-mode/api/owner-contract';
 import { clientProfilesContract } from '@core/features/client-profiles/api/contract';
 import { devPerfContract } from '@core/features/dev-perf/api';
@@ -50,6 +51,7 @@ export function queuedWebHostClient(ready: () => Promise<WebHostClient>): WebHos
 
 export type WebControllerDeps = {
   host: WebHostClient;
+  attached(): boolean;
   /** The host's app version, once attached. */
   appVersion(): string;
   /** Opens a URL in a new browser tab. */
@@ -99,6 +101,7 @@ export function buildWebControllers(
     if (!controller) throw new Error(`The web client has no controller for '${domain}'`);
     controllers[domain] = controller;
   }
+  guardOwnerControllers(controllers, deps.attached);
   for (const [domain, controller] of Object.entries(extra)) {
     if (controllers[domain]) throw new Error(`Web client domain '${domain}' is already registered`);
     controllers[domain] = controller;

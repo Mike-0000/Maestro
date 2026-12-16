@@ -22,6 +22,13 @@ const FAILURE_TEXT: Record<PairFailure, string> = {
 
 const DEVICE_NAME_MAX = 60;
 
+const PAIRING_HINTS = {
+  expired: 'This device is no longer paired. Enter a new code from Maestro to reconnect.',
+  changed:
+    'The pairing changed. To revoke the previous device, remove it on the original computer under Settings → Remote access.',
+  'signed-out': 'Signed out. To reconnect, enter a new pairing code from Maestro.',
+};
+
 export const PairingScreen = observer(function PairingScreen() {
   const app = useApp();
   const [code, setCode] = useState('');
@@ -54,6 +61,29 @@ export const PairingScreen = observer(function PairingScreen() {
     void submit(code);
   };
 
+  const reason = app.unpairedReason;
+  const signingOut = reason === 'signing-out';
+  if (signingOut || reason === 'pending') {
+    return (
+      <main className="pt-safe pb-safe flex h-full w-full flex-col items-center justify-center px-8 text-center">
+        <BrandMark size={48} />
+        <h1 className="text-hero mt-6 text-foreground" role="status">
+          {signingOut ? 'Signing out…' : 'Sign-out not confirmed'}
+        </h1>
+        <p className="text-body mt-3 max-w-xs text-balance text-foreground-muted">
+          {signingOut
+            ? 'Checking with your computer.'
+            : 'The workspace is closed here, but this device may still be paired. Retry when connected or remove it in Maestro under Settings → Remote access.'}
+        </p>
+        {!signingOut ? (
+          <Button className="mt-6" onClick={() => void app.signOut()}>
+            Retry sign-out
+          </Button>
+        ) : null}
+      </main>
+    );
+  }
+
   return (
     <main className="scroll-area pt-safe pb-safe flex h-full w-full flex-col items-center px-6">
       <form
@@ -66,7 +96,9 @@ export const PairingScreen = observer(function PairingScreen() {
           Connect to {app.session?.hostName ?? 'your computer'}
         </h1>
         <p className="text-body mt-3 text-center text-balance text-foreground-muted">
-          Enter the pairing code shown in Maestro on your computer.
+          {reason
+            ? PAIRING_HINTS[reason]
+            : 'Enter the pairing code shown in Maestro on your computer.'}
         </p>
 
         <CodeField

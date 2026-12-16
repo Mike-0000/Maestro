@@ -56,6 +56,11 @@ export function createDesktopWireController(): Controller {
 function createLazyRoutingController(): Controller {
   return {
     async call(path, input, meta) {
+      if (!registeredControllers && meta?.requireConnected) {
+        throw new WireError('DISCONNECTED', 'Desktop controllers are not ready', {
+          delivery: 'not-sent',
+        });
+      }
       const controllers = registeredControllers ?? (await controllersPromise);
       const routed = route(path, controllers);
       return await routed.controller.call(routed.path, input, meta);
@@ -91,8 +96,8 @@ function deferredLiveSource(topic: string): LiveSource {
   });
   resolved.catch(() => {});
   return {
-    async snapshot() {
-      return await (await resolved).snapshot();
+    async snapshot(cursor) {
+      return await (await resolved).snapshot(cursor);
     },
     async subscribe(cb, options) {
       return await (await resolved).subscribe(cb, options);

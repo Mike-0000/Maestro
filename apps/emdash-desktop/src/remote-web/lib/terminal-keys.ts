@@ -67,7 +67,3 @@ export function encodePastedText(
   if (!body) return '';
   return modes.bracketedPaste ? `${ESC}[200~${body}${ESC}[201~` : body;
 }
-
-/** Pause between pasting a prompt and pressing Enter, so the program sees two separate events. */
-export const SUBMIT_DELAY_MS = 80;
-export const SUBMIT_SEQUENCE = '\r';

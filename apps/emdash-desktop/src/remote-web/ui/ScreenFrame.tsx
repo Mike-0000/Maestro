@@ -3,7 +3,7 @@ import { ChevronLeft } from 'lucide-react';
 import { observer } from 'mobx-react-lite';
 import type { ReactNode } from 'react';
 import { useApp, useRouter } from './app-context';
-import { ReconnectingBar } from './ConnectionStatus';
+import { ConnectionStatus } from './ConnectionStatus';
 import { IconButton, TextAction } from './controls';
 import { cx, useIsWide } from './hooks';
 import { agentMark, agentStatusLabel, agentTone, StateMark, TONE_TEXT } from './StatusIndicator';
@@ -48,7 +48,9 @@ export const ScreenFrame = observer(function ScreenFrame({
           )}
           <div className="min-w-0 flex-1">
             <h1 className="text-heading truncate font-semibold text-foreground">{title}</h1>
-            {agent ? (
+            {app.linkStatus !== 'online' || app.slow ? (
+              <ConnectionStatus className="text-caption flex text-foreground-muted" />
+            ) : agent ? (
               <p className="text-caption flex min-w-0 items-center gap-1.5 text-foreground-passive">
                 <StateMark state={agentMark(agent)} className="-mr-0.5 size-3" />
                 <span className={cx('shrink-0', TONE_TEXT[agentTone(agent)])}>
@@ -64,7 +66,6 @@ export const ScreenFrame = observer(function ScreenFrame({
           </div>
           {actions}
         </div>
-        {wide ? null : <ReconnectingBar />}
       </header>
       <div className="flex min-h-0 flex-1 flex-col">{children}</div>
     </section>

@@ -1,4 +1,11 @@
-import { defineContract, fallible, liveLog, liveModel, liveState } from '@emdash/wire/rpc';
+import {
+  defineContract,
+  fallible,
+  liveLog,
+  liveModel,
+  liveState,
+  procedure,
+} from '@emdash/wire/rpc';
 import { z } from 'zod';
 import {
   remoteAdoptConversationInputSchema,
@@ -6,6 +13,7 @@ import {
   remoteOpenAgentResultSchema,
   remoteOverviewSchema,
   remoteStartAgentInputSchema,
+  remoteSubmitPromptInputSchema,
   remoteTerminalSizeSchema,
 } from './schemas';
 import { remoteVoiceContract } from './voice-contract';
@@ -19,6 +27,9 @@ const conversation = z.object({ conversationId: z.string() });
  * through it is an ordinary task in the host's window.
  */
 export const remoteControlContract = defineContract({
+  /** Checks the authenticated Wire path without fetching the overview or touching a runtime. */
+  ping: procedure({ input: z.void(), output: z.void() }),
+
   /** Every project and agent on the host, kept current. */
   overview: liveModel({
     key: z.void().optional(),
@@ -39,7 +50,11 @@ export const remoteControlContract = defineContract({
    * so its output can be followed. `size` is used only when the session has to be started.
    */
   openAgent: fallible({
-    input: conversation.extend({ size: remoteTerminalSizeSchema.optional() }),
+    input: conversation.extend({
+      size: remoteTerminalSizeSchema.optional(),
+      /** Reconnect may inspect a running terminal, never resurrect a stopped one. */
+      runningOnly: z.boolean().optional(),
+    }),
     data: remoteOpenAgentResultSchema,
     error: remoteControlErrorSchema,
   }),
@@ -49,7 +64,18 @@ export const remoteControlContract = defineContract({
 
   /** Writes raw bytes to a terminal agent's input. */
   sendInput: fallible({
-    input: conversation.extend({ data: z.string().max(1_000_000) }),
+    input: conversation.extend({
+      data: z.string().max(1_000_000),
+      bootId: z.string().uuid().optional(),
+      sessionStartedAt: z.number().int().optional(),
+    }),
+    data: z.void(),
+    error: remoteControlErrorSchema,
+  }),
+
+  /** One retry-safe, ordered paste and delayed Enter into exactly the observed session. */
+  submitPrompt: fallible({
+    input: remoteSubmitPromptInputSchema,
     data: z.void(),
     error: remoteControlErrorSchema,
   }),

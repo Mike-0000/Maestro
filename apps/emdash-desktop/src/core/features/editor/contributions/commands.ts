@@ -5,6 +5,7 @@ const fileTreeKeybindingOptions = { ignoreWhenTextInputFocused: true } as const;
 
 export const fileTreeRenameCommand = defineCommand({
   id: 'editor.fileTree.rename',
+  requiresHost: true,
   title: 'Rename File Tree Item',
   description: 'Rename the selected file tree item',
   category: 'Files',
@@ -32,6 +33,7 @@ export const fileTreeCopyCommand = defineCommand({
 
 export const fileTreePasteCommand = defineCommand({
   id: 'editor.fileTree.paste',
+  requiresHost: true,
   title: 'Paste File Tree Items',
   description: 'Paste cut or copied file tree items',
   category: 'Files',
@@ -41,6 +43,7 @@ export const fileTreePasteCommand = defineCommand({
 
 export const fileTreeDeleteCommand = defineCommand({
   id: 'editor.fileTree.delete',
+  requiresHost: true,
   title: 'Delete File Tree Items',
   description: 'Delete the selected file tree items',
   category: 'Files',

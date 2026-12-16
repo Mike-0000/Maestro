@@ -3,6 +3,7 @@ import { keybinding } from '@core/primitives/keybindings/api';
 
 export const newConversationCommand = defineCommand({
   id: 'task.newConversation',
+  requiresHost: true,
   title: 'New Conversation',
   description: 'Create a new conversation in the current task',
   category: 'Conversations',
@@ -12,6 +13,7 @@ export const newConversationCommand = defineCommand({
 
 export const newConversationSplitRightCommand = defineCommand({
   id: 'task.newConversationSplitRight',
+  requiresHost: true,
   title: 'New Conversation in Right Split',
   description: 'Create a new conversation in a split pane to the right',
   category: 'Conversations',
@@ -85,6 +87,7 @@ export const toggleRightSidebarCommand = defineCommand({
 
 export const newTerminalCommand = defineCommand({
   id: 'task.newTerminal',
+  requiresHost: true,
   title: 'New Terminal',
   description: 'Create a new terminal session',
   category: 'Terminals',
@@ -184,6 +187,7 @@ export const pinTaskCommand = defineCommand({
 
 export const archiveTaskCommand = defineCommand({
   id: 'task.archive',
+  requiresHost: true,
   title: 'Archive Task',
   description: 'Archive the current task',
   category: 'Task',
@@ -225,6 +229,7 @@ export const previousTaskCommand = defineCommand({
 
 export const deleteSelectedTasksCommand = defineCommand({
   id: 'task.deleteSelected',
+  requiresHost: true,
   title: 'Delete Selected Tasks',
   description: 'Delete the selected tasks',
   category: 'Task',

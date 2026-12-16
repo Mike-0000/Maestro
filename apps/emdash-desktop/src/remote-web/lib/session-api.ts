@@ -2,17 +2,26 @@ import { z } from 'zod';
 
 // The host's HTTP surface, same origin as the page. Everything else travels over Wire.
 
-const sessionSchema = z.object({
-  authenticated: z.boolean(),
-  hostId: z.string(),
-  hostName: z.string(),
-  device: z.object({ id: z.string(), name: z.string() }).optional(),
-});
+export const sessionSchema = z
+  .object({
+    authenticated: z.boolean(),
+    hostId: z.string().min(1),
+    hostName: z.string(),
+    device: z.object({ id: z.string().min(1), name: z.string() }).optional(),
+  })
+  .refine((session) => session.authenticated === Boolean(session.device));
 export type SessionInfo = z.infer<typeof sessionSchema>;
 
+/** Stable across reconnects, but never shared by two pairings, even on the same origin. */
+export function deviceKeyOf(session: SessionInfo | null): string | null {
+  return session?.authenticated && session.device
+    ? JSON.stringify([session.hostId, session.device.id])
+    : null;
+}
+
 const pairedSchema = z.object({
-  deviceId: z.string(),
-  hostId: z.string(),
+  deviceId: z.string().min(1),
+  hostId: z.string().min(1),
   hostName: z.string(),
 });
 
@@ -30,6 +39,7 @@ function request(path: string, init: RequestInit = {}): Promise<Response> {
     ...init,
     credentials: 'same-origin',
     cache: 'no-store',
+    redirect: 'error',
     signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     headers,
   });
@@ -62,11 +72,11 @@ export async function pairDevice(code: string, deviceName: string): Promise<Pair
   return { ok: true, ...parsed.data };
 }
 
-/** Clears the cookie and revokes this device on the host. Best effort: it may be offline. */
+/** A login page, proxy error or lost response is not confirmation of revocation. */
 export async function signOut(): Promise<boolean> {
   try {
     const response = await request('/api/signout', { method: 'POST' });
-    return response.ok;
+    return response.status === 204;
   } catch {
     return false;
   }

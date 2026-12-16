@@ -1,6 +1,11 @@
 import { type Terminal } from '@xterm/xterm';
 import { reaction } from 'mobx';
 import { useCallback, useEffect, useRef } from 'react';
+import { observeClientConnected } from '@core/features/client-mode/api/browser/observe-client-connected';
+import {
+  getProjectHostAccess,
+  getProjectSshConnectionId,
+} from '@core/features/projects/api/browser/stores/project-selectors';
 import { noteDeveloperInput } from '@core/features/terminals/api/browser/pty/developer-typing';
 import type { FrontendPty, SessionTheme } from '@core/features/terminals/api/browser/pty/pty';
 import { TERMINAL_PADDING_PX } from '@core/features/terminals/api/browser/pty/pty';
@@ -8,11 +13,14 @@ import { measureDimensions } from '@core/features/terminals/api/browser/pty/pty-
 import { buildTerminalFontFamily } from '@core/features/terminals/api/browser/pty/terminal-font';
 import { getCellMetrics } from '@core/features/terminals/api/browser/pty/xterm-cell-metrics';
 import { usePaneSizingContext } from '@core/features/terminals/contributions/browser/pty/pane-sizing-context';
+import { isClientMode } from '@core/primitives/client-mode/browser/client-mode';
 import { getHostClient } from '@core/primitives/desktop-host/browser/host-client';
 import { log } from '@core/primitives/logging/browser/logger';
+import { parsePtySessionId } from '@core/primitives/pty/api/pty-session-id';
 import { TERMINAL_FONT_SIZE_DEFAULT } from '@core/primitives/terminals/api';
 import type { AppSettings } from '@core/services/settings/api';
 import { getAppSettingsClient } from '@core/services/settings/api/client';
+import { attachTerminalEcho } from '../../../../../shared/browser/terminal-echo';
 import { isRealTaskInput, SubmittedInputBuffer } from './pty-input-buffer';
 import {
   CTRL_J_ASCII,
@@ -671,6 +679,38 @@ export function usePty(
     };
     // oxlint-disable-next-line react/exhaustive-deps
   }, [sessionId, pty]); // Re-run only when the session changes
+
+  // Only a mounted, writable remote agent pane can predict. Never attach to a shell,
+  // a login terminal, a read-only mirror or a local agent. A new host must prove echo anew.
+  useEffect(() => {
+    if (inputContext !== 'agent' || readOnly) return;
+    const id = parsePtySessionId(sessionId);
+    if (!id) return;
+    let detach: (() => void) | undefined;
+    const stop = reaction(
+      () => {
+        if (!isClientMode() && !getProjectSshConnectionId(id.projectId)) return;
+        const state = getProjectHostAccess(id.projectId)?.state;
+        return state?.kind === 'ready' ? state.hostGeneration : undefined;
+      },
+      (generation) => {
+        detach?.();
+        detach = undefined;
+        if (generation === undefined) return;
+        const echo = attachTerminalEcho(pty.terminal);
+        const unsubscribe = observeClientConnected(echo.setConnected);
+        detach = () => {
+          unsubscribe();
+          echo.dispose();
+        };
+      },
+      { fireImmediately: true }
+    );
+    return () => {
+      stop();
+      detach?.();
+    };
+  }, [inputContext, pty, readOnly, sessionId]);
 
   // ── Theme update (after initial mount) ──────────────────────────────────────
   useEffect(() => {

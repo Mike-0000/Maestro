@@ -7,6 +7,7 @@ import {
   type RetrySchedule,
 } from '@emdash/shared/scheduling';
 import { WireError, type WireMessage, type WireTransport } from '../protocol';
+import { isStructuredCloneError } from '../structured-clone';
 
 export type ReconnectingTransportOptions = {
   backoffMs?: number[];
@@ -145,18 +146,21 @@ export function reconnectingTransport(
     inner = next;
     cleanupInner.push(
       next.onMessage((message) => {
+        if (inner !== next) return;
         for (const listener of messageListeners) listener(message);
       })
     );
-    cleanupInner.push(
-      next.onDisconnect(() => {
-        if (inner !== next) return;
-        inner = null;
-        resetReadiness();
-        for (const listener of disconnectListeners) listener();
-        if (!closed) void reconnect();
-      })
-    );
+    cleanupInner.push(next.onDisconnect(() => disconnect(next)));
+  }
+
+  function disconnect(current: WireTransport): void {
+    if (inner !== current) return;
+    inner = null;
+    resetReadiness();
+    for (const cleanup of cleanupInner.splice(0)) cleanup();
+    current.close?.();
+    for (const listener of disconnectListeners) listener();
+    if (!closed) void reconnect();
   }
 
   function notifyReconnect(): void {
@@ -176,7 +180,7 @@ export function reconnectingTransport(
   }
 
   return {
-    post(message) {
+    post(message, orderedTopic) {
       if (closed) throw new WireError('DISCONNECTED', 'Reconnecting transport closed');
       if (terminal) {
         throw new WireError('DISCONNECTED', 'Reconnecting transport failed permanently', {
@@ -189,14 +193,9 @@ export function reconnectingTransport(
         throw new WireError('DISCONNECTED', 'Reconnecting transport is not connected');
       }
       try {
-        current.post(message);
+        current.post(message, orderedTopic);
       } catch (error) {
-        if (inner === current) {
-          inner = null;
-          resetReadiness();
-          for (const listener of disconnectListeners) listener();
-          if (!closed) void reconnect();
-        }
+        if (!isStructuredCloneError(error)) disconnect(current);
         throw error;
       }
     },

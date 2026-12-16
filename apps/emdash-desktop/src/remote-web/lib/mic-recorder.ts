@@ -1,11 +1,4 @@
-import {
-  concatFloat32,
-  createDownsampler,
-  encodeWav,
-  pcm16Bytes,
-  rms,
-  STT_SAMPLE_RATE,
-} from './audio-codec';
+import { concatBytes, createDownsampler, pcm16Bytes, rms, STT_SAMPLE_RATE } from './audio-codec';
 
 /** Posts mono samples to the page in batches of about 40 ms. */
 const WORKLET_SOURCE = `
@@ -51,19 +44,14 @@ export class MicError extends Error {
   }
 }
 
-export type Recording = {
-  /** 16 kHz mono 16-bit PCM WAV. */
-  wav: Uint8Array<ArrayBuffer>;
-  durationMs: number;
-  /** Loudest chunk (RMS, 0..1); near zero means the microphone delivered silence. */
-  peak: number;
-};
-
 export type MicRecorderEvents = {
   /** RMS level (0..1) of each captured chunk and the time recorded so far. */
   onLevel(level: number, elapsedMs: number): void;
   /** Each chunk as 16 kHz PCM16 bytes, for live transcription. */
   onPcm(pcm: Uint8Array<ArrayBuffer>): void;
+  /** Disjoint PCM16 segments, including the tail when stop() is called. */
+  onSegment(pcm: Uint8Array<ArrayBuffer>, elapsedMs: number): void;
+  onInterrupted(): void;
 };
 
 type Graph = {
@@ -71,6 +59,7 @@ type Graph = {
   source: MediaStreamAudioSourceNode;
   tap: Tap;
   sink: GainNode;
+  listeners: AbortController;
 };
 
 type Tap = { node: AudioNode; detach(): void };
@@ -95,7 +84,9 @@ export function micBlocker(): MicErrorKind | null {
  */
 export class MicRecorder {
   private graph: Graph | null = null;
-  private chunks: Float32Array[] = [];
+  private chunks: Uint8Array[] = [];
+  private segmentSamples = 0;
+  private opening: MediaStream | null = null;
   private samples = 0;
   private peak = 0;
   /** Bumped by every open and release, so a slow `open` can tell it has been superseded. */
@@ -139,24 +130,31 @@ export class MicRecorder {
       return;
     }
 
+    this.opening = stream;
     try {
       const context = this.audio();
       if (context.state !== 'running') await context.resume();
+      if (generation !== this.generation) return;
       const downsampleChunk = createDownsampler(context.sampleRate, STT_SAMPLE_RATE);
       const onChunk = (chunk: Float32Array): void => {
         if (generation !== this.generation) return;
         const resampled = downsampleChunk(chunk);
         if (resampled.length === 0) return;
         const level = rms(resampled);
-        this.chunks.push(resampled);
+        const pcm = pcm16Bytes(resampled);
+        this.chunks.push(pcm);
         this.samples += resampled.length;
+        this.segmentSamples += resampled.length;
         this.peak = Math.max(this.peak, level);
-        this.events.onPcm(pcm16Bytes(resampled));
+        this.events.onPcm(pcm);
+        // Save the first quarter second promptly; after that, write just once a second.
+        const first = this.samples === this.segmentSamples;
+        if (this.segmentSamples >= STT_SAMPLE_RATE / (first ? 4 : 1)) this.flushSegment();
         this.events.onLevel(level, (this.samples / STT_SAMPLE_RATE) * 1000);
       };
       const tap = await this.createTap(context, onChunk);
       if (generation !== this.generation) {
-        abandon();
+        tap.detach();
         return;
       }
       const source = context.createMediaStreamSource(stream);
@@ -166,23 +164,45 @@ export class MicRecorder {
       source.connect(tap.node);
       tap.node.connect(sink);
       sink.connect(context.destination);
-      this.graph = { stream, source, tap, sink };
+      const listeners = new AbortController();
+      const { signal } = listeners;
+      this.graph = { stream, source, tap, sink, listeners };
+      const interrupted = (): void => this.events.onInterrupted();
+      const tracks = stream.getAudioTracks();
+      for (const track of tracks) {
+        track.addEventListener('ended', interrupted, { signal });
+        track.addEventListener('mute', interrupted, { signal });
+      }
+      const check = (): void => {
+        if (context.state !== 'running' || tracks.some((track) => track.readyState === 'ended')) {
+          interrupted();
+        }
+      };
+      context.addEventListener('statechange', check, { signal });
+      check();
     } catch {
       abandon();
       throw new MicError('failed');
+    } finally {
+      if (this.opening === stream) this.opening = null;
     }
   }
 
-  /** Ends the recording, releases the microphone and returns what was captured. */
-  stop(): Recording {
-    const samples = concatFloat32(this.chunks);
+  private flushSegment(): void {
+    if (!this.segmentSamples) return;
+    const pcm = concatBytes(this.chunks);
+    this.chunks = [];
+    this.segmentSamples = 0;
+    this.events.onSegment(pcm, Math.round((this.samples / STT_SAMPLE_RATE) * 1000));
+  }
+
+  /** Ends the recording. The last segment reaches the journal before the mic closes. */
+  stop(): { durationMs: number; peak: number } {
+    this.flushSegment();
+    const durationMs = Math.round((this.samples / STT_SAMPLE_RATE) * 1000);
     const peak = this.peak;
     this.release();
-    return {
-      wav: encodeWav(samples, STT_SAMPLE_RATE),
-      durationMs: Math.round((samples.length / STT_SAMPLE_RATE) * 1000),
-      peak,
-    };
+    return { durationMs, peak };
   }
 
   /** Drops the recording and releases the microphone. */
@@ -240,9 +260,15 @@ export class MicRecorder {
     const graph = this.graph;
     this.graph = null;
     this.chunks = [];
+    this.segmentSamples = 0;
     this.samples = 0;
     this.peak = 0;
+    if (this.opening) {
+      for (const track of this.opening.getTracks()) track.stop();
+      this.opening = null;
+    }
     if (!graph) return;
+    graph.listeners.abort();
     graph.tap.detach();
     graph.source.disconnect();
     graph.tap.node.disconnect();

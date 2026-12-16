@@ -7,7 +7,7 @@ import {
   type BlobProducer,
   type BlobSource,
 } from './blob-channel';
-import type { LiveSnapshot, LiveUpdate } from './channel';
+import type { LiveCursor, LiveSnapshot, LiveUpdate } from './channel';
 import type { WireInstrumentation } from './instrumentation';
 import {
   WireError,
@@ -24,6 +24,8 @@ import {
 
 export type CallOptions = {
   signal?: AbortSignal;
+  /** Fail as not-sent rather than replaying this call when a peer becomes available. */
+  requireConnected?: boolean;
   /**
    * Per-call override of the connection-level call deadline. Values <= 0
    * disable the deadline for this call.
@@ -85,7 +87,7 @@ export type Connection = {
   call(path: string, input: unknown, options?: CallOptions): Promise<unknown>;
   openBlobConsumer(channel: string): BlobConsumer;
   openBlobProducer(channel: string, source: BlobSource): BlobProducer;
-  snapshot(topic: string): Promise<LiveSnapshot<unknown>>;
+  snapshot(topic: string, cursor?: LiveCursor): Promise<LiveSnapshot<unknown>>;
   attach(
     topic: string,
     push: (update: LiveUpdate) => void,
@@ -189,7 +191,7 @@ export function connect(transport: WireTransport, options: ConnectOptions = {}):
 
   const unsubscribeDisconnect = transport.onDisconnect(() => {
     if (disposed) return;
-    if (holdsWhileDisconnected) connected = false;
+    connected = false;
     instrumentation?.transport?.({ event: 'disconnect' });
     // In-flight calls lost their peer and reject; calls held while
     // disconnected stay held until reconnect or their deadline.
@@ -270,6 +272,12 @@ export function connect(transport: WireTransport, options: ConnectOptions = {}):
       }
       if (terminal) {
         reject(terminalFailureError(false));
+        return;
+      }
+      if (!connected && options.requireConnected) {
+        reject(
+          new WireError('DISCONNECTED', 'Wire transport disconnected', { delivery: 'not-sent' })
+        );
         return;
       }
       if (options.signal?.aborted) {
@@ -417,7 +425,12 @@ export function connect(transport: WireTransport, options: ConnectOptions = {}):
       transport.post(pendingCall.message);
       pendingCall.posted = true;
     } catch (error) {
-      if (!holdsWhileDisconnected || isStructuredCloneError(error)) {
+      const { message } = pendingCall;
+      if (
+        !holdsWhileDisconnected ||
+        (message.kind === 'call' && message.requireConnected) ||
+        isStructuredCloneError(error)
+      ) {
         pending.delete(pendingCall.message.id);
         pendingCall.cleanup();
         pendingCall.reject(createPostError(pendingCall.message, error));
@@ -468,7 +481,15 @@ export function connect(transport: WireTransport, options: ConnectOptions = {}):
     call(path, input, options) {
       const id = createRequestId();
       const start = performanceNow();
-      return request({ kind: 'call', id, path, input, upload: options?.upload }, options).then(
+      const message = {
+        kind: 'call' as const,
+        id,
+        path,
+        input,
+        upload: options?.upload,
+        ...(options?.requireConnected ? { requireConnected: true } : {}),
+      };
+      return request(message, options).then(
         (value) => {
           instrumentation?.callEnd?.({
             callId: id,
@@ -522,10 +543,13 @@ export function connect(transport: WireTransport, options: ConnectOptions = {}):
       blobProducers.set(channel, producer);
       return producer;
     },
-    snapshot(topic) {
-      return request({ kind: 'snapshot', id: createRequestId(), topic }) as Promise<
-        LiveSnapshot<unknown>
-      >;
+    snapshot(topic, cursor) {
+      return request({
+        kind: 'snapshot',
+        id: createRequestId(),
+        topic,
+        ...(cursor ? { cursor: { generation: cursor.generation, sequence: cursor.sequence } } : {}),
+      }) as Promise<LiveSnapshot<unknown>>;
     },
     async attach(topic, push, attachOptions = {}) {
       if (attachOptions.signal?.aborted) {
@@ -628,7 +652,7 @@ export function connect(transport: WireTransport, options: ConnectOptions = {}):
     try {
       transport.post(message);
     } catch (error) {
-      if (holdsWhileDisconnected) {
+      if (holdsWhileDisconnected && !isStructuredCloneError(error)) {
         connected = false;
         return;
       }

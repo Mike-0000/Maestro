@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
+import { setClientConnected } from '@core/features/client-mode/api/browser/observe-client-connected';
 import { closeSettingsCommand } from '@core/features/settings/contributions/commands';
 import { settingsScope } from '@core/features/settings/contributions/scopes';
 import {
@@ -17,6 +18,7 @@ import { modalScope } from '@core/features/workbench/contributions/scopes';
 import { windowScope } from '@core/manifests/browser/scope-catalog';
 import { buildBrowserClaims } from '@core/manifests/shared/browser-claims';
 import { COMMAND_CATALOG } from '@core/manifests/shared/command-catalog';
+import { setClientModeForTesting } from '@core/primitives/client-mode/browser/client-mode';
 import { detectPlatformContext, matchesElectronInput } from '@core/primitives/keybindings/api';
 import { KeybindingService } from '@core/primitives/keybindings/browser/keybinding-service';
 import {
@@ -122,6 +124,41 @@ describe('KeybindingDispatcher catalog integration', () => {
     expect(dispatcher.dispatch(eventFor('t', 'KeyT')).kind).toBe('winner');
     expect(execute).toHaveBeenCalledWith(newConversationCommand.id);
     runtime.dispose();
+  });
+
+  it('consumes remote actions offline without stealing local navigation shortcuts', () => {
+    const execute = vi.fn();
+    const runtime = createRuntime(execute);
+    const dispatcher = new KeybindingDispatcher(
+      new KeybindingService(COMMAND_CATALOG.defs, platform),
+      runtime,
+      platform
+    );
+    setClientModeForTesting(true);
+    try {
+      const create = eventFor('t', 'KeyT');
+      expect(dispatcher.dispatch(create).kind).toBe('consumed');
+      expect(create.preventDefault).toHaveBeenCalledOnce();
+      expect(
+        dispatcher.dispatchSynthetic(new Set([newConversationCommand.id]), {
+          textInputFocused: false,
+          editorFocused: false,
+          terminalFocused: false,
+          browserFocused: false,
+        }).kind
+      ).toBe('consumed');
+      expect(execute).not.toHaveBeenCalled();
+      dispatcher.dispatch(eventFor(',', 'Comma'));
+      expect(execute).toHaveBeenCalledWith(settingsCommand.id);
+      setClientConnected(true);
+      expect(execute).toHaveBeenCalledOnce();
+      dispatcher.dispatch(eventFor('t', 'KeyT'));
+      expect(execute).toHaveBeenCalledWith(newConversationCommand.id);
+    } finally {
+      setClientConnected(false);
+      setClientModeForTesting(undefined);
+      runtime.dispose();
+    }
   });
 
   it('keeps window shortcuts active after a parentless overlay closes', () => {

@@ -1,4 +1,5 @@
 import {
+  hostRefEquals,
   isLocalHostRef,
   LOCAL_HOST_REF,
   parseHostRef,
@@ -53,10 +54,12 @@ import {
   withAttachedProject,
 } from '@core/features/projects/api/node/attached-project';
 import type { ProjectAttachmentManager } from '@core/features/projects/api/node/project-attachment-manager';
+import type { ProjectProvider } from '@core/features/projects/api/node/project-provider';
 import type { TaskSessionLaunchContextResolver } from '@core/features/tasks/api/node/task-session-launch-context';
 import type { TaskSessionManager } from '@core/features/tasks/api/node/task-session-manager';
 import type { TelemetryService } from '@core/primitives/telemetry/api/telemetry';
 import type { AppDb } from '@core/services/app-db/node/db';
+import { appDbPokes, matchProject } from '@core/services/app-db/node/pokes';
 import { tasks } from '@core/services/app-db/node/schema';
 import {
   prepareTerminalFiles,
@@ -225,6 +228,144 @@ export function createConversationsWireController(
       : undefined,
   });
   const target = (conversationId: string) => resolveTarget(conversationId);
+  // Only output subscriptions own fast routes. No TTL or persisted identity is authoritative.
+  type InputRoute = {
+    target: ConversationRuntimeTarget;
+    attached: ProjectProvider;
+    valid: boolean;
+    revision: number;
+    failed: boolean;
+  };
+  const inputRoutes = new Map<string, Set<InputRoute>>();
+  const liveInputRoute = (conversationId: string) => {
+    const routes = inputRoutes.get(conversationId);
+    if (!routes) return undefined;
+    let newest: InputRoute | undefined;
+    for (const route of routes) {
+      const attached = options.projects.requireAttached(route.target.projectId);
+      if (!attached.success || attached.data !== route.attached) {
+        route.valid = false;
+        route.failed = true;
+      }
+      if (newest && !sameInputTarget(newest.target, route.target)) {
+        throw new Error('Conflicting conversation output targets');
+      }
+      newest = route;
+    }
+    return newest;
+  };
+  const validateInputRoute = async (route: InputRoute): Promise<void> => {
+    const conversationId = route.target.conversationId;
+    const routes = inputRoutes.get(conversationId);
+    if (!routes?.has(route) || route.failed) {
+      throw new Error('Conversation input target changed before delivery');
+    }
+    const revisions = Array.from(routes, (candidate) => ({
+      candidate,
+      revision: candidate.revision,
+    }));
+    const current = await target(conversationId);
+    const attached = options.projects.requireAttached(current.projectId);
+    if (
+      inputRoutes.get(conversationId) !== routes ||
+      routes.size !== revisions.length ||
+      !attached.success ||
+      attached.data !== route.attached ||
+      !sameInputTarget(current, route.target)
+    ) {
+      throw new Error('Conversation input target changed before delivery');
+    }
+    for (const { candidate, revision } of revisions) {
+      if (
+        !routes.has(candidate) ||
+        candidate.revision !== revision ||
+        candidate.failed ||
+        candidate.attached !== attached.data ||
+        !sameInputTarget(candidate.target, current)
+      ) {
+        throw new Error('Conversation input target changed before delivery');
+      }
+    }
+    for (const { candidate } of revisions) candidate.valid = true;
+  };
+  const inputOutput = async (conversationId: string): Promise<LiveSource> => {
+    const runtimeTarget = await target(conversationId);
+    const source = await resolveConversationRuntimeSource(
+      options,
+      Promise.resolve(runtimeTarget),
+      (client) => client.tuiAgents.output.handle({ conversationId }).asLiveSource()
+    );
+    return {
+      snapshot: (...args) => source.snapshot(...args),
+      async subscribe(callback, subscribeOptions) {
+        const route = {
+          target: runtimeTarget,
+          attached: requireAttachedProjectOrThrow(options.projects, runtimeTarget.projectId),
+          valid: true,
+          revision: 0,
+          failed: false,
+        };
+        const invalidate = () => {
+          route.valid = false;
+          route.revision++;
+        };
+        const match = matchProject(runtimeTarget.projectId);
+        const releases = [
+          appDbPokes.projects.subscription(match).subscribe(invalidate),
+          appDbPokes.tasks.subscription(match).subscribe(invalidate),
+          appDbPokes.workspaces.subscription(match).subscribe(invalidate),
+          appDbPokes.conversations.subscription(match).subscribe(invalidate),
+        ];
+        let unsubscribe: (() => void) | undefined;
+        let closed = false;
+        const cleanup = () => {
+          if (closed) return;
+          closed = true;
+          route.valid = false;
+          for (const release of releases) release();
+          subscribeOptions?.signal?.removeEventListener('abort', cleanup);
+          const routes = inputRoutes.get(conversationId);
+          routes?.delete(route);
+          if (routes?.size === 0) inputRoutes.delete(conversationId);
+          unsubscribe?.();
+        };
+        subscribeOptions?.signal?.addEventListener('abort', cleanup, { once: true });
+        try {
+          // A source may sit between ready() and subscribe(); validate that gap, with
+          // invalidation listeners already installed, before trusting its resolved host.
+          const current = await target(conversationId);
+          if (!sameInputTarget(current, runtimeTarget)) {
+            throw new Error('Conversation output target changed before subscription');
+          }
+          unsubscribe = await source.subscribe(callback, {
+            ...subscribeOptions,
+            onError: (error, context) => {
+              route.failed = true;
+              invalidate();
+              subscribeOptions?.onError?.(error, context);
+            },
+          });
+          if (closed || subscribeOptions?.signal?.aborted) {
+            if (closed) unsubscribe();
+            else cleanup();
+            return () => {};
+          }
+          const routes = inputRoutes.get(conversationId) ?? new Set();
+          for (const existing of routes) {
+            if (!sameInputTarget(existing.target, runtimeTarget)) {
+              throw new Error('Conflicting conversation output targets');
+            }
+          }
+          routes.add(route);
+          inputRoutes.set(conversationId, routes);
+          return cleanup;
+        } catch (error) {
+          cleanup();
+          throw error;
+        }
+      },
+    };
+  };
   // Input arrives in order but takes different paths; Enter must not be overtaken by later keys.
   const inputQueues = new Map<string, Promise<unknown>>();
   const inOrder = <T>(conversationId: string, work: () => Promise<T>): Promise<T> => {
@@ -505,7 +646,12 @@ export function createConversationsWireController(
         const receivedAt = Date.now();
         return inOrder(input.conversationId, async () => {
           const startedAt = Date.now();
-          const runtimeTarget = await target(input.conversationId);
+          const route = liveInputRoute(input.conversationId);
+          if (route && !route.valid) await validateInputRoute(route);
+          const runtimeTarget = route?.target ?? (await target(input.conversationId));
+          const attachment = options.projects.requireAttached(runtimeTarget.projectId);
+          if (!attachment.success) return attachment;
+          const attached = attachment.data;
           const submitted = input.data.includes('\r');
           const resolvedAt = Date.now();
           // Only an install's hold on new work can stop this. Recording the work runs behind it.
@@ -521,6 +667,29 @@ export function createConversationsWireController(
               options,
               Promise.resolve(runtimeTarget),
               async (client) => {
+                // A recency/title poke must not eat keys. Revalidate once when invalidated,
+                // but never re-route the key or accept an identity superseded during that read.
+                const currentRoute = liveInputRoute(input.conversationId);
+                if (
+                  (route && !inputRoutes.get(input.conversationId)?.has(route)) ||
+                  (currentRoute && !sameInputTarget(currentRoute.target, runtimeTarget)) ||
+                  (currentRoute && currentRoute.attached !== attached)
+                ) {
+                  throw new Error('Conversation input target changed before delivery');
+                }
+                if (currentRoute && !currentRoute.valid) {
+                  await validateInputRoute(currentRoute);
+                  if (
+                    !currentRoute.valid ||
+                    liveInputRoute(input.conversationId) !== currentRoute
+                  ) {
+                    throw new Error('Conversation input target changed before delivery');
+                  }
+                }
+                const currentAttachment = options.projects.requireAttached(runtimeTarget.projectId);
+                if (!currentAttachment.success || currentAttachment.data !== attached) {
+                  throw new Error('Conversation input target changed before delivery');
+                }
                 const result = await client.tuiAgents.sendInput(input, callOptions(meta));
                 if (result.success && submitted) {
                   await hooks.recordTuiInput(runtimeTarget);
@@ -546,13 +715,25 @@ export function createConversationsWireController(
       },
       resize: (input, meta) =>
         run(input.conversationId, (client) => client.tuiAgents.resize(input, callOptions(meta))),
-      output: async ({ conversationId }) =>
-        resolveConversationRuntimeSource(options, target(conversationId), (client) =>
-          client.tuiAgents.output.handle({ conversationId }).asLiveSource()
-        ),
+      output: ({ conversationId }) => inputOutput(conversationId),
       sessions: tuiSessions,
     },
   });
+}
+
+function sameInputTarget(
+  left: ConversationRuntimeTarget,
+  right: ConversationRuntimeTarget
+): boolean {
+  return (
+    left.conversationId === right.conversationId &&
+    left.projectId === right.projectId &&
+    left.taskId === right.taskId &&
+    left.conversationType === right.conversationType &&
+    left.providerId === right.providerId &&
+    left.workspacePath === right.workspacePath &&
+    hostRefEquals(left.host, right.host)
+  );
 }
 
 function createDefaultRuntimeHooks(
@@ -775,8 +956,11 @@ async function withConversationRuntime<T, E>(
   });
 }
 
-function callOptions(meta: CallMeta): { signal?: AbortSignal } {
-  return meta.signal ? { signal: meta.signal } : {};
+function callOptions(meta: CallMeta): { signal?: AbortSignal; requireConnected?: boolean } {
+  return {
+    ...(meta.signal ? { signal: meta.signal } : {}),
+    ...(meta.requireConnected !== undefined ? { requireConnected: meta.requireConnected } : {}),
+  };
 }
 
 async function persistClearedConfiguration(

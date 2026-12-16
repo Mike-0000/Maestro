@@ -8,7 +8,7 @@ export const SLOW_LINK_MS = 300;
 /** Where full access lives on the host; the separators do not wrap away from their words. */
 export const SETTINGS_PATH = 'Settings\u00a0›\u00a0Remote access';
 
-/** How long a dropped link stays a quiet banner before the window is blocked. */
+/** Delay before spelling out that the displayed workspace may be stale. */
 export const RECONNECT_GRACE_MS = 5000;
 
 type HostRef = ClientSessionStatus['host'];

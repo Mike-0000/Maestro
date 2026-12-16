@@ -22,24 +22,10 @@ function hash(text) {
   return value.toString(36);
 }
 
-function isLive(url) {
-  return (
-    url.pathname === '/api' ||
-    url.pathname.startsWith('/api/') ||
-    url.pathname === '/wire' ||
-    url.pathname.startsWith('/wire/')
-  );
-}
-
-// The full desktop UI the host serves to browsers (`WEB_CLIENT_PATHS` in
-// src/core/features/web-client/api/web-client-paths.ts) is another app on this origin: it is never
-// answered with this app's shell, and nothing of it is cached here.
-function isOtherApp(url) {
-  return (
-    url.pathname === '/app' ||
-    url.pathname.startsWith('/app/') ||
-    url.pathname.startsWith('/owner/')
-  );
+// This origin can also serve the owner client, API, or a tunnel login. Only known Maestro
+// phone routes are shell navigations. Neither live responses nor redirects belong in the cache.
+function isAppPath(path) {
+  return /^\/(?:agent\/[^/?#]+\/?|new\/?|settings\/?)?$/.test(path);
 }
 
 self.addEventListener('install', (event) => {
@@ -47,7 +33,9 @@ self.addEventListener('install', (event) => {
     caches
       .open(CACHE_NAME)
       .then((cache) =>
-        cache.addAll(SHELL_FILES.map((file) => new Request(file, { cache: 'reload' })))
+        cache.addAll(
+          SHELL_FILES.map((file) => new Request(file, { cache: 'reload', redirect: 'error' }))
+        )
       )
       .then(() => self.skipWaiting())
   );
@@ -72,35 +60,17 @@ self.addEventListener('fetch', (event) => {
   const request = event.request;
   if (request.method !== 'GET') return;
   const url = new URL(request.url);
-  if (url.origin !== self.location.origin || isLive(url) || isOtherApp(url)) return;
-
-  // Every in-app URL (/, /agent/…) is the same document, answered from the cached shell. The
-  // cached document and its assets always come from one build; a newer build arrives as a new
-  // worker with its own cache and takes over on the next launch.
-  if (request.mode === 'navigate') {
-    event.respondWith(
-      caches
-        .open(CACHE_NAME)
-        .then((cache) => cache.match(SHELL_URL))
-        .then((cached) => cached ?? fetch(request))
-    );
+  if (url.origin !== self.location.origin) return;
+  const navigation = request.mode === 'navigate';
+  if (navigation ? !isAppPath(url.pathname) : !SHELL_FILES.includes(url.pathname) || url.search) {
     return;
   }
-
-  // Built assets are content-hashed and icons rarely change: cache first, then network.
   event.respondWith(
-    caches.open(CACHE_NAME).then(async (cache) => {
-      const cached = await cache.match(request);
-      if (cached) return cached;
-      const response = await fetch(request);
-      if (
-        response.ok &&
-        (url.pathname.startsWith('/assets/') || url.pathname.startsWith('/icons/'))
-      ) {
-        void cache.put(request, response.clone());
-      }
-      return response;
-    })
+    caches
+      .open(CACHE_NAME)
+      .then((cache) => cache.match(navigation ? SHELL_URL : request))
+      .catch(() => undefined)
+      .then((cached) => cached ?? fetch(request))
   );
 });
 
@@ -131,7 +101,10 @@ self.addEventListener('notificationclick', (event) => {
   const path = agentPath(event.notification.data && event.notification.data.path);
   event.waitUntil(
     self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((windows) => {
-      const open = windows.find((client) => new URL(client.url).origin === self.location.origin);
+      const open = windows.find((client) => {
+        const url = new URL(client.url);
+        return url.origin === self.location.origin && isAppPath(url.pathname);
+      });
       if (!open) return self.clients.openWindow(path);
       // The running app routes in place, which keeps its connection and avoids a reload.
       open.postMessage({ type: 'maestro:navigate', path });

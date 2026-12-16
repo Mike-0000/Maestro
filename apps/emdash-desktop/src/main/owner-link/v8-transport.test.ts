@@ -85,6 +85,35 @@ function nextMessage(transport: WireTransport): Promise<WireMessage> {
 }
 
 describe('v8MessageTransport', () => {
+  it('waits for drain, then sends an input acknowledgement ahead of unsent bulk', () => {
+    let drain!: () => void;
+    class SlowPipe extends FakePipe {
+      onDrain(cb: () => void): Unsubscribe {
+        drain = cb;
+        return () => {};
+      }
+
+      override send(bytes: Uint8Array): boolean {
+        super.send(bytes);
+        return this.sent.length !== 1;
+      }
+    }
+    const pipe = new SlowPipe();
+    const transport = v8MessageTransport(pipe);
+    const chunk = { kind: 'blob-chunk', channel: 'upload', data: new Uint8Array(60_000) } as const;
+    transport.post({ ...chunk, seq: 1 });
+    transport.post({ ...chunk, seq: 2 });
+    transport.post({ kind: 'result', id: 'key', ok: true, value: 'ack' });
+    expect(pipe.sent).toHaveLength(1);
+    drain();
+    expect(pipe.sent.map(deserializeWireValue)).toMatchObject([
+      { kind: 'blob-chunk', seq: 1 },
+      { kind: 'result', value: 'ack' },
+      { kind: 'blob-chunk', seq: 2 },
+    ]);
+    transport.close?.();
+  });
+
   it('round-trips structured-clone values that JSON would lose', async () => {
     const { left, right } = pipePair();
     const sender = v8MessageTransport(left);

@@ -10,6 +10,7 @@ import { z } from 'zod';
 import {
   REMOTE_MAX_UTTERANCE_BYTES,
   remoteControlErrorSchema,
+  remoteOperationSchema,
   remoteTranscriptionSchema,
   remoteVoiceEventSchema,
   remoteVoiceStateSchema,
@@ -66,14 +67,14 @@ export const remoteVoiceContract = defineContract({
 
   /** Hands the conductor a command, spoken or typed. Its answer arrives through `state`. */
   say: fallible({
-    input: z.object({ text: z.string().min(1).max(20_000) }),
+    input: remoteOperationSchema.partial().extend({ text: z.string().min(1).max(20_000) }),
     data: z.void(),
     error: remoteControlErrorSchema,
   }),
 
   /** Answers what the conductor is waiting on: a confirmation or a plan. */
   respond: fallible({
-    input: z.object({ decision: z.enum(['yes', 'no']) }),
+    input: z.object({ decision: z.enum(['yes', 'no']), targetId: z.string().min(1).max(200) }),
     data: z.void(),
     error: remoteControlErrorSchema,
   }),

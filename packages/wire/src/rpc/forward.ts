@@ -82,7 +82,7 @@ function createProcedureForward<Def extends EndpointDef>(
 ): (input: EndpointInput<Def>, meta: CallMeta) => Promise<EndpointOutput<Def>> {
   const call = clientEntry as (
     input: EndpointInput<Def>,
-    options?: Pick<CallMeta, 'signal'>
+    options?: Pick<CallMeta, 'signal' | 'requireConnected'>
   ) => Promise<EndpointOutput<Def>>;
   return (input, meta) => call(input, meta);
 }
@@ -97,7 +97,7 @@ function createUploadFileForward<Def extends UploadFileEndpointDef>(
   const upload = clientEntry as (
     input: UploadFileInput<Def>,
     file: WireFile,
-    options?: Pick<CallMeta, 'signal'>
+    options?: Pick<CallMeta, 'signal' | 'requireConnected'>
   ) => Promise<Result<UploadFileResult<Def>, UploadFileError<Def>>>;
   return (input, file, meta) => upload(input, file, meta);
 }
@@ -112,7 +112,7 @@ function createDownloadFileForward<Def extends DownloadFileEndpointDef>(
 > {
   const download = clientEntry as (
     input: DownloadFileInput<Def>,
-    options?: Pick<CallMeta, 'signal'>
+    options?: Pick<CallMeta, 'signal' | 'requireConnected'>
   ) => Promise<Result<BlobDownloadHandle<DownloadFileMeta<Def>>, DownloadFileError<Def>>>;
   return async (input, meta) => {
     const result = await download(input, meta);

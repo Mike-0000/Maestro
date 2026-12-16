@@ -1,5 +1,10 @@
 import type { Unsubscribe } from '@emdash/shared';
-import { isWireMessage, type WireMessage, type WireTransport } from '@emdash/wire/rpc';
+import {
+  isWireMessage,
+  WireSocketWriter,
+  type WireMessage,
+  type WireTransport,
+} from '@emdash/wire/rpc';
 import { decodeStructured, encodeStructured } from './structured-codec';
 
 // The web client's owner link: one structured-codec message per WebSocket message. It is the
@@ -14,6 +19,8 @@ export type StructuredMessagePipe = {
   onClose(cb: () => void): Unsubscribe;
   close(): void;
   readonly closed: boolean;
+  readonly bufferedAmount?: number;
+  onDrain?(cb: () => void): Unsubscribe;
 };
 
 /** The largest message either side accepts: the listener's WebSocket cap. */
@@ -37,10 +44,12 @@ export function structuredMessageTransport(
   const messageListeners = new Set<(message: WireMessage) => void>();
   const disconnectListeners = new Set<() => void>();
   let disconnected = false;
+  const writer = new WireSocketWriter(pipe);
 
   const notifyDisconnect = (): void => {
     if (disconnected) return;
     disconnected = true;
+    writer.dispose();
     const listeners = [...disconnectListeners];
     disconnectListeners.clear();
     for (const listener of listeners) listener();
@@ -65,7 +74,7 @@ export function structuredMessageTransport(
   pipe.onClose(notifyDisconnect);
 
   return {
-    post(message) {
+    post(message, orderedTopic) {
       if (disconnected || pipe.closed) throw new Error('Web link is closed');
       let bytes: Uint8Array;
       try {
@@ -80,7 +89,7 @@ export function structuredMessageTransport(
           `Wire message of ${bytes.byteLength} bytes is over the ${maxMessageBytes} byte limit`
         );
       }
-      pipe.send(bytes);
+      writer.post(message, bytes, orderedTopic);
     },
     onMessage(cb): Unsubscribe {
       messageListeners.add(cb);

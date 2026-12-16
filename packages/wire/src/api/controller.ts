@@ -25,6 +25,7 @@ import { applyValidation, defaultValidatePolicy, type ValidatePolicy } from './v
 
 export type CallMeta = {
   signal?: AbortSignal;
+  requireConnected?: boolean;
   uploadFile?: WireFile;
 };
 
@@ -300,8 +301,8 @@ function awaitedLiveSource(
   const resolved = pending.then((s) => s ?? missingLiveSource(missingMessage));
   resolved.catch(() => {});
   return {
-    async snapshot() {
-      return await (await resolved).snapshot();
+    async snapshot(cursor) {
+      return await (await resolved).snapshot(cursor);
     },
     async subscribe(callback, options) {
       return await (await resolved).subscribe(callback, options);

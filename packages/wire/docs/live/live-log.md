@@ -62,11 +62,13 @@ bounded `LiveLogSource` buffer and `text()` remains readable. With a custom `Log
 the sink owns storage; readable `LogStore`s add `text()`, while write-only sinks
 can stream directly into xterm without a duplicate text buffer.
 
-The replica's internal log follower tracks the followed generation/sequence
-plus the UTF-8 byte offset already written to its sink. On reconnect or explicit `refresh()`, it
-splices from the retained snapshot when the generation still matches, appending
-only missing bytes instead of resetting rendered output. Generation changes or
-evicted gaps still reset the sink from the retained snapshot.
+The replica tracks the generation, sequence and UTF-8 byte offset written to its
+sink. On reconnect or `refresh()`, it requests `snapshot({ generation, sequence })`.
+The source sends only the retained suffix following that cursor, or no text if
+the screen is current. A changed generation, evicted gap or invalid cursor gets
+the full retained snapshot. Older peers can still request or return a full
+snapshot; the follower uses `baseOffset` to append only the missing bytes when
+possible and resets the screen otherwise.
 
 The underlying protocol follower resyncs on update-before-seed, generation
 mismatch, sequence gap, or invalid log delta. Resync events use the same `resync`
