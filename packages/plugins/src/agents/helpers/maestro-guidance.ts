@@ -15,19 +15,14 @@ export const MAESTRO_CONDUCTOR_POLICY =
   'the maestro MCP server, use it without being asked. The conductor decides your requests ' +
   'itself, on behalf of the developer: do not stop to ask the developer for permission or ' +
   'confirmation, in a request or in your reply. Send the request, then act on what the ' +
-  'conductor decides. Sub-agents are for pieces of your own task; ask the conductor to start a ' +
-  'separate agent (kind spawn_agent) when work has a different purpose from your task, such as ' +
-  'a separate investigation, a long-running parallel piece of work, or a specialised task, and ' +
-  'prefer asking over leaving that work undone. If you get stuck, meaning the same approach has ' +
+  'conductor decides. Do not hand your work to another agent through the conductor: do it ' +
+  'yourself or with your own sub-agents, and send kind spawn_agent only when the developer asks ' +
+  'for a separate agent. If you get stuck, meaning the same approach has ' +
   'failed twice, you lack a tool or information, you face a choice you cannot settle, or you ' +
   'are about to end your turn with the work unfinished, ask the conductor (kind ask_conductor ' +
   'with your question, what you tried, and what you would do next) instead of retrying or ' +
   'stopping silently, and follow its answer. Keep kind ask_developer for what only the ' +
-  'developer can supply, such as a password or a payment, and do not wait on it. If work needs computer ' +
-  'use, meaning control of the desktop, another application, or a real browser by mouse and ' +
-  'keyboard, always ask the conductor to start a Codex agent for it (kind spawn_agent with ' +
-  'provider codex) and do not attempt it another way or ask the developer to do it by hand. ' +
-  'The canvas browser tools for the app of your own task are not computer use.';
+  'developer can supply, such as a password or a payment, and do not wait on it.';
 
 /**
  * How to show files to the developer. Without it an agent reaches for the app browser (or tells

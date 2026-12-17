@@ -67,19 +67,19 @@ All three give the same rules, to be followed without being told:
   be settled, or the turn would end with the work unfinished: send `ask_conductor` and follow
   the answer. `ask_developer` is only for what the developer alone can supply (a password, a
   payment), and the agent does not wait on it.
-- **Other work.** A separate investigation, a parallel piece, a specialised task, or a follow-up
-  outside the task: send `spawn_agent`. Sub-agents stay for pieces of the agent's own task.
-- **Computer use.** Control of the desktop, another application, or a real browser always goes to
-  a Codex agent: `spawn_agent` with provider `codex`. The canvas browser tools do not count.
+- **Own work stays put.** An agent does its work itself or with its own sub-agents. It sends
+  `spawn_agent` only when the developer asks for a separate agent. Agents were once told to send
+  separate work, and all computer use, to new (Codex) agents; they handed off too much, so that
+  guidance was removed.
 
-The conductor's decision turn is told the developer wants the last two, so it approves them
-unless something else is wrong.
+The conductor's decision turn is told the same, so it denies a `spawn_agent` request the
+developer did not ask for.
 
 ## Request format
 
 ```json
 { "kind": "spawn_agent", "payload": { "provider": "codex", "task_name": "…", "brief": "…" },
-  "reason": "The order form needs a real browser, which I cannot drive." }
+  "reason": "The developer asked for a Codex agent to review this." }
 ```
 
 `kind` picks the payload schema. `reason` is optional and is what the conductor weighs. The main

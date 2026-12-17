@@ -12,7 +12,8 @@ const skill = skillTemplate.replace('{{VIBE_TIERS}}', renderTierTable());
  * lowered each tier's standard effort one level (planner and builder stay at medium) and added
  * pro mode, which raises every tier one level. Version 4 moved the designer to Opus, keeping
  * Fable for it in pro mode. Version 5 added light mode (one effort level below standard) and
- * extreme mode (one above pro), both derived from each tier's standard and pro effort.
+ * extreme mode (one above pro), both derived from each tier's standard and pro effort. Version 6
+ * stopped sending work that does not fit vibe mode to separate agents through the conductor.
  */
 export const vibeAddon: AddonDefinition = {
   id: 'vibe',
@@ -30,7 +31,7 @@ export const vibeAddon: AddonDefinition = {
     'results by reading the files they touched. The instructions let Claude choose vibe mode ' +
     'on its own for tasks that split into several workstreams. Maestro updates it ' +
     'automatically when a new version ships, unless you edited its files.',
-  version: 5,
+  version: 6,
   targets: [
     {
       providerId: 'claude',

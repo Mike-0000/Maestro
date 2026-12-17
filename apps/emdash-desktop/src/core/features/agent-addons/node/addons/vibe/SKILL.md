@@ -23,8 +23,7 @@ When you invoke vibe mode yourself, tell the user in one line that you are runni
 vibe mode, and why.
 
 If the parts need their own branches or worktrees, or a different provider, vibe mode is the
-wrong fit: inside Maestro, ask the conductor to start separate agents instead (when you have
-the conductor_request tool), and otherwise work normally.
+wrong fit: work normally instead.
 
 <vibe-mode>
 Vibe mode is ON until the user says `/vibe off` or asks to leave it. If you entered it yourself,
@@ -107,7 +106,7 @@ workstream moves to a different kind of work (a plan is done and building starts
 right tier for the new work and hand it the plan; don't keep a planner building.
 
 Inside Maestro, the workers for this task are your own vibe workers. Ask the conductor to start a
-separate agent only for work outside this task, as you would outside vibe mode.
+separate agent only when the user asks for one.
 
 # Direction
 
