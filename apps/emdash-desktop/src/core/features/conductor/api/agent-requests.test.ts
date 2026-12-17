@@ -156,8 +156,14 @@ describe('agent request kinds', () => {
   it('tells agents when to ask without being told, in the tool and in the instructions', () => {
     for (const text of [agentRequestToolDefinition().description, AGENT_REQUEST_INSTRUCTIONS]) {
       expect(text).toMatch(/stuck/);
-      expect(text).toMatch(/computer use/);
-      expect(text).toContain('provider "codex"');
+    }
+  });
+
+  it('keeps agents on their own sub-agents unless the developer asks for a separate agent', () => {
+    for (const text of [agentRequestToolDefinition().description, AGENT_REQUEST_INSTRUCTIONS]) {
+      expect(text).toContain('with your own sub-agents');
+      expect(text).toContain('spawn_agent only when the developer asks for a separate agent');
+      expect(text).not.toMatch(/computer use|provider "codex"/);
     }
   });
 
@@ -364,7 +370,8 @@ describe('what the conductor reads and writes', () => {
       expect(text).toContain('never deny or answer against an instruction the developer gave');
     }
     expect(action).toContain('Approve when it is a sensible next step');
-    expect(action).toContain('computer use to a Codex agent');
+    expect(action).toContain('only when the developer asked for a separate agent');
+    expect(action).not.toMatch(/computer use|Codex agent/);
     expect(asked).toContain('Use decision "answer" with message as your answer');
     expect(asked).toContain('without adding a diagnosis or plan of your own');
     expect(asked).not.toContain('Approve when');

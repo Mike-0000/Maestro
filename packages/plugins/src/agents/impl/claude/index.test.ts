@@ -16,11 +16,12 @@ describe('claude provider delegation policy', () => {
     expect(CLAUDE_SYSTEM_PROMPT_APPEND).not.toMatch(/[\r\n"]/);
   });
 
-  it('covers sub-agents, being stuck, and Codex for computer use', () => {
+  it('covers sub-agents and being stuck, and sends no work to separate agents', () => {
     expect(CLAUDE_SYSTEM_PROMPT_APPEND).toMatch(/sub-agents/);
     expect(CLAUDE_SYSTEM_PROMPT_APPEND).toMatch(/vibe skill/);
     expect(CLAUDE_SYSTEM_PROMPT_APPEND).toMatch(/If you get stuck/);
-    expect(CLAUDE_SYSTEM_PROMPT_APPEND).toMatch(/computer use.*provider codex/);
+    expect(CLAUDE_SYSTEM_PROMPT_APPEND).toMatch(/spawn_agent only when the developer asks/);
+    expect(CLAUDE_SYSTEM_PROMPT_APPEND).not.toMatch(/codex|computer use/i);
   });
 
   it('tells a new chat to fast-forward its branch, guarding local work', () => {
