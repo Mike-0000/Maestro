@@ -6,6 +6,7 @@ import { conductorAppStoreContributions } from '@core/features/conductor/contrib
 import { editorAppStoreContributions } from '@core/features/editor/contributions/browser/app-stores';
 import { machinesAppStoreContributions } from '@core/features/machines/contributions/app-stores';
 import { markdownViewerAppStoreContributions } from '@core/features/markdown-viewer/contributions/browser/app-stores';
+import { mediaGenAppStoreContributions } from '@core/features/media-gen/contributions/browser/app-stores';
 import { createProjectsAppStoreContributions } from '@core/features/projects/contributions/app-stores';
 import { sourceControlAppStoreContributions } from '@core/features/source-control/contributions/browser/app-stores';
 import { talkAppStoreContributions } from '@core/features/talk/contributions/browser/app-stores';
@@ -33,6 +34,8 @@ export const appStoreContributions: readonly AppScopedStoreContribution[] = [
   ...workbenchAppStoreContributions,
   ...canvasAppStoreContributions,
   ...markdownViewerAppStoreContributions,
+  // Both bridges reach navigation, the canvas and the conductor's messenger lazily, per event.
+  ...mediaGenAppStoreContributions,
   ...editorAppStoreContributions,
   ...voiceAppStoreContributions,
   ...conductorAppStoreContributions,

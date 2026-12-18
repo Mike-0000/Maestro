@@ -11,6 +11,7 @@ import {
   systemSettingsPage,
 } from '@core/features/machines/contributions/settings-page';
 import { mcpSettingsPage } from '@core/features/mcp/contributions/settings-page';
+import { mediaSettingsPage } from '@core/features/media-gen/contributions/settings-page';
 import { remoteAccessSettingsPage } from '@core/features/remote-access/contributions/settings-page';
 import {
   agentsSettingsPage,
@@ -27,6 +28,7 @@ import type { SettingsPageContribution } from '@core/primitives/settings/api/pag
 export const settingsPageContributions = [
   generalSettingsPage,
   chorusSettingsPage,
+  mediaSettingsPage,
   integrationsSettingsPage,
   interfaceSettingsPage,
   browserSettingsPage,

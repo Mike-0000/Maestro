@@ -162,6 +162,105 @@ describe('AgentRequestServer', () => {
     expect(submit).not.toHaveBeenCalled();
   });
 
+  it('lists, describes and runs a session tool only while it is enabled', async () => {
+    let enabled = false;
+    const call = vi.fn(async () => ({ content: [{ type: 'text' as const, text: 'made it' }] }));
+    const gated = new AgentRequestServer(submit, logger, undefined, [
+      {
+        definition: { name: 'media_job', description: 'Job.', inputSchema: { type: 'object' } },
+        instructions: 'Media tools exist.',
+        enabled: () => enabled,
+        call,
+      },
+    ]);
+    try {
+      const headers = (await gated.register(scope)).headers;
+      const gatedPort = gated.listeningPort;
+      const result = async (body: unknown) =>
+        JSON.parse((await post(gatedPort, body, headers)).body).result;
+      const names = async () =>
+        (
+          (await result({ jsonrpc: '2.0', id: 2, method: 'tools/list' })).tools as {
+            name: string;
+          }[]
+        ).map((tool) => tool.name);
+      const instructions = async () =>
+        (await result({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} })).instructions;
+
+      expect(await names()).toEqual(['conductor_request']);
+      expect(await instructions()).toBe(AGENT_REQUEST_INSTRUCTIONS);
+      expect(await result(toolCall('media_job', {}))).toEqual({
+        content: [{ type: 'text', text: "That tool is turned off in Maestro's settings." }],
+        isError: true,
+      });
+      expect(call).not.toHaveBeenCalled();
+
+      enabled = true;
+      expect(await names()).toEqual(['conductor_request', 'media_job']);
+      expect(await instructions()).toBe(`${AGENT_REQUEST_INSTRUCTIONS} Media tools exist.`);
+      expect(await result(toolCall('media_job', { job_id: 'g-1' }))).toEqual({
+        content: [{ type: 'text', text: 'made it' }],
+      });
+      expect(call).toHaveBeenCalledWith(scope, { job_id: 'g-1' });
+    } finally {
+      gated.stop();
+    }
+  });
+
+  it('waits for session tools to be ready before listing them, up to its limit', async () => {
+    let enabled = false;
+    let finish: () => void = () => {};
+    const ready = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          finish = () => {
+            enabled = true;
+            resolve();
+          };
+        })
+    );
+    const tool = (name: string) => ({
+      definition: { name, description: name, inputSchema: { type: 'object' } },
+      enabled: () => enabled,
+      ready,
+      call: async () => ({ content: [] }),
+    });
+    const gated = new AgentRequestServer(
+      submit,
+      logger,
+      undefined,
+      [tool('media_job'), tool('media_list_models')],
+      1_000
+    );
+    try {
+      const headers = (await gated.register(scope)).headers;
+      const gatedPort = gated.listeningPort;
+      const names = async () =>
+        (
+          JSON.parse(
+            (await post(gatedPort, { jsonrpc: '2.0', id: 2, method: 'tools/list' }, headers)).body
+          ).result.tools as { name: string }[]
+        ).map((entry) => entry.name);
+
+      // Settings still loading: the list waits for them.
+      const listing = names();
+      await vi.waitFor(() => expect(ready).toHaveBeenCalled());
+      finish();
+      expect(await listing).toEqual(['conductor_request', 'media_job', 'media_list_models']);
+      // One shared wait, not one per tool.
+      expect(ready).toHaveBeenCalledTimes(1);
+
+      // A readiness that never settles costs at most the limit, then the tool is left out.
+      enabled = false;
+      ready.mockImplementation(() => new Promise<void>(() => {}));
+      const started = Date.now();
+      expect(await names()).toEqual(['conductor_request']);
+      expect(Date.now() - started).toBeLessThan(2_500);
+    } finally {
+      gated.stop();
+    }
+  });
+
   it('refuses browser-originated requests before auth', async () => {
     const call = toolCall('conductor_request', { kind: 'report' });
     expect((await post(port, call, { ...auth, Origin: 'http://evil.example' })).status).toBe(403);

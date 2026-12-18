@@ -43,7 +43,23 @@ export type AgentSessionTool = {
   /** Appended to the server's instructions. */
   readonly instructions?: string;
   readonly call: (scope: AgentRequestScope, args: Record<string, unknown>) => Promise<ToolResult>;
+  /**
+   * Read at each `initialize`, `tools/list` and call: while false the tool is not listed, its
+   * instructions are left out, and a call is refused. Absent means always on.
+   */
+  readonly enabled?: () => boolean;
+  /**
+   * Resolves once `enabled` can be trusted (settings loaded). Awaited, up to
+   * `SESSION_TOOL_READY_MS`, before the list for `initialize` and `tools/list` is made, so a
+   * session that starts with the app still sees the tool. Tools may share one function.
+   */
+  readonly ready?: () => Promise<void>;
 };
+
+export const TOOL_TURNED_OFF_MESSAGE = "That tool is turned off in Maestro's settings.";
+
+/** The longest `initialize` or `tools/list` waits for session tools to be ready. */
+export const SESSION_TOOL_READY_MS = 3_000;
 
 /** Hands a request to the conductor and resolves with its verdict. */
 export type AgentRequestSubmit = (
@@ -63,17 +79,26 @@ export class AgentRequestServer extends LoopbackMcpServer<AgentRequestScope> {
     private readonly submit: AgentRequestSubmit,
     logger: Logger,
     onPort?: (port: number) => void,
-    private readonly sessionTools: readonly AgentSessionTool[] = []
+    private readonly sessionTools: readonly AgentSessionTool[] = [],
+    readyTimeoutMs = SESSION_TOOL_READY_MS
   ) {
     super(
       {
         name: AGENT_REQUEST_MCP_NAME,
         tokenPrefix: AGENT_REQUEST_TOKEN_PREFIX,
-        instructions: [
-          AGENT_REQUEST_INSTRUCTIONS,
-          ...sessionTools.flatMap((tool) => tool.instructions ?? []),
-        ].join(' '),
-        tools: [...TOOLS, ...sessionTools.map((tool) => tool.definition)],
+        // Read per request, so a session tool switched on or off in settings is listed (or not)
+        // from the next session that asks.
+        instructions: async () =>
+          [
+            AGENT_REQUEST_INSTRUCTIONS,
+            ...(await listedTools(sessionTools, readyTimeoutMs)).flatMap(
+              (tool) => tool.instructions ?? []
+            ),
+          ].join(' '),
+        tools: async () => [
+          ...TOOLS,
+          ...(await listedTools(sessionTools, readyTimeoutMs)).map((tool) => tool.definition),
+        ],
         logLabel: 'AgentRequestServer',
         sameScope,
         ...(onPort ? { onPort } : {}),
@@ -88,7 +113,10 @@ export class AgentRequestServer extends LoopbackMcpServer<AgentRequestScope> {
     args: Record<string, unknown>
   ): Promise<ToolResult> {
     const sessionTool = this.sessionTools.find((tool) => tool.definition.name === name);
-    if (sessionTool) return sessionTool.call(scope, args);
+    if (sessionTool) {
+      if (!isEnabled(sessionTool)) return textResult(TOOL_TURNED_OFF_MESSAGE, true);
+      return sessionTool.call(scope, args);
+    }
     if (name !== AGENT_REQUEST_TOOL_NAME) return textResult(`Unknown tool ${name}.`, true);
     const ack = await this.submit(
       { conversationId: scope.conversationId, taskId: scope.taskId, projectId: scope.projectId },
@@ -96,6 +124,29 @@ export class AgentRequestServer extends LoopbackMcpServer<AgentRequestScope> {
     );
     return textResult(ack.message, !ack.accepted);
   }
+}
+
+function isEnabled(tool: AgentSessionTool): boolean {
+  return tool.enabled?.() ?? true;
+}
+
+/** The enabled session tools, once each distinct `ready` settled or `timeoutMs` passed. */
+async function listedTools(
+  tools: readonly AgentSessionTool[],
+  timeoutMs: number
+): Promise<AgentSessionTool[]> {
+  const waits = new Set(tools.flatMap((tool) => (tool.ready ? [tool.ready] : [])));
+  if (waits.size > 0) {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([
+      Promise.allSettled([...waits].map((ready) => Promise.resolve().then(ready))),
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, timeoutMs);
+      }),
+    ]);
+    clearTimeout(timer);
+  }
+  return tools.filter(isEnabled);
 }
 
 function sameScope(left: AgentRequestScope, right: AgentRequestScope): boolean {

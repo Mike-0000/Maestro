@@ -59,9 +59,15 @@ export type LoopbackMcpServerOptions<Scope> = {
    * token (see `SECRET_PATTERNS` in packages/shared/src/logger/redact.ts).
    */
   readonly tokenPrefix: string;
-  /** Told to the agent once per session, in the `initialize` result. */
-  readonly instructions: string;
-  readonly tools: readonly LoopbackMcpTool[];
+  /**
+   * Told to the agent once per session, in the `initialize` result. A function is read (and
+   * awaited) at each `initialize`, so the text can follow settings that change while the app runs.
+   */
+  readonly instructions: string | (() => string | Promise<string>);
+  /** What `tools/list` advertises; a function is read (and awaited) at each `tools/list`. */
+  readonly tools:
+    | readonly LoopbackMcpTool[]
+    | (() => readonly LoopbackMcpTool[] | Promise<readonly LoopbackMcpTool[]>);
   /** Names the server in its log lines. */
   readonly logLabel: string;
   /** Whether a conversation's token still stands for `next`; when not, the token rotates. */
@@ -240,13 +246,21 @@ export abstract class LoopbackMcpServer<Scope extends { conversationId: string }
           protocolVersion,
           capabilities: { tools: { listChanged: false } },
           serverInfo: { name: this.options.name, version: '1.0.0' },
-          instructions: this.options.instructions,
+          instructions:
+            typeof this.options.instructions === 'function'
+              ? await this.options.instructions()
+              : this.options.instructions,
         });
       }
       case 'ping':
         return rpcResult(id, {});
       case 'tools/list':
-        return rpcResult(id, { tools: this.options.tools });
+        return rpcResult(id, {
+          tools:
+            typeof this.options.tools === 'function'
+              ? await this.options.tools()
+              : this.options.tools,
+        });
       case 'tools/call': {
         const name = request.params?.name;
         const args = request.params?.arguments;

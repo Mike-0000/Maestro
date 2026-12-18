@@ -10,6 +10,7 @@ import {
 import { reserveLoopbackPort } from '@main/host/browser/reserved-ports';
 import { log } from '@main/lib/logger';
 import { AgentRequestServer } from './agent-request-server';
+import { mediaSessionTools } from './media-tools';
 import { openFileSessionTool } from './open-file-tool';
 import { showMarkdownSessionTool } from './show-markdown-tool';
 
@@ -23,7 +24,7 @@ export const agentRequestServer = new AgentRequestServer(
   (from, args) => agentRequestHub.submit(from, args),
   log,
   (port) => reserveLoopbackPort(port),
-  [showMarkdownSessionTool, openFileSessionTool]
+  [showMarkdownSessionTool, openFileSessionTool, ...mediaSessionTools]
 );
 
 /** Env var that carries a terminal agent's conductor token; argv and config never need it inline. */
