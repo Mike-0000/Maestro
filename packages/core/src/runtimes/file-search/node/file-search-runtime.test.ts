@@ -1,13 +1,11 @@
+import { execFileSync } from 'node:child_process';
 import { mkdtemp, mkdir, realpath, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { ok } from '@emdash/shared';
-import type Database from 'better-sqlite3';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { StoreHandle } from '#primitives/sqlite-store/api';
 import type { IWatchService } from '#services/fs-watch/api';
 import { FileSearchRuntime } from './file-search-runtime';
-import { fileSearchStore, type FileSearchDb } from './storage/store';
 import { hostPath as absolute } from './testing/paths';
 
 const cleanups: Array<() => void | Promise<void>> = [];
@@ -21,15 +19,14 @@ describe('FileSearchRuntime', () => {
     const rootPath = await createRoot();
     await mkdir(path.join(rootPath, 'src'));
     await writeFile(path.join(rootPath, 'src', 'index.ts'), 'export {}');
-    const runtime = createRuntime();
+    const watcher = new CountingWatchService();
+    const runtime = createRuntime(watcher);
     const root = absolute(rootPath);
 
-    await expect(
-      runtime.searchPaths({ root, query: '', kinds: ['file', 'directory'] })
-    ).resolves.toMatchObject({ success: false, error: { type: 'root-not-registered' } });
     // Attaching to the activeRoot status state IS acquiring the lease.
     const lease = runtime.activeRoots.acquireState({ root }, 'status');
     await lease.ready();
+    expect(watcher.watchCount).toBe(1);
 
     await vi.waitFor(async () => {
       expect(
@@ -49,71 +46,77 @@ describe('FileSearchRuntime', () => {
       success: true,
       data: undefined,
     });
-    // Eviction deletes the durable row, so no cold generation remains either.
-    await expect(runtime.searchPaths({ root, query: '', kinds: ['file'] })).resolves.toMatchObject({
-      success: false,
-      error: { type: 'root-not-registered' },
-    });
   });
 
-  it('serves persisted generations cold in a new runtime without starting watchers', async () => {
-    const parent = await createRoot();
-    const rootPath = path.join(parent, 'workspace');
-    const databasePath = path.join(parent, 'file-search.db');
-    await mkdir(rootPath);
-    await writeFile(path.join(rootPath, 'restored.ts'), 'export {}');
+  it('keeps gitignored directories of a git root out of path search', async () => {
+    const rootPath = await createRoot();
+    git(rootPath, 'init', '--quiet');
+    await writeFile(path.join(rootPath, '.gitignore'), 'Saved/\n');
+    await mkdir(path.join(rootPath, 'Source'));
+    await mkdir(path.join(rootPath, 'Saved', 'Voice'), { recursive: true });
+    await writeFile(path.join(rootPath, 'Source', 'game.cpp'), 'int main() {}');
+    await writeFile(path.join(rootPath, 'Saved', 'Voice', 'game.log'), 'log');
+    const runtime = createRuntime();
     const root = absolute(rootPath);
 
-    const first = createRuntime(databasePath);
-    const lease = first.activeRoots.acquireState({ root }, 'status');
+    const lease = runtime.activeRoots.acquireState({ root }, 'status');
     await lease.ready();
     await vi.waitFor(async () => {
-      expect(await first.searchPaths({ root, query: '', kinds: ['file'] })).toMatchObject({
+      expect(await runtime.searchPaths({ root, query: 'game', kinds: ['file'] })).toEqual({
         success: true,
+        data: { hits: [{ path: 'Source/game.cpp', kind: 'file' }] },
       });
     });
-    await first.dispose();
+    await lease.release();
+  });
 
-    // Persisted rows are cold cache, not registrations: the new runtime serves
-    // the published generation immediately and attaches zero watchers.
+  it('serves path search for an unleased root through a cold listing without watchers', async () => {
+    const rootPath = await createRoot();
+    await writeFile(path.join(rootPath, 'restored.ts'), 'export {}');
     const watcher = new CountingWatchService();
-    const second = createRuntime(databasePath, watcher);
-    await expect(second.searchPaths({ root, query: '', kinds: ['file'] })).resolves.toEqual({
-      success: true,
-      data: { hits: [{ path: 'restored.ts', kind: 'file' }] },
+    const runtime = createRuntime(watcher);
+    const root = absolute(rootPath);
+
+    await vi.waitFor(async () => {
+      expect(await runtime.searchPaths({ root, query: '', kinds: ['file'] })).toEqual({
+        success: true,
+        data: { hits: [{ path: 'restored.ts', kind: 'file' }] },
+      });
     });
     expect(watcher.watchCount).toBe(0);
+
+    await expect(
+      runtime.searchPaths({
+        root: absolute(path.join(rootPath, 'missing')),
+        query: '',
+        kinds: ['file'],
+      })
+    ).resolves.toMatchObject({
+      success: false,
+      error: { type: 'root-unavailable', reason: 'not-found' },
+    });
   });
 });
 
-class NoopWatchService implements IWatchService {
+class CountingWatchService implements IWatchService {
+  watchCount = 0;
+
   watch() {
+    this.watchCount += 1;
     return { ready: async () => ok(undefined), release: async () => {} };
   }
 
   async dispose(): Promise<void> {}
 }
 
-class CountingWatchService extends NoopWatchService {
-  watchCount = 0;
-
-  override watch(): ReturnType<NoopWatchService['watch']> {
-    this.watchCount += 1;
-    return super.watch();
-  }
+function createRuntime(watcher: IWatchService = new CountingWatchService()): FileSearchRuntime {
+  const runtime = new FileSearchRuntime({ watcher });
+  cleanups.push(() => runtime.dispose());
+  return runtime;
 }
 
-function createRuntime(
-  databasePath = ':memory:',
-  watcher: IWatchService = new NoopWatchService()
-): FileSearchRuntime {
-  const handle: StoreHandle<FileSearchDb, Database.Database> = fileSearchStore.open(databasePath);
-  const runtime = new FileSearchRuntime({ handle, watcher });
-  cleanups.push(async () => {
-    await runtime.dispose();
-    handle.close();
-  });
-  return runtime;
+function git(cwd: string, ...args: string[]): void {
+  execFileSync('git', args, { cwd, stdio: 'ignore' });
 }
 
 async function createRoot(): Promise<string> {

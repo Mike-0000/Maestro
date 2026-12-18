@@ -43,6 +43,9 @@ type ConversationAnnotation = Partial<
   Pick<ConversationInsert, 'taskId' | 'projectId' | 'isInitialConversation' | 'agentStatusSeen'>
 >;
 
+/** Keeps batched `IN (...)` lists well under SQLite's bound-parameter limit. */
+const STAMP_CHUNK_SIZE = 500;
+
 export type ConversationRegistryOptions = {
   now?: () => string;
 };
@@ -164,6 +167,23 @@ export class ConversationRegistry {
       .set(observation)
       .where(and(eq(conversations.id, id), liveConversations()))
       .run().changes;
+  }
+
+  /**
+   * Re-stamps `lastObservedAt` on live rows whose observation is otherwise unchanged — one
+   * batched UPDATE per chunk instead of a full-row refresh each.
+   */
+  stampObserved(ids: readonly string[], lastObservedAt: string, tx?: DrizzleTx): number {
+    let changes = 0;
+    for (let start = 0; start < ids.length; start += STAMP_CHUNK_SIZE) {
+      const chunk = ids.slice(start, start + STAMP_CHUNK_SIZE);
+      changes += this.source(tx)
+        .update(conversations)
+        .set({ lastObservedAt })
+        .where(and(inArray(conversations.id, chunk), liveConversations()))
+        .run().changes;
+    }
+    return changes;
   }
 
   /** Annotation columns only; annotating untracked rows is allowed. */

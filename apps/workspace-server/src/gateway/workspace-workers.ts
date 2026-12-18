@@ -244,7 +244,7 @@ export async function createWorkspaceServerRuntimeHost(
       executable: workspaceWorkerPath('file-search'),
       env,
       dependencies: { watcher, userEnv: userShellEnv },
-      databasePath: paths.fileSearchDatabase,
+      legacyDatabasePath: paths.fileSearchDatabase,
       ripgrepPath: env['EMDASH_WS_RIPGREP_PATH'] ?? bundledRipgrepPath(),
     })
   );

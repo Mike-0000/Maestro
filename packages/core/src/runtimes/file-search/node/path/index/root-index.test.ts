@@ -1,26 +1,22 @@
-import { mkdtemp, mkdir, realpath, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, realpath, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { err, ok, type Result } from '@emdash/shared';
 import { createScope, type Scope } from '@emdash/shared/concurrency';
 import { retrySchedules } from '@emdash/shared/scheduling';
-import { deferred } from '@emdash/shared/testing';
-import { observe, type Readable } from '@emdash/wire/state';
-import { afterEach, describe, expect, it } from 'vitest';
-import type { PortableRelativePath } from '#primitives/path/api';
-import type { PathSearchHit } from '#runtimes/file-search/api';
+import { createManualClock, deferred, type ManualClock } from '@emdash/shared/testing';
+import { observe } from '@emdash/wire/state';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { IWatchService, WatchEvent, WatchHandle, WatchOptions } from '#services/fs-watch/api';
 import { DefaultFileSearchExclusions } from '../../exclusions';
-import { SqliteFileSearchStore } from '../../storage/sqlite-file-search-store';
-import { fileSearchStore } from '../../storage/store';
-import type {
-  PathIndexBuild,
-  PathIndexEntry,
-  PathIndexPatch,
-  PathIndexStore,
-} from './path-index-store';
-import { RootIndex } from './root-index';
-import { NodePathScanner, type PathScanner, type PathScanOptions } from './scanner';
+import { FakeRootPathLister, type FakeListingStep } from '../../testing/fake-path-lister';
+import {
+  INITIAL_ATTACH_WAIT_MS,
+  PATCH_MIN_GAP_MS,
+  REFRESH_DURATION_FACTOR,
+  REFRESH_MIN_INTERVAL_MS,
+  RootIndex,
+} from './root-index';
 
 const cleanups: Array<() => void | Promise<void>> = [];
 
@@ -29,760 +25,340 @@ afterEach(async () => {
 });
 
 describe('RootIndex', () => {
-  it('publishes a full scan and translates file and directory watch signals into patches', async () => {
-    const rootPath = await createRoot();
-    await mkdir(path.join(rootPath, 'src'));
-    await writeFile(path.join(rootPath, 'src', 'old.ts'), 'old');
-    const store = createStore();
-    const root = store.upsertRoot({ rootKey: 'root-key', rootPath }).root;
-    const watcher = new FakeWatchService();
-    const scope = createScope({ label: 'root-index-test' });
-    const index = new RootIndex({
-      root,
-      store,
-      watcher,
-      scanner: new NodePathScanner(),
-      exclusions: new DefaultFileSearchExclusions({ caseSensitive: true }),
-      scope,
-      runScan: async (_signal, operation) => operation(),
-      runWatchStart: async (_signal, operation) => operation(),
+  it('lists once after the watcher attaches and becomes searchable', async () => {
+    const attach = deferred<Result<void, unknown>>();
+    const harness = await createHarness({
+      steps: [files(['src/app.ts', 'README.md'])],
+      watcher: new FakeWatchService(attach.promise),
     });
-    cleanups.push(() => scope.dispose());
 
-    await index.reconcile();
-    expect(hits(store)).toEqual([
-      { path: 'src', kind: 'directory' },
-      { path: 'src/old.ts', kind: 'file' },
-    ]);
+    await settle();
+    expect(harness.lister.listCount).toBe(0);
+    expect(harness.index.status).toEqual({ kind: 'building' });
 
-    await rm(path.join(rootPath, 'src'), { recursive: true });
-    watcher.emit([{ kind: 'delete', path: path.join(rootPath, 'src') }]);
-    await eventually(() => expect(hits(store)).toEqual([]));
-
-    await mkdir(path.join(rootPath, 'lib'));
-    await writeFile(path.join(rootPath, 'lib', 'new.ts'), 'new');
-    watcher.emit([{ kind: 'create', path: path.join(rootPath, 'lib') }]);
-    await eventually(() =>
-      expect(hits(store)).toEqual([
-        { path: 'lib', kind: 'directory' },
-        { path: 'lib/new.ts', kind: 'file' },
-      ])
-    );
-  });
-
-  it('applies the root exclusion policy during full scans', async () => {
-    const rootPath = await createRoot();
-    await mkdir(path.join(rootPath, 'src'));
-    await mkdir(path.join(rootPath, 'generated'));
-    await writeFile(path.join(rootPath, 'src', 'app.ts'), 'app');
-    await writeFile(path.join(rootPath, 'generated', 'client.ts'), 'generated');
-    const store = createStore();
-    const root = store.upsertRoot({ rootKey: 'root-key', rootPath }).root;
-    const watcher = new FakeWatchService();
-    const scope = createScope({ label: 'root-index-exclusions-test' });
-    const index = new RootIndex({
-      root,
-      store,
-      watcher,
-      scanner: new NodePathScanner(),
-      exclusions: new DefaultFileSearchExclusions({
-        caseSensitive: true,
-        patterns: ['generated'],
-      }),
-      scope,
-      runScan: async (_signal, operation) => operation(),
-      runWatchStart: async (_signal, operation) => operation(),
-    });
-    cleanups.push(() => scope.dispose());
-
-    await index.reconcile();
-
-    expect(hits(store)).toEqual([
-      { path: 'src', kind: 'directory' },
+    attach.resolve(ok(undefined));
+    await waitForStatus(harness.index, 'ready');
+    expect(paths(harness.index)).toEqual(['README.md', 'src/app.ts']);
+    expect(harness.index.search('app', ['file', 'directory'], 10)).toEqual([
       { path: 'src/app.ts', kind: 'file' },
     ]);
+    await vi.waitFor(() => expect(harness.index.watcherHealth).toBe('live'));
+
+    // Attached before listing: no gap-closing second listing, however long we wait.
+    await harness.clock.advanceBy(10 * REFRESH_MIN_INTERVAL_MS);
+    await settle();
+    expect(harness.lister.listCount).toBe(1);
   });
 
-  it('stops indexing a root at its entry cap and reports it once', async () => {
-    const rootPath = await createRoot();
-    for (const name of ['a.ts', 'b.ts', 'c.ts', 'd.ts']) {
-      await writeFile(path.join(rootPath, name), name);
-    }
-    const store = createStore();
-    const root = store.upsertRoot({ rootKey: 'root-key', rootPath }).root;
-    const scope = createScope({ label: 'root-index-cap-test' });
-    const capped: Array<[string, number]> = [];
-    const index = new RootIndex({
-      root,
-      store,
-      watcher: new FakeWatchService(),
-      scanner: new NodePathScanner(),
-      exclusions: new DefaultFileSearchExclusions({ caseSensitive: true }),
-      scope,
-      runScan: async (_signal, operation) => operation(),
-      runWatchStart: async (_signal, operation) => operation(),
-      maxEntries: 2,
-      onEntryCapReached: (cappedRoot, max) => capped.push([cappedRoot, max]),
+  it('starts the first listing after the attach wait and closes the gap once attached', async () => {
+    const attach = deferred<Result<void, unknown>>();
+    const harness = await createHarness({
+      steps: [files(['a.ts'])],
+      watcher: new FakeWatchService(attach.promise),
     });
-    cleanups.push(() => scope.dispose());
 
-    await index.reconcile();
-    await index.reconcile();
+    await harness.clock.advanceBy(INITIAL_ATTACH_WAIT_MS - 1);
+    expect(harness.lister.listCount).toBe(0);
+    await harness.clock.advanceBy(1);
+    await waitForStatus(harness.index, 'ready');
+    expect(harness.lister.listCount).toBe(1);
 
-    expect(hits(store)).toEqual([
-      { path: 'a.ts', kind: 'file' },
-      { path: 'b.ts', kind: 'file' },
-    ]);
-    expect(capped).toEqual([[rootPath, 2]]);
+    attach.resolve(ok(undefined));
+    // The gap-closing listing is urgent: it ignores the minimum interval.
+    await vi.waitFor(() => expect(harness.lister.listCount).toBe(2));
+    await vi.waitFor(() => expect(harness.index.watcherHealth).toBe('live'));
+    await harness.clock.advanceBy(10 * REFRESH_MIN_INTERVAL_MS);
+    await settle();
+    expect(harness.lister.listCount).toBe(2);
   });
 
-  it('does not scan or write update-only batches once the index is healthy', async () => {
-    const rootPath = await createRoot();
-    await writeFile(path.join(rootPath, 'changed.ts'), 'before');
-    const delegate = createStore();
-    const root = delegate.upsertRoot({ rootKey: 'root-key', rootPath }).root;
-    const store = new RecordingPatchStore(delegate);
-    const watcher = new FakeWatchService();
-    const scanner = new RecordingScanner();
-    const scope = createScope({ label: 'root-index-update-only-test' });
-    const index = new RootIndex({
-      root,
-      store,
-      watcher,
-      scanner,
-      exclusions: new DefaultFileSearchExclusions({ caseSensitive: true }),
-      scope,
-      runScan: async (_signal, operation) => operation(),
-      runWatchStart: async (_signal, operation) => operation(),
-    });
-    cleanups.push(() => scope.dispose());
-    // Attach before the first scan so no gap-closing rescan interferes with counts.
-    await reaches(index.watcherHealthChanges, scope, (health) => health === 'live');
-    await index.reconcile();
-
-    await writeFile(path.join(rootPath, 'changed.ts'), 'after');
-    await writeFile(path.join(rootPath, 'created.ts'), 'new');
-    watcher.emit([{ kind: 'update', path: path.join(rootPath, 'changed.ts') }]);
-    watcher.emit([{ kind: 'create', path: path.join(rootPath, 'created.ts') }]);
-    await eventually(() =>
-      expect(hits(delegate)).toEqual([
-        { path: 'changed.ts', kind: 'file' },
-        { path: 'created.ts', kind: 'file' },
-      ])
-    );
-
-    expect(scanner.scans).toEqual(['', 'created.ts']);
-    expect(store.appliedPatches).toEqual([
-      [{ kind: 'upsert', entry: { path: 'created.ts', kind: 'file' } }],
-    ]);
-  });
-
-  it('uses an update-only batch to recover a failed index without patching it first', async () => {
-    const rootPath = await createRoot();
-    await writeFile(path.join(rootPath, 'changed.ts'), 'contents');
-    const delegate = createStore();
-    const root = delegate.upsertRoot({ rootKey: 'root-key', rootPath }).root;
-    const store = new RecordingPatchStore(delegate);
-    const watcher = new FakeWatchService();
-    const failure = Object.assign(new Error('scan unavailable'), { code: 'EIO' });
-    const scanner = new ControllableFullScanner(failure);
-    const scope = createScope({ label: 'root-index-update-recovery-test' });
-    const index = new RootIndex({
-      root,
-      store,
-      watcher,
-      scanner,
-      exclusions: new DefaultFileSearchExclusions({ caseSensitive: true }),
-      scope,
-      runScan: async (_signal, operation) => operation(),
-      runWatchStart: async (_signal, operation) => operation(),
-    });
-    cleanups.push(() => scope.dispose());
-    // Attach before the first scan so no gap-closing rescan interferes with counts.
-    await reaches(index.watcherHealthChanges, scope, (health) => health === 'live');
-    await index.reconcile();
-
-    scanner.failNextFullScan();
-    await expect(index.reconcile()).rejects.toBe(failure);
-    watcher.emit([{ kind: 'update', path: path.join(rootPath, 'changed.ts') }]);
-    await reaches(index.statusChanges, scope, (status) => status.kind === 'ready');
-
-    expect(scanner.scans).toEqual(['', '', '']);
-    expect(store.appliedPatches).toEqual([]);
-  });
-
-  it('fully reconciles after the watcher reports a possible event gap', async () => {
-    const rootPath = await createRoot();
-    const store = createStore();
-    const root = store.upsertRoot({ rootKey: 'root-key', rootPath }).root;
-    const watcher = new FakeWatchService();
-    const scope = createScope({ label: 'root-index-resync-test' });
-    const index = new RootIndex({
-      root,
-      store,
-      watcher,
-      scanner: new NodePathScanner(),
-      exclusions: new DefaultFileSearchExclusions({ caseSensitive: true }),
-      scope,
-      runScan: async (_signal, operation) => operation(),
-      runWatchStart: async (_signal, operation) => operation(),
-    });
-    cleanups.push(() => scope.dispose());
-    await index.reconcile();
-
-    await writeFile(path.join(rootPath, 'unreported.ts'), 'new');
-    watcher.resync();
-    await eventually(() => expect(hits(store)).toEqual([{ path: 'unreported.ts', kind: 'file' }]));
-  });
-
-  it('applies watcher patches observed while an unpublished generation is still scanning', async () => {
-    const rootPath = await createRoot();
-    await writeFile(path.join(rootPath, 'before.ts'), 'before');
-    const store = createStore();
-    const root = store.upsertRoot({ rootKey: 'root-key', rootPath }).root;
-    const watcher = new FakeWatchService();
-    const scanner = new SnapshotPausingScanner();
-    const scope = createScope({ label: 'root-index-buffer-test' });
-    const index = new RootIndex({
-      root,
-      store,
-      watcher,
-      scanner,
-      exclusions: new DefaultFileSearchExclusions({ caseSensitive: true }),
-      scope,
-      runScan: async (_signal, operation) => operation(),
-      runWatchStart: async (_signal, operation) => operation(),
-    });
-    cleanups.push(() => scope.dispose());
-
-    const reconcile = index.reconcile();
-    await scanner.fullScanStarted.promise;
-    await writeFile(path.join(rootPath, 'during.ts'), 'during');
-    watcher.emit([{ kind: 'create', path: path.join(rootPath, 'during.ts') }]);
-    await scanner.subtreeScanCompleted.promise;
-    scanner.resumeFullScan.resolve();
-    await reconcile;
-
-    expect(hits(store)).toEqual([
-      { path: 'before.ts', kind: 'file' },
-      { path: 'during.ts', kind: 'file' },
-    ]);
-  });
-
-  it('coalesces concurrent reconciliation callers onto one scan', async () => {
-    const rootPath = await createRoot();
-    const store = createStore();
-    const root = store.upsertRoot({ rootKey: 'root-key', rootPath }).root;
-    const scanner = new BlockingFullScanner();
-    const scope = createScope({ label: 'root-index-coalescing-test' });
-    const index = new RootIndex({
-      root,
-      store,
-      watcher: new FakeWatchService(),
-      scanner,
-      exclusions: new DefaultFileSearchExclusions({ caseSensitive: true }),
-      scope,
-      runScan: async (_signal, operation) => operation(),
-      runWatchStart: async (_signal, operation) => operation(),
-    });
-    cleanups.push(() => scope.dispose());
-
-    const first = index.reconcile();
-    await scanner.started.promise;
-    const second = index.reconcile();
-    expect(scanner.fullScans).toBe(1);
-
-    scanner.resume.resolve();
-    await Promise.all([first, second]);
-    expect(index.status).toEqual({ kind: 'ready' });
-  });
-
-  it('runs one trailing reconciliation when resync is requested during a scan', async () => {
-    const rootPath = await createRoot();
-    const store = createStore();
-    const root = store.upsertRoot({ rootKey: 'root-key', rootPath }).root;
-    const watcher = new FakeWatchService();
-    const scanner = new FirstScanPausingScanner();
-    const scope = createScope({ label: 'root-index-trailing-reconcile-test' });
-    const index = new RootIndex({
-      root,
-      store,
-      watcher,
-      scanner,
-      exclusions: new DefaultFileSearchExclusions({ caseSensitive: true }),
-      scope,
-      runScan: async (_signal, operation) => operation(),
-      runWatchStart: async (_signal, operation) => operation(),
-    });
-    cleanups.push(() => scope.dispose());
-
-    const reconcile = index.reconcile();
-    await scanner.firstStarted.promise;
-    watcher.resync();
-    scanner.resumeFirst.resolve();
-    await reconcile;
-
-    expect(scanner.fullScans).toBe(2);
-    expect(index.status).toEqual({ kind: 'ready' });
-  });
-
-  it('discards a failed build and can publish a later recovery scan', async () => {
-    const rootPath = await createRoot();
-    const store = createStore();
-    const root = store.upsertRoot({ rootKey: 'root-key', rootPath }).root;
-    const failure = Object.assign(new Error('scan unavailable'), { code: 'EIO' });
-    const scanner = new FailOnceScanner(failure);
-    const scope = createScope({ label: 'root-index-recovery-test' });
-    const index = new RootIndex({
-      root,
-      store,
-      watcher: new FakeWatchService(),
-      scanner,
-      exclusions: new DefaultFileSearchExclusions({ caseSensitive: true }),
-      scope,
-      runScan: async (_signal, operation) => operation(),
-      runWatchStart: async (_signal, operation) => operation(),
-    });
-    cleanups.push(() => scope.dispose());
-
-    await expect(index.reconcile()).rejects.toBe(failure);
-    expect(index.status).toMatchObject({
-      kind: 'failed',
-      failure: { expected: { type: 'io' } },
-    });
-
-    await expect(index.reconcile()).resolves.toBeUndefined();
-    expect(scanner.fullScans).toBe(2);
-    expect(index.status).toEqual({ kind: 'ready' });
-  });
-
-  it('publishes a searchable generation when watcher attachment fails', async () => {
-    const rootPath = await createRoot();
-    await writeFile(path.join(rootPath, 'app.ts'), 'app');
-    const store = createStore();
-    const root = store.upsertRoot({ rootKey: 'root-key', rootPath }).root;
-    const watcher = new FakeWatchService(err(new Error('watch worker overloaded')));
-    const scope = createScope({ label: 'root-index-watch-failure-test' });
-    const index = new RootIndex({
-      root,
-      store,
-      watcher,
-      scanner: new NodePathScanner(),
-      exclusions: new DefaultFileSearchExclusions({ caseSensitive: true }),
-      scope,
-      runScan: async (_signal, operation) => operation(),
-      runWatchStart: async (_signal, operation) => operation(),
+  it('lists immediately when the watcher cannot attach, and keeps polling through the scheduler', async () => {
+    const failure = Object.assign(new Error('watch backend unavailable'), { code: 'EIO' });
+    const harness = await createHarness({
+      steps: [files(['a.ts'])],
+      watcher: new FakeWatchService(err(failure)),
       watchRetrySchedule: retrySchedules.never(),
+      degradedPollMs: 5,
     });
-    cleanups.push(() => scope.dispose());
 
-    await index.reconcile();
+    await waitForStatus(harness.index, 'ready');
+    expect(harness.index.watcherHealth).toBe('degraded');
+    expect(harness.lister.listCount).toBe(1);
 
-    expect(index.status).toEqual({ kind: 'ready' });
-    expect(hits(store)).toEqual([{ path: 'app.ts', kind: 'file' }]);
-    await reaches(index.watcherHealthChanges, scope, (health) => health === 'degraded');
-    expect(watcher.releaseCount).toBe(1);
-  });
-
-  it('publishes a searchable generation while watcher readiness is still pending', async () => {
-    const rootPath = await createRoot();
-    await writeFile(path.join(rootPath, 'app.ts'), 'app');
-    const store = createStore();
-    const root = store.upsertRoot({ rootKey: 'root-key', rootPath }).root;
-    let watchStarts = 0;
-    const scope = createScope({ label: 'root-index-watch-pending-test' });
-    const index = new RootIndex({
-      root,
-      store,
-      watcher: new FakeWatchService('pending'),
-      scanner: new NodePathScanner(),
-      exclusions: new DefaultFileSearchExclusions({ caseSensitive: true }),
-      scope,
-      runScan: async (_signal, operation) => operation(),
-      runWatchStart: async (_signal, operation) => {
-        watchStarts += 1;
-        return operation();
-      },
-    });
-    cleanups.push(() => scope.dispose());
-
-    await index.reconcile();
-
-    expect(index.status).toEqual({ kind: 'ready' });
-    expect(hits(store)).toEqual([{ path: 'app.ts', kind: 'file' }]);
-    expect(index.watcherHealth).toBe('attaching');
-    expect(watchStarts).toBe(1);
-  });
-
-  it('recovers with a fresh handle and closes the event gap before reporting live', async () => {
-    const rootPath = await createRoot();
-    const store = createStore();
-    const root = store.upsertRoot({ rootKey: 'root-key', rootPath }).root;
-    const secondReady = deferred<Result<void, unknown>>();
-    const watcher = new FakeWatchService(err(new Error('transient failure')), secondReady.promise);
-    const scanner = new SecondScanPausingScanner();
-    const scope = createScope({ label: 'root-index-watch-recovery-test' });
-    const index = new RootIndex({
-      root,
-      store,
-      watcher,
-      scanner,
-      exclusions: new DefaultFileSearchExclusions({ caseSensitive: true }),
-      scope,
-      runScan: async (_signal, operation) => operation(),
-      runWatchStart: async (_signal, operation) => operation(),
-      watchRetrySchedule: retrySchedules.fixed(0, 5),
-      degradedPollMs: 60_000,
-    });
-    cleanups.push(() => scope.dispose());
-
-    await index.reconcile();
-    await reaches(index.watcherHealthChanges, scope, (health) => health === 'degraded');
-    expect(watcher.releaseCount).toBe(1);
-
-    secondReady.resolve(ok(undefined));
-    await scanner.secondStarted.promise;
-    expect(index.watcherHealth).toBe('degraded');
-
-    scanner.resumeSecond.resolve();
-    await reaches(index.watcherHealthChanges, scope, (health) => health === 'live');
-    expect(watcher.watchCount).toBe(2);
-    expect(scanner.fullScans).toBe(2);
-    expect(index.status).toEqual({ kind: 'ready' });
+    // Many polls fire in real time, but listings follow the scheduler's spacing.
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    expect(harness.lister.listCount).toBe(1);
+    await harness.clock.advanceBy(REFRESH_MIN_INTERVAL_MS);
+    await vi.waitFor(() => expect(harness.lister.listCount).toBe(2));
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    expect(harness.lister.listCount).toBe(2);
   });
 
   it('does not retry watcher attachment for a definitively missing root', async () => {
-    const rootPath = await createRoot();
-    const store = createStore();
-    const root = store.upsertRoot({ rootKey: 'root-key', rootPath }).root;
-    const failure = Object.assign(new Error('watch root disappeared'), { code: 'ENOENT' });
-    const watcher = new FakeWatchService(err(failure), ok(undefined));
-    const scope = createScope({ label: 'root-index-watch-permanent-test' });
-    const index = new RootIndex({
-      root,
-      store,
+    const missing = Object.assign(new Error('root missing'), { code: 'ENOENT' });
+    const watcher = new FakeWatchService(err(missing));
+    const harness = await createHarness({
+      steps: [files([])],
       watcher,
-      scanner: new NodePathScanner(),
-      exclusions: new DefaultFileSearchExclusions({ caseSensitive: true }),
-      scope,
-      runScan: async (_signal, operation) => operation(),
-      runWatchStart: async (_signal, operation) => operation(),
-      watchRetrySchedule: retrySchedules.fixed(0, 5),
-      degradedPollMs: 1,
+      watchRetrySchedule: retrySchedules.fixed(1, 5),
     });
-    cleanups.push(() => scope.dispose());
 
-    await index.reconcile();
-    await reaches(index.watcherHealthChanges, scope, (health) => health === 'degraded');
+    await vi.waitFor(() => expect(harness.index.watcherHealth).toBe('degraded'));
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(watcher.watchCount).toBe(1);
   });
 
-  it('keeps a degraded root fresh through bounded polling', async () => {
-    const rootPath = await createRoot();
-    await writeFile(path.join(rootPath, 'early.ts'), 'early');
-    const store = createStore();
-    const root = store.upsertRoot({ rootKey: 'root-key', rootPath }).root;
-    const watcher = new FakeWatchService(err(new Error('watch worker overloaded')));
-    const scope = createScope({ label: 'root-index-degraded-poll-test' });
-    const index = new RootIndex({
-      root,
-      store,
-      watcher,
-      scanner: new NodePathScanner(),
-      exclusions: new DefaultFileSearchExclusions({ caseSensitive: true }),
-      scope,
-      runScan: async (_signal, operation) => operation(),
-      runWatchStart: async (_signal, operation) => operation(),
-      watchRetrySchedule: retrySchedules.never(),
-      degradedPollMs: 5,
+  it('patches the table from watcher events, at most one round per patch gap', async () => {
+    const harness = await createHarness({ steps: [files(['src/old.ts', 'src/keep.ts'])] });
+    await waitForStatus(harness.index, 'ready');
+    harness.lister.resolve = (changed) => ({
+      kind: 'patches',
+      patches: changed.map((changedPath) =>
+        changedPath === 'src/old.ts'
+          ? { kind: 'delete-subtree' as const, path: changedPath }
+          : { kind: 'upsert-file' as const, path: changedPath }
+      ),
     });
-    cleanups.push(() => scope.dispose());
 
-    await index.reconcile();
-    expect(hits(store)).toEqual([{ path: 'early.ts', kind: 'file' }]);
+    harness.watcher.emit([
+      { kind: 'delete', path: harness.native('src/old.ts') },
+      { kind: 'create', path: harness.native('src/new.ts') },
+    ]);
+    await vi.waitFor(() => expect(paths(harness.index)).toEqual(['src/keep.ts', 'src/new.ts']));
 
-    await writeFile(path.join(rootPath, 'late.ts'), 'late');
-    await eventually(() =>
-      expect(hits(store)).toEqual([
-        { path: 'early.ts', kind: 'file' },
-        { path: 'late.ts', kind: 'file' },
-      ])
-    );
+    harness.watcher.emit([{ kind: 'create', path: harness.native('lib/next.ts') }]);
+    await settle();
+    expect(harness.lister.resolveCalls).toHaveLength(1);
+    await harness.clock.advanceBy(PATCH_MIN_GAP_MS);
+    await vi.waitFor(() => expect(paths(harness.index)).toContain('lib/next.ts'));
+    expect(harness.lister.resolveCalls).toEqual([['src/old.ts', 'src/new.ts'], ['lib/next.ts']]);
+    expect(harness.lister.listCount).toBe(1);
   });
 
-  it('cancels active work and ignores later watcher events after disposal', async () => {
-    const rootPath = await createRoot();
-    const store = createStore();
-    const root = store.upsertRoot({ rootKey: 'root-key', rootPath }).root;
-    const watcher = new FakeWatchService();
-    const scanner = new DisposalBlockingScanner();
-    const scope = createScope({ label: 'root-index-disposal-test' });
-    const index = new RootIndex({
-      root,
-      store,
-      watcher,
-      scanner,
-      exclusions: new DefaultFileSearchExclusions({ caseSensitive: true }),
-      scope,
-      runScan: async (_signal, operation) => operation(),
-      runWatchStart: async (_signal, operation) => operation(),
+  it('ignores update-only batches and excluded paths once ready', async () => {
+    const harness = await createHarness({
+      steps: [files(['a.ts'])],
+      patterns: ['node_modules'],
     });
+    await waitForStatus(harness.index, 'ready');
 
-    const reconcile = index.reconcile();
-    void reconcile.catch(() => {});
-    await scanner.started.promise;
-    await scope.dispose(new Error('test disposal'));
+    harness.watcher.emit([{ kind: 'update', path: harness.native('a.ts') }]);
+    harness.watcher.emit([{ kind: 'create', path: harness.native('node_modules/x/index.js') }]);
+    await settle();
 
-    await expect(reconcile).rejects.toThrow('test disposal');
-    await expect(index.reconcile()).rejects.toThrow('disposed');
-    watcher.emit([{ kind: 'update', path: path.join(rootPath, 'after.ts') }]);
-    expect(watcher.releaseCount).toBe(1);
+    expect(harness.lister.resolveCalls).toEqual([]);
+    expect(harness.lister.listCount).toBe(1);
   });
 
-  it('marks the index degraded before attempting watcher-patch recovery', async () => {
-    const rootPath = await createRoot();
-    const delegate = createStore();
-    const root = delegate.upsertRoot({ rootKey: 'root-key', rootPath }).root;
-    const failure = Object.assign(new Error('patch storage unavailable'), { code: 'SQLITE_BUSY' });
-    const store = new PatchFailingStore(delegate, failure);
-    const watcher = new FakeWatchService();
-    const scanner = new RecoveryPausingScanner();
-    const scope = createScope({ label: 'root-index-degraded-test' });
-    const index = new RootIndex({
-      root,
-      store,
-      watcher,
-      scanner,
-      exclusions: new DefaultFileSearchExclusions({ caseSensitive: true }),
-      scope,
-      runScan: async (_signal, operation) => operation(),
-      runWatchStart: async (_signal, operation) => operation(),
+  it('never relists for changes the lister resolves as ignored', async () => {
+    const harness = await createHarness({ steps: [files(['a.ts'])] });
+    await waitForStatus(harness.index, 'ready');
+    // A lister drops paths under ignored directories (e.g. Saved/) without patches.
+    harness.lister.resolve = () => ({ kind: 'patches', patches: [] });
+
+    for (let round = 0; round < 5; round += 1) {
+      harness.watcher.emit([{ kind: 'create', path: harness.native(`Saved/build-${round}.log`) }]);
+      await harness.clock.advanceBy(PATCH_MIN_GAP_MS);
+      await settle();
+    }
+    await harness.clock.advanceBy(10 * REFRESH_MIN_INTERVAL_MS);
+    await settle();
+
+    expect(harness.lister.resolveCalls.length).toBeGreaterThan(0);
+    expect(harness.lister.listCount).toBe(1);
+    expect(paths(harness.index)).toEqual(['a.ts']);
+  });
+
+  it('replays events seen during a listing against the new table', async () => {
+    const gate = deferred<void>();
+    const harness = await createHarness({
+      steps: [{ kind: 'gate', release: gate.promise, then: files(['listed.ts']) }],
     });
-    cleanups.push(() => scope.dispose());
-    // Attach before the first scan so the blocking scanner only sees the recovery scan.
-    await reaches(index.watcherHealthChanges, scope, (health) => health === 'live');
-    await index.reconcile();
+    await vi.waitFor(() => expect(harness.lister.listCount).toBe(1));
 
-    await writeFile(path.join(rootPath, 'new.ts'), 'new');
-    watcher.emit([{ kind: 'create', path: path.join(rootPath, 'new.ts') }]);
-    await scanner.recoveryStarted.promise;
+    harness.watcher.emit([{ kind: 'create', path: harness.native('late.ts') }]);
+    await settle();
+    expect(harness.lister.resolveCalls).toEqual([]);
 
-    expect(index.status).toEqual({
+    gate.resolve();
+    await waitForStatus(harness.index, 'ready');
+    await vi.waitFor(() => expect(paths(harness.index)).toEqual(['late.ts', 'listed.ts']));
+    expect(harness.lister.listCount).toBe(1);
+  });
+
+  it('coalesces a resync storm into one rate-limited listing and one trailing listing', async () => {
+    const harness = await createHarness({ steps: [files(['a.ts'])] });
+    await waitForStatus(harness.index, 'ready');
+
+    for (let count = 0; count < 100; count += 1) harness.watcher.resync();
+    await settle();
+    expect(harness.lister.listCount).toBe(1);
+    await harness.clock.advanceBy(REFRESH_MIN_INTERVAL_MS - 1);
+    expect(harness.lister.listCount).toBe(1);
+
+    const gate = deferred<void>();
+    harness.lister.script({ kind: 'gate', release: gate.promise, then: files(['a.ts']) });
+    await harness.clock.advanceBy(1);
+    await vi.waitFor(() => expect(harness.lister.listCount).toBe(2));
+
+    // A storm during the listing queues exactly one trailing run.
+    for (let count = 0; count < 100; count += 1) harness.watcher.resync();
+    // The listing takes 4 s: the next one waits 5 x 4 s = 20 s after it ends.
+    await harness.clock.advanceBy(4_000);
+    gate.resolve();
+    await vi.waitFor(() => expect(harness.index.status.kind).toBe('ready'));
+    await settle();
+    expect(harness.lister.listCount).toBe(2);
+
+    await harness.clock.advanceBy(4_000 * REFRESH_DURATION_FACTOR - 1);
+    expect(harness.lister.listCount).toBe(2);
+    await harness.clock.advanceBy(1);
+    await vi.waitFor(() => expect(harness.lister.listCount).toBe(3));
+    await harness.clock.advanceBy(10 * REFRESH_MIN_INTERVAL_MS);
+    await settle();
+    expect(harness.lister.listCount).toBe(3);
+  });
+
+  it('relists once for root-level events', async () => {
+    const harness = await createHarness({ steps: [files(['a.ts'])] });
+    await waitForStatus(harness.index, 'ready');
+
+    harness.watcher.emit([{ kind: 'create', path: harness.rootPath }]);
+    harness.watcher.emit([{ kind: 'delete', path: harness.rootPath }]);
+    await harness.clock.advanceBy(REFRESH_MIN_INTERVAL_MS);
+    await vi.waitFor(() => expect(harness.lister.listCount).toBe(2));
+    await harness.clock.advanceBy(10 * REFRESH_MIN_INTERVAL_MS);
+    await settle();
+    expect(harness.lister.listCount).toBe(2);
+  });
+
+  it('escalates relist-required and failed patch rounds to a rate-limited listing', async () => {
+    const onError = vi.fn();
+    const harness = await createHarness({ steps: [files(['a.ts'])], onError });
+    await waitForStatus(harness.index, 'ready');
+
+    harness.lister.resolve = () => ({ kind: 'relist-required', reason: 'ignore rules changed' });
+    harness.watcher.emit([{ kind: 'create', path: harness.native('.gitignore') }]);
+    await harness.clock.advanceBy(PATCH_MIN_GAP_MS);
+    harness.lister.resolve = () => {
+      throw new Error('git check-ignore failed');
+    };
+    harness.watcher.emit([{ kind: 'create', path: harness.native('b.ts') }]);
+    await harness.clock.advanceBy(PATCH_MIN_GAP_MS);
+    await settle();
+
+    expect(harness.lister.resolveCalls).toHaveLength(2);
+    expect(onError).toHaveBeenCalledWith('file-search watcher patch failed', expect.any(Error));
+    expect(harness.lister.listCount).toBe(1);
+    expect(harness.index.status).toEqual({ kind: 'ready' });
+
+    await harness.clock.advanceBy(REFRESH_MIN_INTERVAL_MS);
+    await vi.waitFor(() => expect(harness.lister.listCount).toBe(2));
+    await harness.clock.advanceBy(10 * REFRESH_MIN_INTERVAL_MS);
+    await settle();
+    expect(harness.lister.listCount).toBe(2);
+  });
+
+  it('backs off after a failed first listing, ignores events meanwhile, and recovers', async () => {
+    const missing = Object.assign(new Error('root missing'), { code: 'ENOENT' });
+    const harness = await createHarness({
+      steps: [
+        { kind: 'fail', error: missing },
+        { kind: 'fail', error: missing },
+        files(['back.ts']),
+      ],
+      refreshRetrySchedule: retrySchedules.exponential({ initialMs: 20_000, maxMs: 300_000 }),
+    });
+
+    await waitForStatus(harness.index, 'failed');
+    expect(harness.index.status).toMatchObject({
       kind: 'failed',
-      failure: { expected: expect.objectContaining({ type: 'io', message: failure.message }) },
+      failure: { expected: { type: 'root-unavailable', reason: 'not-found' } },
     });
+
+    // Events and resyncs while failed never start a listing on their own.
+    harness.watcher.emit([{ kind: 'create', path: harness.native('x.ts') }]);
+    harness.watcher.emit([{ kind: 'create', path: harness.rootPath }]);
+    harness.watcher.resync();
+    await harness.clock.advanceBy(20_000 - 1);
+    await settle();
+    expect(harness.lister.listCount).toBe(1);
+    expect(harness.lister.resolveCalls).toEqual([]);
+
+    await harness.clock.advanceBy(1);
+    await vi.waitFor(() => expect(harness.lister.listCount).toBe(2));
+    await settle();
+    // Second failure doubles the backoff.
+    await harness.clock.advanceBy(40_000 - 1);
+    await settle();
+    expect(harness.lister.listCount).toBe(2);
+    await harness.clock.advanceBy(1);
+    await waitForStatus(harness.index, 'ready');
+    expect(paths(harness.index)).toEqual(['back.ts']);
+  });
+
+  it('keeps the previous table searchable when a later listing fails', async () => {
+    const onError = vi.fn();
+    const harness = await createHarness({ steps: [files(['kept.ts'])], onError });
+    await waitForStatus(harness.index, 'ready');
+    const statuses: string[] = [];
+    observe(harness.index.statusChanges, (snapshot) => statuses.push(snapshot.value.kind), {
+      scope: harness.scope,
+    });
+
+    harness.lister.script({ kind: 'fail', error: new Error('git exploded') });
+    harness.watcher.resync();
+    await harness.clock.advanceBy(REFRESH_MIN_INTERVAL_MS);
+    await vi.waitFor(() =>
+      expect(onError).toHaveBeenCalledWith(
+        'file-search refresh failed; keeping the previous listing',
+        expect.any(Error)
+      )
+    );
+
+    expect(harness.index.status).toEqual({ kind: 'ready' });
+    expect(statuses.every((status) => status === 'ready')).toBe(true);
+    expect(paths(harness.index)).toEqual(['kept.ts']);
+  });
+
+  it('reports the entry cap once per index lifetime', async () => {
+    const capped: Array<[string, number]> = [];
+    const harness = await createHarness({
+      steps: [files(['a.ts', 'b.ts', 'c.ts', 'd.ts'])],
+      maxEntries: 2,
+      onEntryCapReached: (rootPath, max) => capped.push([rootPath, max]),
+    });
+    await waitForStatus(harness.index, 'ready');
+
+    harness.watcher.resync();
+    await harness.clock.advanceBy(REFRESH_MIN_INTERVAL_MS);
+    await vi.waitFor(() => expect(harness.lister.listCount).toBe(2));
+    await settle();
+
+    expect(paths(harness.index)).toEqual(['a.ts', 'b.ts']);
+    expect(capped).toEqual([[harness.rootPath, 2]]);
+  });
+
+  it('cancels in-flight work and ignores later events after disposal', async () => {
+    const gate = deferred<void>();
+    const harness = await createHarness({
+      steps: [{ kind: 'gate', release: gate.promise, then: files(['a.ts']) }],
+    });
+    await vi.waitFor(() => expect(harness.lister.listCount).toBe(1));
+
+    await harness.scope.dispose();
+    expect(harness.lister.listCalls[0]?.signal.aborted).toBe(true);
+    gate.resolve();
+    harness.watcher.emit([{ kind: 'create', path: harness.rootPath }]);
+    harness.watcher.resync();
+    await harness.clock.advanceBy(10 * REFRESH_MIN_INTERVAL_MS);
+    await settle();
+
+    expect(harness.lister.listCount).toBe(1);
+    expect(harness.index.status).toEqual({ kind: 'building' });
+    expect(harness.watcher.releaseCount).toBe(1);
   });
 });
-
-class SnapshotPausingScanner implements PathScanner {
-  readonly fullScanStarted = deferred<void>();
-  readonly subtreeScanCompleted = deferred<void>();
-  readonly resumeFullScan = deferred<void>();
-  private readonly delegate = new NodePathScanner();
-
-  async *scan(
-    rootPath: string,
-    relativeRoot: PortableRelativePath,
-    options: PathScanOptions
-  ): AsyncIterable<PathIndexEntry> {
-    if (relativeRoot !== '') {
-      yield* this.delegate.scan(rootPath, relativeRoot, options);
-      this.subtreeScanCompleted.resolve();
-      return;
-    }
-
-    const snapshot: PathIndexEntry[] = [];
-    for await (const entry of this.delegate.scan(rootPath, relativeRoot, options)) {
-      snapshot.push(entry);
-    }
-    this.fullScanStarted.resolve();
-    await this.resumeFullScan.promise;
-    for (const entry of snapshot) yield entry;
-  }
-}
-
-class BlockingFullScanner implements PathScanner {
-  readonly started = deferred<void>();
-  readonly resume = deferred<void>();
-  fullScans = 0;
-
-  async *scan(): AsyncIterable<PathIndexEntry> {
-    this.fullScans += 1;
-    this.started.resolve();
-    await this.resume.promise;
-    yield* [];
-  }
-}
-
-class SecondScanPausingScanner implements PathScanner {
-  readonly secondStarted = deferred<void>();
-  readonly resumeSecond = deferred<void>();
-  fullScans = 0;
-  private readonly delegate = new NodePathScanner();
-
-  async *scan(
-    rootPath: string,
-    relativeRoot: PortableRelativePath,
-    options: PathScanOptions
-  ): AsyncIterable<PathIndexEntry> {
-    if (relativeRoot === '') {
-      this.fullScans += 1;
-      if (this.fullScans === 2) {
-        this.secondStarted.resolve();
-        await this.resumeSecond.promise;
-      }
-    }
-    yield* this.delegate.scan(rootPath, relativeRoot, options);
-  }
-}
-
-class FirstScanPausingScanner implements PathScanner {
-  readonly firstStarted = deferred<void>();
-  readonly resumeFirst = deferred<void>();
-  fullScans = 0;
-
-  async *scan(): AsyncIterable<PathIndexEntry> {
-    this.fullScans += 1;
-    if (this.fullScans === 1) {
-      this.firstStarted.resolve();
-      await this.resumeFirst.promise;
-    }
-    yield* [];
-  }
-}
-
-class FailOnceScanner implements PathScanner {
-  fullScans = 0;
-
-  constructor(private readonly failure: unknown) {}
-
-  async *scan(): AsyncIterable<PathIndexEntry> {
-    this.fullScans += 1;
-    if (this.fullScans === 1) throw this.failure;
-    yield* [];
-  }
-}
-
-class DisposalBlockingScanner implements PathScanner {
-  readonly started = deferred<void>();
-
-  async *scan(
-    _rootPath: string,
-    _relativeRoot: PortableRelativePath,
-    options: PathScanOptions
-  ): AsyncIterable<PathIndexEntry> {
-    this.started.resolve();
-    await new Promise<void>((_resolve, reject) => {
-      const cancel = (): void => reject(options.signal.reason);
-      if (options.signal.aborted) cancel();
-      else options.signal.addEventListener('abort', cancel, { once: true });
-    });
-    yield* [];
-  }
-}
-
-class RecoveryPausingScanner implements PathScanner {
-  readonly recoveryStarted = deferred<void>();
-  private readonly delegate = new NodePathScanner();
-  private fullScans = 0;
-
-  async *scan(
-    rootPath: string,
-    relativeRoot: PortableRelativePath,
-    options: PathScanOptions
-  ): AsyncIterable<PathIndexEntry> {
-    if (relativeRoot === '') {
-      this.fullScans += 1;
-      if (this.fullScans > 1) {
-        this.recoveryStarted.resolve();
-        await new Promise<void>((resolve) => {
-          if (options.signal.aborted) resolve();
-          else options.signal.addEventListener('abort', () => resolve(), { once: true });
-        });
-        return;
-      }
-    }
-    yield* this.delegate.scan(rootPath, relativeRoot, options);
-  }
-}
-
-class RecordingScanner implements PathScanner {
-  readonly scans: PortableRelativePath[] = [];
-  private readonly delegate = new NodePathScanner();
-
-  async *scan(
-    rootPath: string,
-    relativeRoot: PortableRelativePath,
-    options: PathScanOptions
-  ): AsyncIterable<PathIndexEntry> {
-    this.scans.push(relativeRoot);
-    yield* this.delegate.scan(rootPath, relativeRoot, options);
-  }
-}
-
-class ControllableFullScanner extends RecordingScanner {
-  private failNext = false;
-
-  constructor(private readonly failure: unknown) {
-    super();
-  }
-
-  failNextFullScan(): void {
-    this.failNext = true;
-  }
-
-  override async *scan(
-    rootPath: string,
-    relativeRoot: PortableRelativePath,
-    options: PathScanOptions
-  ): AsyncIterable<PathIndexEntry> {
-    if (relativeRoot === '' && this.failNext) {
-      this.failNext = false;
-      this.scans.push(relativeRoot);
-      throw this.failure;
-    }
-    yield* super.scan(rootPath, relativeRoot, options);
-  }
-}
-
-class RecordingPatchStore implements PathIndexStore {
-  readonly appliedPatches: PathIndexPatch[][] = [];
-
-  constructor(private readonly delegate: PathIndexStore) {}
-
-  beginBuild(rootId: number): PathIndexBuild {
-    return this.delegate.beginBuild(rootId);
-  }
-
-  applyPublishedPatches(rootId: number, patches: readonly PathIndexPatch[]): void {
-    this.appliedPatches.push([...patches]);
-    this.delegate.applyPublishedPatches(rootId, patches);
-  }
-
-  searchPaths(...args: Parameters<PathIndexStore['searchPaths']>) {
-    return this.delegate.searchPaths(...args);
-  }
-}
-
-class PatchFailingStore implements PathIndexStore {
-  constructor(
-    private readonly delegate: PathIndexStore,
-    private readonly failure: unknown
-  ) {}
-
-  beginBuild(rootId: number): PathIndexBuild {
-    return this.delegate.beginBuild(rootId);
-  }
-
-  applyPublishedPatches(_rootId: number, _patches: readonly PathIndexPatch[]): void {
-    throw this.failure;
-  }
-
-  searchPaths(...args: Parameters<PathIndexStore['searchPaths']>) {
-    return this.delegate.searchPaths(...args);
-  }
-}
 
 type FakeReadyOutcome = Result<void, unknown> | Promise<Result<void, unknown>> | 'pending';
 
@@ -828,51 +404,91 @@ class FakeWatchService implements IWatchService {
   async dispose(): Promise<void> {}
 }
 
-function createStore(): SqliteFileSearchStore {
-  const handle = fileSearchStore.open(':memory:');
-  const store = new SqliteFileSearchStore(handle);
-  cleanups.push(() => handle.close());
-  return store;
+type Harness = Readonly<{
+  index: RootIndex;
+  lister: FakeRootPathLister;
+  watcher: FakeWatchService;
+  clock: ManualClock;
+  scope: Scope;
+  rootPath: string;
+  native(relative: string): string;
+}>;
+
+async function createHarness(options: {
+  steps: FakeListingStep[];
+  watcher?: FakeWatchService;
+  patterns?: string[];
+  maxEntries?: number;
+  watchRetrySchedule?: ReturnType<typeof retrySchedules.never>;
+  refreshRetrySchedule?: ReturnType<typeof retrySchedules.never>;
+  degradedPollMs?: number;
+  onError?: (context: string, error: unknown) => void;
+  onEntryCapReached?: (rootPath: string, maxEntries: number) => void;
+}): Promise<Harness> {
+  const rootPath = await createRoot();
+  const scope = createScope({ label: 'root-index-test' });
+  cleanups.push(() => scope.dispose());
+  const clock = createManualClock();
+  const lister = new FakeRootPathLister(...options.steps);
+  const watcher = options.watcher ?? new FakeWatchService();
+  const index = new RootIndex({
+    root: { id: 1, rootKey: 'root-key', rootPath },
+    lister,
+    watcher,
+    exclusions: new DefaultFileSearchExclusions({
+      caseSensitive: true,
+      patterns: options.patterns ?? [],
+    }),
+    scope,
+    clock,
+    runScan: async (_signal, operation) => operation(),
+    runWatchStart: async (_signal, operation) => operation(),
+    watchRetrySchedule: options.watchRetrySchedule,
+    refreshRetrySchedule:
+      options.refreshRetrySchedule ??
+      retrySchedules.exponential({ initialMs: 5_000, maxMs: 300_000 }),
+    degradedPollMs: options.degradedPollMs,
+    maxEntries: options.maxEntries,
+    caseInsensitive: false,
+    onError: options.onError,
+    onEntryCapReached: options.onEntryCapReached,
+  });
+  index.start();
+  return {
+    index,
+    lister,
+    watcher,
+    clock,
+    scope,
+    rootPath,
+    native: (relative) => path.join(rootPath, ...relative.split('/')),
+  };
+}
+
+function files(list: readonly string[]): FakeListingStep {
+  return { kind: 'files', files: list };
+}
+
+function paths(index: RootIndex): string[] {
+  return index
+    .search('', ['file'], 100)
+    .map((hit) => hit.path)
+    .sort();
+}
+
+async function waitForStatus(index: RootIndex, kind: 'ready' | 'failed'): Promise<void> {
+  await vi.waitFor(() => expect(index.status.kind).toBe(kind));
+}
+
+/** Lets queued promise chains (runs, limiter hops, patch rounds) run to quiescence. */
+async function settle(): Promise<void> {
+  for (let index = 0; index < 10; index += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  }
 }
 
 async function createRoot(): Promise<string> {
   const root = await mkdtemp(path.join(os.tmpdir(), 'emdash-root-index-'));
   cleanups.push(() => rm(root, { recursive: true, force: true }));
   return realpath(root);
-}
-
-function hits(store: SqliteFileSearchStore): PathSearchHit[] {
-  const result = store.searchPaths('root-key', '', ['file', 'directory'], 20);
-  return result.kind === 'ready' ? result.hits : [];
-}
-
-/** Settles exactly when the cell publishes a matching value; no polling. */
-function reaches<T>(
-  source: Readable<T>,
-  scope: Scope,
-  predicate: (value: T) => boolean
-): Promise<void> {
-  return new Promise((resolve) => {
-    observe(
-      source,
-      (current) => {
-        if (predicate(current.value)) resolve();
-      },
-      { scope, immediate: true }
-    );
-  });
-}
-
-async function eventually(assertion: () => void): Promise<void> {
-  let lastError: unknown;
-  for (let attempt = 0; attempt < 100; attempt += 1) {
-    try {
-      assertion();
-      return;
-    } catch (error) {
-      lastError = error;
-      await new Promise((resolve) => setTimeout(resolve, 2));
-    }
-  }
-  throw lastError;
 }

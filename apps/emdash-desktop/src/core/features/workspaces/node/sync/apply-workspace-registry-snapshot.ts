@@ -1,4 +1,5 @@
 import type { WorkspaceRecords } from '@emdash/core/runtimes/workspace-registry/api';
+import { log } from '@emdash/shared/logger';
 import { and, eq, inArray, isNotNull, isNull } from 'drizzle-orm';
 import {
   compareWorkspaceRows,
@@ -72,9 +73,18 @@ export async function applyWorkspaceRegistrySnapshot(
 ): Promise<ApplyWorkspaceRegistrySnapshotResult> {
   const now = new Date().toISOString();
   const registry = createWorkspaceRegistry(input.db, { now: () => now });
+  const startedAt = performance.now();
   const { changed, ...result } = input.db.transaction((tx) =>
     applyWorkspaceRegistrySnapshotTx(tx, input, registry, now)
   );
+  const elapsedMs = performance.now() - startedAt;
+  if (elapsedMs > SLOW_APPLY_MS) {
+    log.warn('Slow workspace registry snapshot apply', {
+      name: 'applyWorkspaceRegistrySnapshot',
+      ms: Math.round(elapsedMs),
+      records: Object.keys(input.records).length,
+    });
+  }
   // Hosts republish their full map whenever any record is re-observed; only wake
   // workspace readers when this delivery actually changed a row.
   if (changed) appDbPokes.workspaces.poke({});
@@ -83,6 +93,8 @@ export async function applyWorkspaceRegistrySnapshot(
 
 /** How stale a row's `observedAt` may get before an unchanged delivery re-stamps it. */
 const OBSERVED_AT_RESOLUTION_MS = 30_000;
+/** Transactions slower than this are logged: they block the main process. */
+const SLOW_APPLY_MS = 500;
 
 function applyWorkspaceRegistrySnapshotTx(
   tx: DrizzleTx,

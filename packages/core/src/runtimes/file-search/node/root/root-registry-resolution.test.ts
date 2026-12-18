@@ -5,9 +5,10 @@ import { createScope, type Scope } from '@emdash/shared/concurrency';
 import { afterEach, describe, expect, it } from 'vitest';
 import { RootWatchError } from '../path/index/errors';
 import { hostPath as absolute } from '../testing/paths';
+import { InMemoryRootCatalog } from './in-memory-root-catalog';
 import type { RegisteredRoot, StoredFileSearchRoot } from './registered-root';
 import { NodeFileSearchRootResolver } from './root-identity';
-import { FileSearchRootRegistry, type RootCatalogStore } from './root-registry';
+import { FileSearchRootRegistry } from './root-registry';
 
 const cleanups: Array<() => void | Promise<void>> = [];
 
@@ -63,27 +64,20 @@ describe('FileSearchRootRegistry.resolveRegisteredRoot', () => {
     await releasing;
   });
 
-  it('keeps the catalog row when eviction fails and rejects access after disposal', async () => {
+  it('evicts the catalog row and rejects access after disposal', async () => {
     const rootPath = await createRootDirectory();
     const root = absolute(rootPath);
-    const catalog = new MemoryCatalog();
+    const catalog = new InMemoryRootCatalog();
     const { registry } = createRegistry({ catalog });
     await registry.acquireRoot({ root });
-    catalog.deleteFailure = Object.assign(new Error('database busy'), { code: 'SQLITE_BUSY' });
 
-    // Maintenance release succeeds; only the durable deletion fails, so the row
-    // survives as cold cache while the root is no longer actively registered.
-    await expect(registry.evictRoot({ root })).resolves.toMatchObject({ success: false });
-    expect(resolveRoot(registry, root)).toMatchObject({
-      success: false,
-      error: { type: 'root-not-registered' },
-    });
-    expect(catalog.listRoots()).toHaveLength(1);
-
-    catalog.deleteFailure = undefined;
     await expect(registry.evictRoot({ root })).resolves.toEqual({
       success: true,
       data: undefined,
+    });
+    expect(resolveRoot(registry, root)).toMatchObject({
+      success: false,
+      error: { type: 'root-not-registered' },
     });
     expect(catalog.listRoots()).toEqual([]);
 
@@ -92,32 +86,9 @@ describe('FileSearchRootRegistry.resolveRegisteredRoot', () => {
   });
 });
 
-class MemoryCatalog implements RootCatalogStore {
-  readonly roots = new Map<string, StoredFileSearchRoot>();
-  deleteFailure: unknown | undefined;
-  private nextId = 1;
-
-  listRoots(): StoredFileSearchRoot[] {
-    return [...this.roots.values()];
-  }
-
-  upsertRoot(input: { rootKey: string; rootPath: string }) {
-    const existing = this.roots.get(input.rootKey);
-    if (existing) return { kind: 'unchanged' as const, root: existing };
-    const root = { id: this.nextId++, ...input };
-    this.roots.set(root.rootKey, root);
-    return { kind: 'created' as const, root };
-  }
-
-  deleteRoot(rootKey: string): void {
-    if (this.deleteFailure !== undefined) throw this.deleteFailure;
-    this.roots.delete(rootKey);
-  }
-}
-
 function createRegistry(
   options: {
-    catalog?: MemoryCatalog;
+    catalog?: InMemoryRootCatalog;
     createRoot?: (
       record: StoredFileSearchRoot,
       scope: Scope,
@@ -128,7 +99,7 @@ function createRegistry(
 ): { registry: FileSearchRootRegistry; scope: Scope } {
   const scope = createScope({ label: 'root-registry-resolution-test' });
   const registry = new FileSearchRootRegistry({
-    catalog: options.catalog ?? new MemoryCatalog(),
+    catalog: options.catalog ?? new InMemoryRootCatalog(),
     resolver: new NodeFileSearchRootResolver(),
     createRoot:
       options.createRoot ??

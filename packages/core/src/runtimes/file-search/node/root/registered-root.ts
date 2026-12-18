@@ -1,9 +1,9 @@
 import type { ConcurrencyLimiter, Scope } from '@emdash/shared/concurrency';
+import type { EnvSource } from '#primitives/exec/api';
 import type { IWatchService } from '#services/fs-watch/api';
 import type { FileSearchExclusions } from '../exclusions';
-import type { PathIndexStore } from '../path/index/path-index-store';
 import { RootIndex } from '../path/index/root-index';
-import type { PathScanner } from '../path/index/scanner';
+import { createRootPathLister } from '../path/listing/path-lister';
 
 export type StoredFileSearchRoot = Readonly<{
   id: number;
@@ -21,9 +21,8 @@ export type RegisteredRoot = Readonly<{
 
 export type CreateRegisteredRootOptions = Readonly<{
   record: StoredFileSearchRoot;
-  indexStore: PathIndexStore;
   watcher: IWatchService;
-  scanner: PathScanner;
+  env: EnvSource;
   exclusions: FileSearchExclusions;
   exclusionsFingerprint: string;
   scope: Scope;
@@ -32,13 +31,18 @@ export type CreateRegisteredRootOptions = Readonly<{
   onError?: (context: string, error: unknown) => void;
 }>;
 
-/** Builds one registered root and starts its path-index reconciliation in the background. */
+/** Builds one registered root and starts its path-index maintenance in the background. */
 export function createRegisteredRoot(options: CreateRegisteredRootOptions): RegisteredRoot {
+  const lister = createRootPathLister({
+    rootPath: options.record.rootPath,
+    exclusions: options.exclusions,
+    env: options.env,
+    onError: options.onError,
+  });
   const index = new RootIndex({
     root: options.record,
-    store: options.indexStore,
+    lister,
     watcher: options.watcher,
-    scanner: options.scanner,
     exclusions: options.exclusions,
     scope: options.scope,
     runScan: (signal, operation) => options.scanLimiter.run(signal, operation),
@@ -50,11 +54,7 @@ export function createRegisteredRoot(options: CreateRegisteredRootOptions): Regi
         { rootPath, maxEntries }
       ),
   });
-  void index.reconcile().catch((error: unknown) => {
-    if (!options.scope.signal.aborted) {
-      options.onError?.('file-search reconciliation failed', error);
-    }
-  });
+  index.start();
   return {
     record: options.record,
     index,

@@ -2,6 +2,7 @@ import type { ConversationRecord } from '@emdash/core/runtimes/conversations/api
 import { openFixture } from '@tooling/utils/db';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createConversationRegistry } from '@core/features/conversations/api/node/registry';
+import { appDbPokes } from '@core/services/app-db/node/pokes';
 import { applyConversationSnapshot } from './apply-conversation-snapshot';
 
 const LOCAL_HOST = { location: 'local', sshConnectionId: null } as const;
@@ -351,6 +352,102 @@ describe('applyConversationSnapshot', () => {
     expect(registry.getLive('cloned-conv')).toMatchObject({
       location: 'local',
       sshConnectionId: null,
+    });
+  });
+
+  describe('unchanged redeliveries', () => {
+    let pokes = 0;
+    let unsubscribe: () => void = () => {};
+
+    beforeEach(() => {
+      pokes = 0;
+      unsubscribe = appDbPokes.conversations.subscription().subscribe(() => {
+        pokes += 1;
+      });
+    });
+
+    afterEach(() => {
+      unsubscribe();
+    });
+
+    function totalChanges(): number {
+      return (fixture.sqlite.prepare('SELECT total_changes() AS n').get() as { n: number }).n;
+    }
+
+    function storedStamps(id: string) {
+      return fixture.sqlite
+        .prepare('SELECT updated_at, last_observed_at FROM conversations WHERE id = ?')
+        .get(id);
+    }
+
+    async function deliver(record: ConversationRecord, observedAt: string) {
+      return applyConversationSnapshot({
+        db: fixture.db,
+        host: LOCAL_HOST,
+        records: { [record.conversationId]: record },
+        observedAt,
+      });
+    }
+
+    it('writes nothing and does not poke when nothing changed within 30 s', async () => {
+      const record = hostRecord({
+        conversationId: 'conv-1',
+        config: { version: '1', type: 'acp', model: 'opus', modeId: 'plan' },
+      });
+      await deliver(record, '2026-01-06T00:00:00.000Z');
+      expect(pokes).toBe(1);
+      const before = storedStamps('conv-1');
+      const changesBefore = totalChanges();
+
+      // Same observation, config keys in another order.
+      const reordered = {
+        ...record,
+        config: Object.fromEntries(Object.entries(record.config as object).reverse()),
+      };
+      const result = await deliver(reordered, '2026-01-06T00:00:29.999Z');
+
+      expect(result).toEqual({
+        adopted: 0,
+        refreshed: 1,
+        markedMissing: 0,
+        untracked: 0,
+        purgedTombstones: 0,
+      });
+      expect(totalChanges()).toBe(changesBefore);
+      expect(storedStamps('conv-1')).toEqual(before);
+      expect(pokes).toBe(1);
+    });
+
+    it('refreshes and pokes when an observed field changed', async () => {
+      await deliver(hostRecord({ conversationId: 'conv-1' }), '2026-01-06T00:00:00.000Z');
+      expect(pokes).toBe(1);
+
+      const result = await deliver(
+        hostRecord({ conversationId: 'conv-1', title: 'Renamed on host' }),
+        '2026-01-06T00:00:05.000Z'
+      );
+
+      expect(result).toMatchObject({ adopted: 0, refreshed: 1 });
+      expect(createConversationRegistry(fixture.db).getLive('conv-1')).toMatchObject({
+        title: 'Renamed on host',
+        lastObservedAt: '2026-01-06T00:00:05.000Z',
+      });
+      expect(pokes).toBe(2);
+    });
+
+    it('re-stamps an unchanged row once its stamp is 30 s old', async () => {
+      const record = hostRecord({ conversationId: 'conv-1' });
+      await deliver(record, '2026-01-06T00:00:00.000Z');
+      const before = storedStamps('conv-1') as { updated_at: string };
+
+      const result = await deliver(record, '2026-01-06T00:00:30.000Z');
+
+      expect(result).toMatchObject({ adopted: 0, refreshed: 1 });
+      expect(storedStamps('conv-1')).toEqual({
+        updated_at: before.updated_at,
+        last_observed_at: '2026-01-06T00:00:30.000Z',
+      });
+      expect(pokes).toBe(2);
     });
   });
 });

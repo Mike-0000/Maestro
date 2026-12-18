@@ -5,12 +5,12 @@ const env = { PATH: '/usr/bin' };
 const dependencies = {} as FileSearchWorkerSpecInput['dependencies'];
 
 describe('fileSearchWorkerSpec', () => {
-  it('includes ripgrepPath when provided', () => {
+  it('passes the legacy database path and ripgrepPath when provided', () => {
     const [component, options] = fileSearchWorkerSpec({
       executable: '/w/file-search.mjs',
       env,
       dependencies,
-      databasePath: '/data/file-search.db',
+      legacyDatabasePath: '/data/file-search.db',
       ripgrepPath: '/opt/bin/rg',
     });
     expect(component.id).toBe('file-search');
@@ -18,20 +18,17 @@ describe('fileSearchWorkerSpec', () => {
     expect(options.env).toBe(env);
     expect(component.requirements).toHaveProperty('userEnv');
     expect(component.configSchema.parse(options.config)).toEqual({
-      databasePath: '/data/file-search.db',
+      legacyDatabasePath: '/data/file-search.db',
       ripgrepPath: '/opt/bin/rg',
     });
   });
 
-  it('omits ripgrepPath when absent', () => {
+  it('omits optional settings when absent', () => {
     const [component, options] = fileSearchWorkerSpec({
       executable: '/w/file-search.mjs',
       env,
       dependencies,
-      databasePath: '/data/file-search.db',
     });
-    expect(component.configSchema.parse(options.config)).toEqual({
-      databasePath: '/data/file-search.db',
-    });
+    expect(component.configSchema.parse(options.config)).toEqual({});
   });
 });

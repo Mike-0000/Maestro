@@ -377,7 +377,6 @@
     "typecheck": "tsgo --noEmit -p tsconfig.json",
     "db:generate:automations": "drizzle-kit generate --config drizzle-automations.config.ts && tsx scripts/bundle-drizzle-migrations.ts src/runtimes/automations/node/persistence/migrations",
     "db:generate:conversations": "drizzle-kit generate --config drizzle-conversations.config.ts && tsx scripts/bundle-drizzle-migrations.ts src/runtimes/conversations/node/persistence/migrations",
-    "db:generate:file-search": "drizzle-kit generate --config drizzle-file-search.config.ts && tsx scripts/bundle-drizzle-migrations.ts src/runtimes/file-search/node/storage/migrations",
     "db:generate:workspace-registry": "drizzle-kit generate --config drizzle-workspace-registry.config.ts && tsx scripts/bundle-drizzle-migrations.ts src/runtimes/workspace-registry/node/persistence/migrations"
   },
   "dependencies": {
@@ -388,6 +387,7 @@
     "better-sqlite3": "^12.10.0",
     "croner": "^10.0.1",
     "drizzle-orm": "^0.45.2",
+    "ignore": "^7.0.5",
     "minimatch": "^10.2.5",
     "semver": "^7.8.4",
     "smol-toml": "^1.6.0",

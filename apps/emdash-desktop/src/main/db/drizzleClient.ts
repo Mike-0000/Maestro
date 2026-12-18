@@ -22,6 +22,9 @@ const DEFAULT_BUSY_TIMEOUT_MS = 5000;
 function openDatabase(filePath: string, busyTimeoutMs: number): Database.Database {
   const db = new Database(filePath);
   db.pragma('journal_mode = WAL');
+  // Already the better-sqlite3 build default for WAL connections; set explicitly so commits
+  // never fsync on the main thread if a future build changes that default.
+  db.pragma('synchronous = NORMAL');
   db.pragma(`busy_timeout = ${busyTimeoutMs}`);
   return db;
 }

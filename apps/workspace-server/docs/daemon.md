@@ -95,7 +95,9 @@ self-contained:
 - `.lock` prevents competing `start` calls from spawning duplicate daemons.
 - `.log` receives stdout/stderr from the detached daemon process.
 - `state/` stores runtime-owned databases, intents, attachments, and dependency selections. ACP
-  attachments are laid out per conversation.
+  attachments are laid out per conversation. `state/file-search.db` (and its `-wal`, `-shm`,
+  `-journal`, and `.backup-*` siblings) is a legacy path index: file search now keeps path
+  indexes in memory, and the file-search worker deletes these files on start.
 
 The socket directory is created with mode `0700`, so the filesystem boundary is
 the local user account. Desktop clients reach the socket through SSH, not through
