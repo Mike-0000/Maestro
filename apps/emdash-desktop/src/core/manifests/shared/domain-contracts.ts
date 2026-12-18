@@ -31,6 +31,7 @@ import { localUpdatesContract, localUpdatesDomain } from '@core/features/local-u
 import { machinesContract, machinesDomain } from '@core/features/machines/api';
 import { markdownViewerContract, markdownViewerDomain } from '@core/features/markdown-viewer/api';
 import { mcpContract, mcpDomain } from '@core/features/mcp/api';
+import { mediaGenContract, mediaGenDomain } from '@core/features/media-gen/api';
 import { previewServersContract, previewServersDomain } from '@core/features/preview-servers/api';
 import { projectsDomain, projectsWireContract } from '@core/features/projects/api';
 import { remoteAccessContract, remoteAccessDomain } from '@core/features/remote-access/api';
@@ -120,5 +121,6 @@ export const desktopDomainContracts = {
   [conductorDomain]: conductorContract,
   [talkDomain]: talkContract,
   [markdownViewerDomain]: markdownViewerContract,
+  [mediaGenDomain]: mediaGenContract,
   [viewersDomain]: viewersContract,
 } as const;

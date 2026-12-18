@@ -5,6 +5,7 @@ import { defineView } from '@core/primitives/views/api';
 export const settingsPageTabSchema = z.enum([
   'general',
   'chorus',
+  'media',
   'integrations',
   'interface',
   'browser',

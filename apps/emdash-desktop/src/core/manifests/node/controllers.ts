@@ -64,6 +64,7 @@ import { createLocalUpdatesWireController } from '@core/features/local-updates/n
 import { createMachinesWireController } from '@core/features/machines/node/wire-controller';
 import { createMarkdownViewerWireController } from '@core/features/markdown-viewer/node/wire-controller';
 import { createMcpWireController } from '@core/features/mcp/node/wire-controller';
+import { createMediaGenWireController } from '@core/features/media-gen/node/wire-controller';
 import type { PreviewServerAccessOperations } from '@core/features/preview-servers/node/preview-server-access-service';
 import { createPreviewServersWireController } from '@core/features/preview-servers/node/wire-controller';
 import type { ProjectAttachmentManager } from '@core/features/projects/api/node/project-attachment-manager';
@@ -657,6 +658,10 @@ export const desktopNodeControllers = {
   },
   markdownViewer: {
     create: ({ workspaceIdentity }) => createMarkdownViewerWireController({ workspaceIdentity }),
+  },
+  mediaGen: {
+    create: ({ chorus, logger, workspaceIdentity }) =>
+      createMediaGenWireController({ host: chorus, logger, workspaceIdentity }),
   },
   viewers: {
     create: ({ logger, scope }) => createViewersWireController({ logger, scope }),

@@ -11,7 +11,9 @@ import {
   scopedStoreToken,
   type AppScopedStoreContribution,
 } from '@core/primitives/scoped-stores/browser';
+import { seedAgentMessenger } from '../../api/browser/agent-message-seam';
 import { CONDUCTOR_COMMAND_CHANNEL } from '../../api/view-relay';
+import { createAgentMessenger } from '../../browser/agent-message-delivery';
 import { startAgentRequestBridge } from '../../browser/agent-request-bridge';
 import { ChatConductorManager } from '../../browser/chat-conductor/manager';
 import { ConductorStore } from '../../browser/conductor-store';
@@ -69,6 +71,12 @@ export const conductorAppStoreContributions: readonly AppScopedStoreContribution
         // Claude sessions a restart left idle on "didn't finish before the previous session
         // ended" are told to continue.
         () => startCanvasRestartStallWatcher(canvas),
+        // Other slices (media review feedback, finished media jobs) type messages into agents
+        // through the brain only, so each message is delivered once.
+        () => {
+          seedAgentMessenger(createAgentMessenger(canvas));
+          return () => seedAgentMessenger(undefined);
+        },
       ]);
     },
     dispose: (store) => {

@@ -273,6 +273,17 @@ export const tabDescriptorSchema = z.discriminatedUnion('kind', [
     isPreview: z.boolean(),
   }),
   z.object({
+    kind: z.literal('media-review'),
+    tabId: z.string(),
+    /** The review board's workspace, task and id (`ReviewRef` in the media-gen slice). */
+    projectId: z.string(),
+    workspaceId: z.string(),
+    taskId: z.string(),
+    reviewId: z.string(),
+    title: z.string(),
+    isPreview: z.boolean(),
+  }),
+  z.object({
     kind: z.literal('diff'),
     tabId: z.string(),
     path: gitFilePathSchema,

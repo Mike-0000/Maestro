@@ -89,6 +89,15 @@ export const SETTINGS_SEARCH_INDEX: SettingsSearchEntry[] = [
     description: 'New agents and browsers go to a region named after their project.',
     keywords: ['canvas', 'region', 'sub-canvas', 'subcanvas', 'project', 'spawn', 'group'],
   },
+  // Media generation
+  {
+    id: 'media-generation',
+    label: 'Media generation',
+    tab: 'media',
+    description:
+      'Let agents generate images and video through OpenRouter, with models and a daily limit.',
+    keywords: ['image', 'video', 'openrouter', 'generate', 'review'],
+  },
   // General
   {
     id: 'version',

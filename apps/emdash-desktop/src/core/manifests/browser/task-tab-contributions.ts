@@ -2,6 +2,7 @@ import { browserTaskTabContributions } from '@core/features/browser/contribution
 import { conversationTaskTabContributions } from '@core/features/conversations/contributions/tabs';
 import { editorTaskTabContributions } from '@core/features/editor/contributions/tabs';
 import { markdownViewerTaskTabContributions } from '@core/features/markdown-viewer/contributions/tabs';
+import { mediaGenTaskTabContributions } from '@core/features/media-gen/contributions/tabs';
 import { sourceControlTaskTabContributions } from '@core/features/source-control/contributions/tabs';
 import { terminalTaskTabContributions } from '@core/features/terminals/contributions/tabs';
 
@@ -12,4 +13,5 @@ export const taskTabContributions = [
   ...terminalTaskTabContributions,
   ...browserTaskTabContributions,
   ...markdownViewerTaskTabContributions,
+  ...mediaGenTaskTabContributions,
 ] as const;

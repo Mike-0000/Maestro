@@ -209,3 +209,53 @@ describe('LoopbackMcpServer', () => {
     expect((await send(restarted, ping, auth)).status).toBe(401);
   });
 });
+
+describe('LoopbackMcpServer with tools and instructions read per request', () => {
+  class DynamicServer extends LoopbackMcpServer<Scope> {
+    extra = false;
+
+    constructor() {
+      super(
+        {
+          name: 'dynamic',
+          tokenPrefix: 'dyn_t_',
+          instructions: () => (this.extra ? 'Base. Extra.' : 'Base.'),
+          // Asynchronous: the server awaits it at each tools/list.
+          tools: async () => [
+            { name: 'base', description: 'Base.', inputSchema: { type: 'object' } },
+            ...(this.extra
+              ? [{ name: 'extra', description: 'Extra.', inputSchema: { type: 'object' } }]
+              : []),
+          ],
+          logLabel: 'DynamicServer',
+          sameScope: () => true,
+        },
+        logger as never
+      );
+    }
+
+    async callTool(): Promise<ToolResult> {
+      return textResult('ok');
+    }
+  }
+
+  it('reads the tool list and the instructions at each request', async () => {
+    const server = new DynamicServer();
+    try {
+      const headers = (await server.register({ conversationId: 'c1', taskId: 't1' })).headers;
+      const port = server.listeningPort;
+      const read = async (method: string) =>
+        JSON.parse((await send(port, { jsonrpc: '2.0', id: 1, method }, headers)).body).result;
+      const names = async () =>
+        ((await read('tools/list')).tools as { name: string }[]).map((tool) => tool.name);
+
+      expect(await names()).toEqual(['base']);
+      expect((await read('initialize')).instructions).toBe('Base.');
+      server.extra = true;
+      expect(await names()).toEqual(['base', 'extra']);
+      expect((await read('initialize')).instructions).toBe('Base. Extra.');
+    } finally {
+      server.stop();
+    }
+  });
+});

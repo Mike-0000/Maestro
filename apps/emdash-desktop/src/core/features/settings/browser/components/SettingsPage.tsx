@@ -40,6 +40,7 @@ const SIDEBAR_ITEMS: PageSidebarMenuItem[] = [
   navItemFor('prompts'),
   // Reached from the voice bar too; listed here so the page shows where it sits.
   navItemFor('chorus'),
+  navItemFor('media'),
   LOCAL_SECTION,
   navItemFor('system'),
   navItemFor('workspaces-local'),
