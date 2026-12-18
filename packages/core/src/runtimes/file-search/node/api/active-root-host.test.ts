@@ -5,17 +5,14 @@ import { ok } from '@emdash/shared';
 import { createScope, type Scope } from '@emdash/shared/concurrency';
 import { cell } from '@emdash/wire/state';
 import { createTestWire } from '@emdash/wire/testing';
-import type Database from 'better-sqlite3';
 import { afterEach, describe, expect, it } from 'vitest';
-import type { StoreHandle } from '#primitives/sqlite-store/api';
 import { fileSearchContract } from '#runtimes/file-search/api';
 import type { RootIndex, RootIndexStatus } from '../path/index/root-index';
 import type { WatchSupervisorHealth } from '../path/index/watch-supervisor';
+import { InMemoryRootCatalog } from '../root/in-memory-root-catalog';
 import type { RegisteredRoot, StoredFileSearchRoot } from '../root/registered-root';
 import { NodeFileSearchRootResolver } from '../root/root-identity';
 import { FileSearchRootRegistry } from '../root/root-registry';
-import { SqliteFileSearchStore } from '../storage/sqlite-file-search-store';
-import { fileSearchStore, type FileSearchDb } from '../storage/store';
 import { hostPath as absolute } from '../testing/paths';
 import { createActiveRootHost } from './active-root-host';
 import { createFileSearchController } from './controller';
@@ -73,10 +70,9 @@ function createWire(
     fingerprint: string
   ) => RegisteredRoot
 ) {
-  const handle: StoreHandle<FileSearchDb, Database.Database> = fileSearchStore.open(':memory:');
   const scope = createScope({ label: 'active-root-host-test' });
   const registry = new FileSearchRootRegistry({
-    catalog: new SqliteFileSearchStore(handle),
+    catalog: new InMemoryRootCatalog(),
     resolver: new NodeFileSearchRootResolver(),
     createRoot: (record, rootScope, _exclusions, fingerprint) =>
       createRegisteredRoot
@@ -103,7 +99,6 @@ function createWire(
     await host.dispose();
     await registry.dispose();
     await scope.dispose();
-    handle.close();
   });
   return wire;
 }

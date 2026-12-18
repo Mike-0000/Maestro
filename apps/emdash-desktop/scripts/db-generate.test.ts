@@ -2,12 +2,11 @@ import { describe, expect, it } from 'vitest';
 import { DB_GENERATE_TARGETS, followUpMessage, resolveDbGenerateTarget } from './db-generate.ts';
 
 describe('resolveDbGenerateTarget', () => {
-  it('covers all five schemas', () => {
+  it('covers all four schemas', () => {
     expect(Object.keys(DB_GENERATE_TARGETS).sort()).toEqual([
       'app',
       'automations',
       'conversations',
-      'file-search',
       'workspace-registry',
     ]);
   });
@@ -27,10 +26,10 @@ describe('resolveDbGenerateTarget', () => {
       runScript: 'db:generate:automations',
       migrationsDir: 'packages/core/src/runtimes/automations/node/persistence/migrations',
     });
-    expect(resolveDbGenerateTarget('file-search')).toMatchObject({
+    expect(resolveDbGenerateTarget('workspace-registry')).toMatchObject({
       packageDir: 'packages/core',
-      runScript: 'db:generate:file-search',
-      migrationsDir: 'packages/core/src/runtimes/file-search/node/storage/migrations',
+      runScript: 'db:generate:workspace-registry',
+      migrationsDir: 'packages/core/src/runtimes/workspace-registry/node/persistence/migrations',
     });
   });
 

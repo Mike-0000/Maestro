@@ -16,8 +16,8 @@ export type ActiveRootHost = LeasedLiveModelProvider<typeof fileSearchContract.a
  * Hosts the `activeRoot` live model: each keyed attachment holds one registry
  * lease, released when the record's scope is disposed (last detach, transport
  * disconnect, or provider disposal). `lingerMs: 0` keeps lease semantics exact
- * — the last release stops maintenance immediately, and reactivation is cheap
- * because cold generations stay searchable.
+ * — the last release stops maintenance immediately; path search of an unleased
+ * root falls back to the runtime's short-lived cold listing cache.
  */
 export function createActiveRootHost(options: {
   registry: FileSearchRootRegistry;

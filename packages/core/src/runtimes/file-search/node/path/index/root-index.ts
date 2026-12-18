@@ -1,50 +1,64 @@
 import type { Run, Scope } from '@emdash/shared/concurrency';
-import { throwIfAborted, waitWithSignal, type RetrySchedule } from '@emdash/shared/scheduling';
-import { cell, peek, type Cell, type Readable } from '@emdash/wire/state';
+import {
+  retrySchedules,
+  systemClock,
+  waitWithSignal,
+  type Clock,
+  type RetrySchedule,
+  type TimerHandle,
+} from '@emdash/shared/scheduling';
+import { cell, observe, peek, type Cell, type Readable } from '@emdash/wire/state';
 import {
   ROOT_RELATIVE_PATH,
   type HostAbsolutePath,
   type PortableRelativePath,
 } from '#primitives/path/api';
-import type { PathSearchError } from '#runtimes/file-search/api';
+import type { PathEntryKind, PathSearchError, PathSearchHit } from '#runtimes/file-search/api';
 import type { IWatchService, WatchEvent } from '#services/fs-watch/api';
 import { toExpectedRootOrIndexError } from '../../error-mapping';
 import type { FileSearchExclusions } from '../../exclusions';
 import { hostAbsolutePathFromNative } from '../../native-paths';
 import type { StoredFileSearchRoot } from '../../root/registered-root';
+import { DEFAULT_MAX_ROOT_ENTRIES, type RootPathLister } from '../listing/path-lister';
 import { affectedSubtrees } from './affected-subtrees';
-import type {
-  PathIndexBuild,
-  PathIndexEntry,
-  PathIndexPatch,
-  PathIndexStore,
-} from './path-index-store';
-import type { PathScanner } from './scanner';
+import { PathTable } from './path-table';
 import { WatchSupervisor, type WatchSupervisorHealth } from './watch-supervisor';
 
 const WATCH_DEBOUNCE_MS = 50;
-const SCAN_WRITE_BATCH_SIZE = 500;
-/**
- * Paths one root indexes at most. Generated output that is not excluded by name (render caches,
- * browser profiles) can run to hundreds of thousands of files, and every rebuild rewrites them
- * all; past this the scan stops and the root is searchable over what it has.
- */
-export const DEFAULT_MAX_ROOT_ENTRIES = 200_000;
+/** How long the first listing waits for the watcher, so events after it are not missed. */
+export const INITIAL_ATTACH_WAIT_MS = 2_000;
+/** Minimum gap between the end of one full listing and the start of the next. */
+export const REFRESH_MIN_INTERVAL_MS = 10_000;
+/** The next listing starts no sooner than this many durations of the last one after its end. */
+export const REFRESH_DURATION_FACTOR = 5;
+/** Upper bound for the duration-based spacing. */
+export const REFRESH_MAX_SPACING_MS = 300_000;
+/** Minimum gap between two incremental patch rounds. */
+export const PATCH_MIN_GAP_MS = 250;
+/** Paths buffered while a listing runs; past this a trailing listing replaces the replay. */
+export const REPLAY_PATH_LIMIT = 10_000;
+
+const defaultRefreshRetrySchedule = (): RetrySchedule =>
+  retrySchedules.jitter(retrySchedules.exponential({ initialMs: 5_000, maxMs: 300_000 }));
 
 type RunLimited = <T>(signal: AbortSignal, operation: () => Promise<T>) => Promise<T>;
 
 type RootIndexOptions = Readonly<{
   root: StoredFileSearchRoot;
-  store: PathIndexStore;
+  lister: RootPathLister;
   watcher: IWatchService;
-  scanner: PathScanner;
   exclusions: FileSearchExclusions;
   scope: Scope;
   runScan: RunLimited;
   runWatchStart: RunLimited;
+  clock?: Clock;
   watchRetrySchedule?: RetrySchedule;
+  /** Backoff after failed listings; reset by a successful one. */
+  refreshRetrySchedule?: RetrySchedule;
   degradedPollMs?: number;
   maxEntries?: number;
+  /** Fold path keys of the in-memory table; defaults to the platform convention. */
+  caseInsensitive?: boolean;
   onError?: (context: string, error: unknown) => void;
   onEntryCapReached?: (rootPath: string, maxEntries: number) => void;
 }>;
@@ -58,30 +72,64 @@ export type RootIndexStatus =
   | Readonly<{ kind: 'ready' }>
   | Readonly<{ kind: 'failed'; failure: RootIndexFailure }>;
 
-/** Keeps one registered root's published path generation current. */
+type RefreshRequest = Readonly<{ urgent: boolean }>;
+
+/**
+ * Keeps one registered root's in-memory path table current.
+ *
+ * Full listings go through one coalesced scheduler per root: at most one runs and one more is
+ * queued behind it, starts are spaced by a minimum interval that grows with the listing's cost,
+ * and failures back off exponentially. Watcher events between listings become incremental
+ * patches, resolved one batch at a time; anything the lister cannot patch escalates to a
+ * (rate-limited) listing instead of looping.
+ */
 export class RootIndex {
   private readonly scope: Scope;
   private readonly root: HostAbsolutePath;
+  private readonly clock: Clock;
+  private readonly retrySchedule: RetrySchedule;
   private readonly supervisor: WatchSupervisor;
-  private publicationState:
-    | { kind: 'published' }
-    | { kind: 'building'; patches: PathIndexPatch[] } = {
-    kind: 'published',
-  };
-  private eventQueue: Promise<void> = Promise.resolve();
-  private reconcileRun: Run<void> | undefined;
-  private trailingReconcileRequested = false;
-  private entryCapReported = false;
   private readonly currentStatus: Cell<RootIndexStatus> = cell(
     { kind: 'building' },
     { equals: sameSteadyStatus }
   );
+
+  private table: PathTable | undefined;
+  private entryCapReported = false;
+
+  // Watcher attachment and the first listing.
   private attached = false;
+  private initialRequested = false;
+  private initialTimer: TimerHandle | undefined;
   private needsGapClose = false;
+
+  // Refresh scheduling.
+  private refreshRun: Run<void> | undefined;
+  private refreshTimer: TimerHandle | undefined;
+  private refreshTimerDueAt = 0;
+  private trailing: RefreshRequest | undefined;
+  private nextAllowedAt = 0;
+  private backoffUntil = 0;
+  private consecutiveFailures = 0;
+  private listing = false;
+
+  // Incremental patches.
+  private readonly pending = new Set<PortableRelativePath>();
+  private readonly replay = new Set<PortableRelativePath>();
+  private replayOverflowed = false;
+  private drainRun: Run<void> | undefined;
+  private activePatch: Promise<void> | undefined;
+  private lastPatchAt: number | undefined;
 
   constructor(private readonly options: RootIndexOptions) {
     this.root = hostAbsolutePathFromNative(options.root.rootPath);
     this.scope = options.scope.child(`file-search-root-${options.root.id}`);
+    this.clock = options.clock ?? systemClock;
+    this.retrySchedule = options.refreshRetrySchedule ?? defaultRefreshRetrySchedule();
+    this.scope.add(() => {
+      this.initialTimer?.dispose();
+      this.refreshTimer?.dispose();
+    });
     this.supervisor = new WatchSupervisor({
       rootPath: options.root.rootPath,
       watcher: options.watcher,
@@ -92,8 +140,8 @@ export class RootIndex {
       retrySchedule: options.watchRetrySchedule,
       degradedPollMs: options.degradedPollMs,
       onEvents: (events) => this.enqueueEvents(events),
-      onRefresh: () => this.requestReconcile(),
-      onAttached: () => this.closeAttachmentGap(),
+      onRefresh: () => this.requestRefresh({ urgent: false }),
+      onAttached: () => this.handleAttached(),
       isPermanentFailure: (error) => this.isPermanentWatchFailure(error),
       onError: options.onError,
     });
@@ -115,76 +163,54 @@ export class RootIndex {
     return this.supervisor.healthChanges;
   }
 
-  /** Coalesces concurrent requests and settles when the current reconciliation attempt settles. */
-  reconcile(): Promise<void> {
-    if (this.scope.state !== 'open') {
-      return Promise.reject(new Error('Root index is disposed'));
+  /**
+   * Starts maintenance: the first listing begins as soon as the watcher attaches, fails to
+   * attach, or `INITIAL_ATTACH_WAIT_MS` passes, whichever comes first.
+   */
+  start(): void {
+    if (this.scope.state !== 'open' || this.initialRequested || this.initialTimer) return;
+    if (this.attached) {
+      this.requestInitialListing();
+      return;
     }
-    if (this.reconcileRun) return this.reconcileRun.value();
-
-    if (peek(this.currentStatus).kind !== 'failed') this.currentStatus.set({ kind: 'building' });
-    const run = this.scope.run('reconcile', (signal) => this.reconcileLoop(signal));
-    this.reconcileRun = run;
-    void run.exit.then(() => {
-      if (this.reconcileRun === run) this.reconcileRun = undefined;
-      if (this.trailingReconcileRequested && this.scope.state === 'open') {
-        this.trailingReconcileRequested = false;
-        this.requestReconcile();
-      }
-    });
-    return run.value();
+    this.initialTimer = this.clock.schedule(INITIAL_ATTACH_WAIT_MS, () =>
+      this.requestInitialListing()
+    );
+    observe(
+      this.supervisor.healthChanges,
+      (health) => {
+        if (health.value === 'degraded') this.requestInitialListing();
+      },
+      { scope: this.scope, immediate: true }
+    );
   }
 
-  private async reconcileLoop(signal: AbortSignal): Promise<void> {
-    do {
-      this.trailingReconcileRequested = false;
-      await this.reconcileOnce(signal);
-    } while (this.trailingReconcileRequested && this.scope.state === 'open');
+  /** Searches the current table. Callers check `status` first; no table yields no hits. */
+  search(query: string, kinds: readonly PathEntryKind[], limit: number): PathSearchHit[] {
+    return this.table?.search(query, kinds, limit) ?? [];
   }
 
-  private async reconcileOnce(signal: AbortSignal): Promise<void> {
-    let build: PathIndexBuild | undefined;
-    const startedUnattached = !this.attached;
-    if (startedUnattached) this.needsGapClose = true;
-    try {
-      throwIfAborted(signal, 'Root index cancelled');
-      const activeBuild = this.options.store.beginBuild(this.options.root.id);
-      build = activeBuild;
-      this.publicationState = { kind: 'building', patches: [] };
-
-      await this.options.runScan(signal, () => this.populateBuild(activeBuild, signal));
-
-      // Events already queued run before this barrier. Later events run after the synchronous
-      // publish below and therefore patch the newly-published generation.
-      const barrier = this.eventQueue.then(() => undefined);
-      this.eventQueue = barrier;
-      await waitWithSignal(barrier, signal, 'Root index cancelled');
-      throwIfAborted(signal, 'Root index cancelled');
-
-      const finalPatches =
-        this.publicationState.kind === 'building' ? this.publicationState.patches : [];
-      activeBuild.publish(finalPatches);
-      this.publicationState = { kind: 'published' };
-      if (!startedUnattached) this.needsGapClose = false;
-      if (!this.trailingReconcileRequested) this.currentStatus.set({ kind: 'ready' });
-    } catch (error) {
-      if (build) {
-        try {
-          build.discard();
-        } catch (discardError) {
-          this.report('file-search path-index discard failed', discardError);
-        }
-      }
-      this.publicationState = { kind: 'published' };
-      this.currentStatus.set({ kind: 'failed', failure: this.classifyFailure(error) });
-      throw error;
-    }
+  private requestInitialListing(): void {
+    if (this.initialRequested || this.scope.state !== 'open') return;
+    this.initialRequested = true;
+    this.initialTimer?.dispose();
+    this.initialTimer = undefined;
+    this.requestRefresh({ urgent: true });
   }
 
-  private async closeAttachmentGap(): Promise<void> {
+  private async handleAttached(): Promise<void> {
     this.attached = true;
-    if (this.needsGapClose) this.requestReconcile();
-    while (this.reconcileRun) await this.reconcileRun.exit;
+    if (!this.initialRequested) {
+      // Attached before the first listing began: that listing sees every later event.
+      this.requestInitialListing();
+      return;
+    }
+    if (!this.needsGapClose) return;
+    // A listing ran (or runs) while nothing watched the root: list again once attached.
+    this.requestRefresh({ urgent: true });
+    while (this.refreshRun && this.scope.state === 'open') {
+      await this.refreshRun.exit;
+    }
   }
 
   private isPermanentWatchFailure(error: unknown): boolean {
@@ -198,102 +224,233 @@ export class RootIndex {
     return expected.reason === 'not-found' || expected.reason === 'not-a-directory';
   }
 
-  private async populateBuild(build: PathIndexBuild, signal: AbortSignal): Promise<void> {
-    const maxEntries = this.options.maxEntries ?? DEFAULT_MAX_ROOT_ENTRIES;
-    let count = 0;
-    let batch: PathIndexEntry[] = [];
-    for await (const entry of this.options.scanner.scan(
-      this.options.root.rootPath,
-      ROOT_RELATIVE_PATH,
-      { signal, exclusions: this.options.exclusions }
-    )) {
-      if (count >= maxEntries) {
-        if (!this.entryCapReported) {
-          this.entryCapReported = true;
-          this.options.onEntryCapReached?.(this.options.root.rootPath, maxEntries);
-        }
-        break;
-      }
-      count += 1;
-      batch.push(entry);
-      if (batch.length < SCAN_WRITE_BATCH_SIZE) continue;
-      build.append(batch);
-      batch = [];
+  // ---------------------------------------------------------------------------------------------
+  // Refresh scheduling
+
+  private requestRefresh(request: RefreshRequest): void {
+    if (this.scope.state !== 'open') return;
+    if (this.refreshRun) {
+      this.trailing = { urgent: (this.trailing?.urgent ?? false) || request.urgent };
+      return;
     }
-    if (batch.length > 0) build.append(batch);
+    this.scheduleRefresh(request);
   }
+
+  private scheduleRefresh(request: RefreshRequest): void {
+    if (this.scope.state !== 'open') return;
+    const now = this.clock.now();
+    const dueAt = Math.max(now, request.urgent ? 0 : this.nextAllowedAt, this.backoffUntil);
+    if (this.refreshTimer?.active) {
+      if (dueAt >= this.refreshTimerDueAt) return;
+      this.refreshTimer.dispose();
+    }
+    this.refreshTimer = undefined;
+    if (dueAt <= now) {
+      this.startRefresh();
+      return;
+    }
+    this.refreshTimerDueAt = dueAt;
+    this.refreshTimer = this.clock.schedule(dueAt - now, () => {
+      this.refreshTimer = undefined;
+      this.startRefresh();
+    });
+  }
+
+  private startRefresh(): void {
+    if (this.refreshRun || this.scope.state !== 'open') return;
+    this.trailing = undefined;
+    const run = this.scope.run('refresh', (signal) => this.refreshOnce(signal));
+    this.refreshRun = run;
+    void run.exit.then(() => {
+      if (this.refreshRun === run) this.refreshRun = undefined;
+      const trailing = this.trailing;
+      this.trailing = undefined;
+      if (trailing && this.scope.state === 'open') this.scheduleRefresh(trailing);
+    });
+  }
+
+  private async refreshOnce(signal: AbortSignal): Promise<void> {
+    const startedAt = this.clock.now();
+    const startedUnattached = !this.attached;
+    if (startedUnattached) this.needsGapClose = true;
+    this.beginListing();
+    try {
+      const maxEntries = this.options.maxEntries ?? DEFAULT_MAX_ROOT_ENTRIES;
+      const listing = await this.options.runScan(signal, () =>
+        this.options.lister.listAll({ signal, maxEntries })
+      );
+      const table = PathTable.fromFiles(listing.files, {
+        caseInsensitive: this.options.caseInsensitive,
+      });
+
+      // A patch round already resolving against the old table finishes before the swap.
+      if (this.activePatch) await waitWithSignal(this.activePatch, signal, 'Root index cancelled');
+      if (signal.aborted) return;
+
+      this.table = table;
+      if (listing.truncated && !this.entryCapReported) {
+        this.entryCapReported = true;
+        this.options.onEntryCapReached?.(this.options.root.rootPath, maxEntries);
+      }
+      if (!startedUnattached) this.needsGapClose = false;
+      this.consecutiveFailures = 0;
+      this.backoffUntil = 0;
+      this.nextAllowedAt = this.spacingAfter(startedAt);
+      this.currentStatus.set({ kind: 'ready' });
+    } catch (error) {
+      if (signal.aborted || this.scope.state !== 'open') return;
+      this.recordFailure(startedAt, error);
+    } finally {
+      this.endListing();
+    }
+  }
+
+  private recordFailure(startedAt: number, error: unknown): void {
+    const delayMs = this.retrySchedule.delayFor(this.consecutiveFailures) ?? REFRESH_MAX_SPACING_MS;
+    this.consecutiveFailures += 1;
+    const now = this.clock.now();
+    this.backoffUntil = now + delayMs;
+    this.nextAllowedAt = this.spacingAfter(startedAt);
+    if (this.table) {
+      // The previous listing stays searchable; a stale index beats an empty one.
+      this.report('file-search refresh failed; keeping the previous listing', error);
+    } else {
+      this.currentStatus.set({ kind: 'failed', failure: this.classifyFailure(error) });
+      this.report('file-search listing failed', error);
+    }
+    // The backoff timer owns retries: events never trigger a listing on their own after this.
+    if (!this.trailing) this.trailing = { urgent: false };
+  }
+
+  private spacingAfter(startedAt: number): number {
+    const end = this.clock.now();
+    const duration = Math.max(0, end - startedAt);
+    const spacing = Math.min(
+      REFRESH_MAX_SPACING_MS,
+      Math.max(REFRESH_MIN_INTERVAL_MS, duration * REFRESH_DURATION_FACTOR)
+    );
+    return end + spacing;
+  }
+
+  private beginListing(): void {
+    this.listing = true;
+    // Queued paths are already covered by the listing; replaying them afterwards is harmless.
+    for (const path of this.pending) this.addReplayPath(path);
+    this.pending.clear();
+  }
+
+  private endListing(): void {
+    this.listing = false;
+    if (this.replayOverflowed) {
+      this.replayOverflowed = false;
+      this.replay.clear();
+      if (this.scope.state === 'open') {
+        this.trailing = { urgent: this.trailing?.urgent ?? false };
+      }
+      return;
+    }
+    if (!this.table) {
+      // Nothing to patch: the next listing sees the current state anyway.
+      this.replay.clear();
+      return;
+    }
+    for (const path of this.replay) this.pending.add(path);
+    this.replay.clear();
+    this.kickDrain();
+  }
+
+  private addReplayPath(path: PortableRelativePath): void {
+    if (this.replayOverflowed) return;
+    if (this.replay.size >= REPLAY_PATH_LIMIT) {
+      this.replayOverflowed = true;
+      this.replay.clear();
+      return;
+    }
+    this.replay.add(path);
+  }
+
+  // ---------------------------------------------------------------------------------------------
+  // Watcher events
 
   private enqueueEvents(events: WatchEvent[]): void {
     if (this.scope.state !== 'open' || events.length === 0) return;
-    if (events.every((event) => event.kind === 'update')) {
-      const status = peek(this.currentStatus);
-      if (status.kind === 'ready') return;
-      if (status.kind === 'failed') {
-        this.requestReconcile();
-        return;
-      }
-    }
+    if (events.every((event) => event.kind === 'update') && this.status.kind === 'ready') return;
 
-    const previous = this.eventQueue;
-    const run = this.scope.run('watch-patch', async (signal) => {
-      await waitWithSignal(previous, signal, 'Root index cancelled');
-      const paths = affectedSubtrees(events, this.options.root.rootPath, this.options.exclusions);
-      if (paths.some((entry) => entry === ROOT_RELATIVE_PATH)) {
-        this.requestReconcile();
-        return;
-      }
-
-      const patches: PathIndexPatch[] = [];
-      for (const relativePath of paths) {
-        patches.push(await this.patchForPath(relativePath, signal));
-      }
-      if (patches.length === 0) return;
-
-      if (this.publicationState.kind === 'building') {
-        this.publicationState.patches.push(...patches);
-      } else this.options.store.applyPublishedPatches(this.options.root.id, patches);
-    });
-    this.eventQueue = run.value().catch((error: unknown) => {
-      if (this.scope.signal.aborted) return;
-      this.currentStatus.set({ kind: 'failed', failure: this.classifyFailure(error) });
-      this.report('file-search watcher patch failed', error);
-      this.requestReconcile();
-    });
-  }
-
-  private async patchForPath(
-    relativePath: PortableRelativePath,
-    signal: AbortSignal
-  ): Promise<PathIndexPatch> {
-    const entries: PathIndexEntry[] = [];
-    await this.options.runScan(signal, async () => {
-      for await (const entry of this.options.scanner.scan(
-        this.options.root.rootPath,
-        relativePath,
-        { signal, exclusions: this.options.exclusions }
-      )) {
-        entries.push(entry);
-      }
-    });
-
-    if (entries.length === 1 && entries[0].path === relativePath && entries[0].kind === 'file') {
-      return { kind: 'upsert', entry: entries[0] };
-    }
-    if (entries.length === 0) return { kind: 'delete-subtree', path: relativePath };
-    return { kind: 'replace-subtree', path: relativePath, entries };
-  }
-
-  private requestReconcile(): void {
-    if (this.scope.state !== 'open') return;
-    if (this.reconcileRun) {
-      this.trailingReconcileRequested = true;
+    const paths = affectedSubtrees(events, this.options.root.rootPath, this.options.exclusions);
+    if (paths.length === 0) return;
+    if (paths.some((entry) => entry === ROOT_RELATIVE_PATH)) {
+      this.requestRefresh({ urgent: false });
       return;
     }
-    void this.reconcile().catch((error: unknown) => {
-      if (!this.scope.signal.aborted) {
-        this.report('file-search reconciliation failed', error);
+    if (this.listing) {
+      for (const path of paths) this.addReplayPath(path);
+      return;
+    }
+    // No table yet (waiting for the first listing, or it failed): the next listing covers it.
+    if (!this.table) return;
+    for (const path of paths) this.pending.add(path);
+    this.kickDrain();
+  }
+
+  private kickDrain(): void {
+    if (this.drainRun || this.pending.size === 0 || this.scope.state !== 'open') return;
+    const run = this.scope.run('watch-patch', (signal) => this.drainLoop(signal));
+    this.drainRun = run;
+    void run.exit.then((exit) => {
+      if (this.drainRun === run) this.drainRun = undefined;
+      if (exit.kind === 'failure' && !this.scope.signal.aborted) {
+        this.report('file-search watcher patch failed', exit.error);
       }
+      if (this.scope.state === 'open' && !this.listing) this.kickDrain();
     });
+  }
+
+  private async drainLoop(signal: AbortSignal): Promise<void> {
+    while (this.pending.size > 0 && !this.listing && this.table && !signal.aborted) {
+      if (this.lastPatchAt !== undefined) {
+        const waitMs = this.lastPatchAt + PATCH_MIN_GAP_MS - this.clock.now();
+        if (waitMs > 0) await this.clock.sleep(waitMs, { signal });
+        if (this.listing || !this.table) return;
+      }
+      const paths = reduceToSubtrees([...this.pending]);
+      this.pending.clear();
+      if (paths.length === 0) continue;
+      const patch = this.patchOnce(paths, this.table, signal);
+      this.activePatch = patch;
+      try {
+        await patch;
+      } finally {
+        if (this.activePatch === patch) this.activePatch = undefined;
+        this.lastPatchAt = this.clock.now();
+      }
+    }
+  }
+
+  private async patchOnce(
+    paths: PortableRelativePath[],
+    table: PathTable,
+    signal: AbortSignal
+  ): Promise<void> {
+    try {
+      const resolution = await this.options.runScan(signal, () =>
+        this.options.lister.resolveChanges(paths, {
+          signal,
+          isIndexedFile: (path) => table.hasFile(path),
+        })
+      );
+      if (signal.aborted) return;
+      if (resolution.kind === 'relist-required') {
+        this.requestRefresh({ urgent: false });
+        return;
+      }
+      // A listing swapped in meanwhile already reflects these paths.
+      if (this.table !== table) return;
+      if (resolution.patches.length > 0) table.apply(resolution.patches);
+    } catch (error) {
+      if (signal.aborted || this.scope.state !== 'open') return;
+      this.report('file-search watcher patch failed', error);
+      this.requestRefresh({ urgent: false });
+    }
   }
 
   private report(context: string, error: unknown): void {
@@ -309,6 +466,29 @@ export class RootIndex {
     );
     return expected ? { expected } : { unexpected: error };
   }
+}
+
+/** Drops duplicates and paths below another path of the set. */
+function reduceToSubtrees(paths: readonly PortableRelativePath[]): PortableRelativePath[] {
+  const unique = new Set(paths);
+  const ordered = [...unique].sort((left, right) => depth(left) - depth(right));
+  return ordered.filter((candidate) => !hasAncestorIn(candidate, unique));
+}
+
+function hasAncestorIn(
+  candidate: PortableRelativePath,
+  set: ReadonlySet<PortableRelativePath>
+): boolean {
+  let index = candidate.lastIndexOf('/');
+  while (index > 0) {
+    if (set.has(candidate.slice(0, index) as PortableRelativePath)) return true;
+    index = candidate.lastIndexOf('/', index - 1);
+  }
+  return false;
+}
+
+function depth(path: PortableRelativePath): number {
+  return path === '' ? 0 : path.split('/').length;
 }
 
 /** Building/ready re-announcements are no-ops; failures always publish. */

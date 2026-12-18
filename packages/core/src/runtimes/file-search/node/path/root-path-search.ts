@@ -5,15 +5,13 @@ import {
   type PathSearchInput,
   type PathSearchResult,
 } from '#runtimes/file-search/api';
-import { indexNotReady, toExpectedStoreError } from '../error-mapping';
+import { indexNotReady } from '../error-mapping';
 import type { RegisteredRoot } from '../root/registered-root';
-import type { PathIndexStore } from './index/path-index-store';
 
 /** Executes one synchronous path-index query against a registered root. */
 export function searchRootPaths(
   root: RegisteredRoot,
-  input: PathSearchInput,
-  store: PathIndexStore
+  input: PathSearchInput
 ): Result<PathSearchResult, PathSearchError> {
   const status = root.index.status;
   switch (status.kind) {
@@ -28,46 +26,7 @@ export function searchRootPaths(
       break;
   }
 
-  try {
-    const result = store.searchPaths(
-      root.record.rootKey,
-      input.query,
-      input.kinds,
-      input.limit ?? PATH_SEARCH_DEFAULT_LIMIT
-    );
-    return result.kind === 'ready' ? ok({ hits: result.hits }) : err(indexNotReady(input.root));
-  } catch (error) {
-    const expected = toExpectedStoreError(
-      input.root,
-      error,
-      'Unable to query the file-search index'
-    );
-    if (expected) return err(expected);
-    throw error;
-  }
-}
-
-/** Serves the cold published generation of a root with no active registration. */
-export function searchColdPaths(
-  rootKey: string,
-  input: PathSearchInput,
-  store: PathIndexStore
-): Result<PathSearchResult, PathSearchError> | undefined {
-  try {
-    const result = store.searchPaths(
-      rootKey,
-      input.query,
-      input.kinds,
-      input.limit ?? PATH_SEARCH_DEFAULT_LIMIT
-    );
-    return result.kind === 'ready' ? ok({ hits: result.hits }) : undefined;
-  } catch (error) {
-    const expected = toExpectedStoreError(
-      input.root,
-      error,
-      'Unable to query the file-search index'
-    );
-    if (expected) return err(expected);
-    throw error;
-  }
+  return ok({
+    hits: root.index.search(input.query, input.kinds, input.limit ?? PATH_SEARCH_DEFAULT_LIMIT),
+  });
 }

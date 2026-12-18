@@ -12,7 +12,8 @@ export type FileSearchWorkerSpecInput = {
   executable: string;
   env: NodeJS.ProcessEnv;
   dependencies: ProvidedWireComponentRequirements<(typeof fileSearchComponent)['requirements']>;
-  databasePath: string;
+  /** The SQLite path index earlier versions kept; deleted on worker start when given. */
+  legacyDatabasePath?: string;
   ripgrepPath?: string;
 };
 
@@ -28,7 +29,7 @@ export function fileSearchWorkerSpec(
       env: input.env,
       dependencies: input.dependencies,
       config: {
-        databasePath: input.databasePath,
+        ...(input.legacyDatabasePath ? { legacyDatabasePath: input.legacyDatabasePath } : {}),
         ...(input.ripgrepPath ? { ripgrepPath: input.ripgrepPath } : {}),
       },
     },

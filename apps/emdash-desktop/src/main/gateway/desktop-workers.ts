@@ -379,7 +379,7 @@ function startDesktopWorkersWithHost(
           executable: desktopWorkerPath('file-search'),
           env: process.env,
           dependencies: { watcher, userEnv: userShellEnv },
-          databasePath: resolveFileSearchDatabasePath(),
+          legacyDatabasePath: resolveFileSearchDatabasePath(),
         })
       );
       return await worker.ready();

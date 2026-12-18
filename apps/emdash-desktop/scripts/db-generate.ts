@@ -1,6 +1,6 @@
 /**
- * Unified Drizzle migration dispatcher over the five schemas in the repo:
- * the app schema plus the four stores in packages/core. Takes the target
+ * Unified Drizzle migration dispatcher over the four schemas in the repo:
+ * the app schema plus the three stores in packages/core. Takes the target
  * schema name, runs the right db:generate script in the right package, and
  * prints the follow-up obligations so they cannot be missed.
  *
@@ -34,11 +34,6 @@ export const DB_GENERATE_TARGETS: Record<string, DbGenerateTarget> = {
     packageDir: 'packages/core',
     runScript: 'db:generate:conversations',
     migrationsDir: 'packages/core/src/runtimes/conversations/node/persistence/migrations',
-  },
-  'file-search': {
-    packageDir: 'packages/core',
-    runScript: 'db:generate:file-search',
-    migrationsDir: 'packages/core/src/runtimes/file-search/node/storage/migrations',
   },
   'workspace-registry': {
     packageDir: 'packages/core',

@@ -7,15 +7,20 @@ import { FileSearchRuntime } from '#runtimes/file-search/node/file-search-runtim
 import { fsWatchContract } from '#services/fs-watch/api';
 import { createProcessWatchServiceFromDependency } from '#services/fs-watch/node/process-watch-service';
 import { userShellEnvContract } from '#services/shell-env/api';
-import { fileSearchStore } from './storage/store';
+import { removeLegacyFileSearchDatabase } from './legacy-database-cleanup';
 
 export const fileSearchComponentConfigSchema = z.object({
-  databasePath: z
+  /**
+   * The SQLite path index earlier versions kept. Only used to delete it (and its WAL, journal and
+   * backup siblings) on start; path indexes now live in memory.
+   */
+  legacyDatabasePath: z
     .string()
     .min(1)
     .refine((value) => value === ':memory:' || path.isAbsolute(value), {
-      message: 'File-search database path must be absolute or :memory:',
-    }),
+      message: 'File-search legacy database path must be absolute or :memory:',
+    })
+    .optional(),
   ripgrepPath: z.string().min(1).optional(),
   maxConcurrentScans: z.number().int().positive().optional(),
   maxConcurrentContentSearches: z.number().int().positive().optional(),
@@ -32,8 +37,20 @@ export const fileSearchComponent = defineWireComponent({
   },
   configSchema: fileSearchComponentConfigSchema,
   create: ({ config, dependencies, instance, logger, scope }) => {
-    const handle = fileSearchStore.open(config.databasePath);
-    scope.add(() => handle.close());
+    const legacyDatabasePath = config.legacyDatabasePath;
+    if (legacyDatabasePath) {
+      // Fire-and-forget: a locked or slow disk must never delay the worker becoming ready.
+      void scope
+        .run('legacy-db-cleanup', async () => {
+          const result = await removeLegacyFileSearchDatabase(legacyDatabasePath, {
+            onError: (context, error) => logger.warn(context, { error }),
+          });
+          if (result.removed.length > 0 || result.deferred.length > 0) {
+            logger.info('file-search legacy database cleanup', result);
+          }
+        })
+        .exit.catch(() => undefined);
+    }
 
     const watcher = createProcessWatchServiceFromDependency({
       client: dependencies.watcher,
@@ -41,7 +58,6 @@ export const fileSearchComponent = defineWireComponent({
       scope,
     });
     const runtime = new FileSearchRuntime({
-      handle,
       watcher,
       env: () => dependencies.userEnv.get(),
       ripgrepPath: config.ripgrepPath,

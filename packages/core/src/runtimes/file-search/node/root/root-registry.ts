@@ -1,6 +1,5 @@
 import { err, ok, type Result } from '@emdash/shared';
 import {
-  createConcurrencyLimiter,
   createLifecycleRegistry,
   type LifecycleRegistry,
   type Scope,
@@ -17,15 +16,10 @@ import {
   exclusionPolicyConflict,
   rootNotRegistered,
   toExpectedRootOrIndexError,
-  toExpectedStoreError,
 } from '../error-mapping';
 import type { FileSearchExclusions } from '../exclusions';
-import { hostAbsolutePathFromNative } from '../native-paths';
 import type { RegisteredRoot, StoredFileSearchRoot } from './registered-root';
 import type { NodeFileSearchRootResolver, ResolvedFileSearchRoot } from './root-identity';
-
-/** Keeps catalog validation background work that cannot crowd out active registrations. */
-const MAX_CONCURRENT_VALIDATION_PROBES = 2;
 
 type RootStartInput = Readonly<{
   root: HostAbsolutePath;
@@ -48,7 +42,7 @@ export type FileSearchRootUpsertResult = Readonly<{
   root: StoredFileSearchRoot;
 }>;
 
-/** Persistence view owned by registered-root lifecycle policy. */
+/** Catalog of known roots and their internal ids, owned by registered-root lifecycle policy. */
 export interface RootCatalogStore {
   listRoots(): StoredFileSearchRoot[];
   upsertRoot(input: { rootKey: string; rootPath: string }): FileSearchRootUpsertResult;
@@ -68,12 +62,11 @@ type FileSearchRootRegistryOptions = {
   compileExclusions(patterns: readonly string[]): FileSearchExclusions;
   /** Patterns used when input has no exclusions. */
   defaultExclusionPatterns: readonly string[];
-  probeRootMissing?: (root: HostAbsolutePath) => Promise<boolean>;
   scope: Scope;
   onError?: (context: string, error: unknown) => void;
 };
 
-/** Owns leased maintenance lifecycle and durable cataloging for canonical file-search roots. */
+/** Owns leased maintenance lifecycle and cataloging for canonical file-search roots. */
 export class FileSearchRootRegistry {
   private readonly lifecycle: LifecycleRegistry<
     RootStartInput,
@@ -92,25 +85,6 @@ export class FileSearchRootRegistry {
       start: (input, scope) => this.startRoot(input, scope),
       stop: () => ok(),
       onObserverError: ({ error }) => this.report('file-search root observer failed', error),
-    });
-  }
-
-  /**
-   * Prunes catalog rows whose roots are definitively gone. Persisted rows are
-   * cold caches, not registrations: construction starts no maintenance, and
-   * this sweep only ever deletes rows — it never attaches watchers or scans.
-   *
-   * Settles when the sweep finishes and never rejects; failures are reported
-   * through `onError`. Callers that do not care about completion may void it.
-   */
-  startCatalogValidation(): Promise<void> {
-    const run = this.options.scope.run('file-search-catalog-validation', (signal) =>
-      this.validateCatalog(signal)
-    );
-    return run.value().catch((error: unknown) => {
-      if (!this.options.scope.signal.aborted) {
-        this.report('file-search catalog validation failed', error);
-      }
     });
   }
 
@@ -168,9 +142,9 @@ export class FileSearchRootRegistry {
   }
 
   /**
-   * Deletes a root's durable cache: stops any active maintenance, invalidates
-   * outstanding leases, and removes the catalog row. Not part of the ordinary
-   * activation/deactivation lifecycle — the root can be re-leased and rebuilt.
+   * Forgets a root: stops any active maintenance, invalidates outstanding leases,
+   * and removes the catalog row. Not part of the ordinary activation/deactivation
+   * lifecycle — the root can be re-leased and rebuilt.
    */
   async evictRoot(
     input: FileSearchRootInput
@@ -181,13 +155,7 @@ export class FileSearchRootRegistry {
     }
     this.leases.delete(rootKey);
     await this.lifecycle.stop(rootKey, undefined);
-    try {
-      this.options.catalog.deleteRoot(rootKey);
-    } catch (error) {
-      const expected = toExpectedStoreError(input.root, error, 'Unable to evict file-search root');
-      if (expected) return err(expected);
-      throw error;
-    }
+    this.options.catalog.deleteRoot(rootKey);
     await this.lifecycle.forceRemove(rootKey, new Error('File-search root evicted'));
     return ok();
   }
@@ -222,18 +190,7 @@ export class FileSearchRootRegistry {
     if (!resolved.success) return resolved;
     this.assertResolvedIdentity(input, resolved.data);
 
-    let upserted: FileSearchRootUpsertResult;
-    try {
-      upserted = this.options.catalog.upsertRoot(resolved.data);
-    } catch (error) {
-      const expected = toExpectedStoreError(
-        input.root,
-        error,
-        'Unable to persist file-search root'
-      );
-      if (expected) return err(expected);
-      throw error;
-    }
+    const upserted = this.options.catalog.upsertRoot(resolved.data);
 
     const fingerprint = JSON.stringify(input.exclusionPatterns);
     const exclusions = this.options.compileExclusions(input.exclusionPatterns);
@@ -247,16 +204,7 @@ export class FileSearchRootRegistry {
         'Unable to attach file-search maintenance',
         'root'
       );
-      if (upserted.kind === 'created') {
-        try {
-          this.options.catalog.deleteRoot(upserted.root.rootKey);
-        } catch (rollbackError) {
-          throw new AggregateError(
-            [error, rollbackError],
-            'File-search registration rollback failed'
-          );
-        }
-      }
+      if (upserted.kind === 'created') this.options.catalog.deleteRoot(upserted.root.rootKey);
       if (expected) return err(expected);
       throw error;
     }
@@ -280,42 +228,6 @@ export class FileSearchRootRegistry {
       if (this.lifecycle.state(rootKey).kind === 'disposed') return;
       await this.lifecycle.stop(rootKey, undefined);
     };
-  }
-
-  private async validateCatalog(signal: AbortSignal): Promise<void> {
-    const limiter = createConcurrencyLimiter(MAX_CONCURRENT_VALIDATION_PROBES);
-    await Promise.all(
-      this.options.catalog.listRoots().map(async (stored) => {
-        try {
-          await limiter.run(signal, () => this.validateCatalogRow(stored));
-        } catch (error) {
-          // One unreadable row must not stop the sweep from reaching the rest.
-          if (this.options.scope.signal.aborted || signal.aborted) return;
-          this.report('file-search catalog validation failed', error);
-        }
-      })
-    );
-  }
-
-  private async validateCatalogRow(stored: StoredFileSearchRoot): Promise<void> {
-    // Registered roots own their rows; the sweep only inspects cold ones.
-    if (this.lifecycle.state(stored.rootKey).kind !== 'idle') return;
-    const missing = await this.probeRootMissing(hostAbsolutePathFromNative(stored.rootPath));
-    if (!missing) return;
-    // Re-check after the probe: a root registered mid-probe must not be pruned.
-    if (this.lifecycle.state(stored.rootKey).kind !== 'idle') return;
-    this.options.catalog.deleteRoot(stored.rootKey);
-  }
-
-  private async probeRootMissing(root: HostAbsolutePath): Promise<boolean> {
-    if (this.options.probeRootMissing) return this.options.probeRootMissing(root);
-    const resolved = await this.options.resolver.resolve(root);
-    if (resolved.success) return false;
-    const error = resolved.error;
-    return (
-      error.type === 'root-unavailable' &&
-      (error.reason === 'not-found' || error.reason === 'not-a-directory')
-    );
   }
 
   private assertResolvedIdentity(input: RootStartInput, resolved: ResolvedFileSearchRoot): void {

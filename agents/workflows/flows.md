@@ -73,7 +73,6 @@ prints the follow-up obligations (fixtures, migration tests) after generating:
 | `app` | `apps/emdash-desktop` | `apps/emdash-desktop/drizzle/` |
 | `automations` | `packages/core` | `packages/core/src/runtimes/automations/node/persistence/migrations/` |
 | `conversations` | `packages/core` | `packages/core/src/runtimes/conversations/node/persistence/migrations/` |
-| `file-search` | `packages/core` | `packages/core/src/runtimes/file-search/node/storage/migrations/` |
 | `workspace-registry` | `packages/core` | `packages/core/src/runtimes/workspace-registry/node/persistence/migrations/` |
 
 `db:reset` honors `EMDASH_DB_FILE`: when set it deletes that database family
