@@ -1,12 +1,28 @@
 import { Button, Dialog, Kbd, Toggle } from '@emdash/ui/react/primitives';
 import { ChevronLeft, ChevronRight, X } from 'lucide-react';
 import { observer } from 'mobx-react-lite';
-import { useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { modalScope } from '@core/features/workbench/contributions/scopes';
 import { cn } from '@core/primitives/styling/browser/cn';
+import { hidden, type ViewScopeImpl } from '@core/primitives/view-scopes/api';
+import { scopes } from '@core/primitives/view-scopes/browser';
+import { useViewScope } from '@core/primitives/view-scopes/react';
 import type { ReviewItem } from '../../api/types';
+import type { ModelViewerHandle } from '../model-viewer/types';
 import { MediaAsset, type ImageZoom, type VideoPlayerHandle } from './media-asset';
+import { PinnedViews } from './pinned-views';
 import type { ReviewBoardStore } from './review-board-store';
 import { ItemComment, ItemDetails, itemTitle, VerdictButtons } from './review-tile';
+
+/** Keys inside these belong to the control (a viewer toolbar, a menu), not to item paging. */
+const OWN_ARROW_KEYS = '[role="listbox"],[role="menu"],[role="toolbar"],[role="slider"]';
+
+const hiddenCommand = () => ({ availability: () => hidden, execute: () => undefined });
+/** The lightbox's modal scope: it only captures; Escape and Mod+Enter stay with the dialog. */
+const LIGHTBOX_SCOPE = {
+  'modal.close': hiddenCommand,
+  'app.confirm': hiddenCommand,
+} satisfies ViewScopeImpl<typeof modalScope>;
 
 type ReviewLightboxProps = {
   store: ReviewBoardStore;
@@ -62,12 +78,23 @@ const LightboxContent = observer(function LightboxContent({
 }) {
   const stageRef = useRef<HTMLDivElement>(null);
   const playerRef = useRef<VideoPlayerHandle>(null);
+  const viewerRef = useRef<ModelViewerHandle>(null);
   const [zoom, setZoom] = useState<ImageZoom>('fit');
   const title = itemTitle(item, index);
   const count = items.length;
   const isVideo = item.kind === 'video';
+  const isModel = item.kind === 'model';
   const hasPrevious = index > 0;
   const hasNext = index < count - 1;
+
+  // While the lightbox is open it captures app shortcuts, so pane and workbench commands (Mod+1…9
+  // tabs, Mod+W) neither act on the tab behind it nor take keys the 3D viewer uses. Its own
+  // commands stay hidden: the kit dialog closes on Escape itself, after any open popup inside.
+  const { attachRef, instance } = useViewScope(modalScope(), LIGHTBOX_SCOPE);
+  useLayoutEffect(() => {
+    if (!instance) return;
+    return scopes.activateCapture(instance);
+  }, [instance]);
 
   const move = (delta: -1 | 1) => {
     const next = index + delta;
@@ -77,20 +104,30 @@ const LightboxContent = observer(function LightboxContent({
 
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     const target = event.target;
-    // Typing a comment and scrubbing a video keep their own keys.
+    // Typing a comment and scrubbing a video keep their own keys, as do controls that handled one.
     if (target instanceof HTMLTextAreaElement || target instanceof HTMLInputElement) return;
+    if (event.defaultPrevented) return;
     if (event.metaKey || event.ctrlKey || event.altKey) return;
     if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+      if (target instanceof Element && target.closest(OWN_ARROW_KEYS)) return;
       event.preventDefault();
       move(event.key === 'ArrowLeft' ? -1 : 1);
     } else if (isVideo && (event.key === ',' || event.key === '.')) {
       event.preventDefault();
       playerRef.current?.stepFrame(event.key === '.' ? 1 : -1);
+    } else if (isModel && !event.shiftKey && (event.key === 'f' || event.key === 'F')) {
+      // The viewer handles F itself while focus is inside it; from elsewhere it comes here.
+      event.preventDefault();
+      viewerRef.current?.frame();
+    } else if (isModel && event.key === 'Home') {
+      event.preventDefault();
+      viewerRef.current?.resetView();
     }
   };
 
   return (
     <Dialog.Content
+      ref={attachRef}
       size="full"
       aria-label={`${title}, ${index + 1} of ${count}`}
       initialFocus={stageRef}
@@ -105,7 +142,7 @@ const LightboxContent = observer(function LightboxContent({
           {index + 1} of {count}
         </span>
         <div className="flex-1" />
-        {!isVideo && !store.isMissing(item.id) ? (
+        {!isVideo && !isModel && !store.isMissing(item.id) ? (
           <Toggle
             size="xs"
             pressed={zoom === 'actual'}
@@ -138,6 +175,7 @@ const LightboxContent = observer(function LightboxContent({
             variant="stage"
             zoom={zoom}
             playerRef={playerRef}
+            viewerRef={viewerRef}
           />
           {count > 1 ? (
             <>
@@ -179,7 +217,10 @@ const LightboxContent = observer(function LightboxContent({
             </div>
           </div>
           <ItemComment store={store} itemId={item.id} title={title} className="min-h-16" />
-          <KeyHints video={isVideo} multiple={count > 1} />
+          {isModel && !store.isMissing(item.id) ? (
+            <PinnedViews store={store} itemId={item.id} title={title} viewerRef={viewerRef} />
+          ) : null}
+          <KeyHints video={isVideo} model={isModel} multiple={count > 1} />
         </aside>
       </div>
     </Dialog.Content>
@@ -219,7 +260,15 @@ function StageArrow({
   );
 }
 
-function KeyHints({ video, multiple }: { video: boolean; multiple: boolean }) {
+function KeyHints({
+  video,
+  model,
+  multiple,
+}: {
+  video: boolean;
+  model: boolean;
+  multiple: boolean;
+}) {
   return (
     <p className="mt-auto hidden flex-wrap items-center gap-x-3 gap-y-1 text-tiny text-foreground-passive @[52rem]/lightbox:flex">
       {multiple ? (
@@ -233,6 +282,16 @@ function KeyHints({ video, multiple }: { video: boolean; multiple: boolean }) {
           <Kbd>,</Kbd>
           <Kbd>.</Kbd> frame
         </span>
+      ) : null}
+      {model ? (
+        <>
+          <span>Drag to orbit</span>
+          <span>Right-drag to pan</span>
+          <span>Double-click to orbit a point</span>
+          <span className="inline-flex items-center gap-1">
+            <Kbd>F</Kbd> frame
+          </span>
+        </>
       ) : null}
       <span className="inline-flex items-center gap-1">
         <Kbd>Esc</Kbd> close

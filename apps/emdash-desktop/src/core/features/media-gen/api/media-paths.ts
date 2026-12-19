@@ -3,7 +3,17 @@
  * Pure string work: whether a path may be read is decided in the main process.
  */
 
-import { IMAGE_EXTENSIONS, VIDEO_EXTENSIONS, type MediaKind } from './types';
+import {
+  IMAGE_EXTENSIONS,
+  MODEL_EXTENSIONS,
+  MODEL_PART_EXTENSIONS,
+  VIDEO_EXTENSIONS,
+  type AssetKind,
+  type MediaKind,
+} from './types';
+
+/** What a file is to this slice: a review asset, or a file a .gltf refers to. */
+export type FileKind = AssetKind | 'model-part';
 
 const MIME_TYPES: Readonly<Record<string, string>> = {
   '.png': 'image/png',
@@ -14,6 +24,10 @@ const MIME_TYPES: Readonly<Record<string, string>> = {
   '.mp4': 'video/mp4',
   '.webm': 'video/webm',
   '.mov': 'video/quicktime',
+  '.glb': 'model/gltf-binary',
+  '.gltf': 'model/gltf+json',
+  '.bin': 'application/octet-stream',
+  '.ktx2': 'image/ktx2',
 };
 
 /** The file name of a path written with either separator. */
@@ -40,6 +54,21 @@ export function mediaKindOfPath(path: string): MediaKind | null {
   if ((IMAGE_EXTENSIONS as readonly string[]).includes(extension)) return 'image';
   if ((VIDEO_EXTENSIONS as readonly string[]).includes(extension)) return 'video';
   return null;
+}
+
+/** Image, video, 3D model or model part (.bin, .ktx2) by extension; null for anything else. */
+export function fileKindOfPath(path: string): FileKind | null {
+  const extension = extensionOf(path);
+  if (!extension) return null;
+  if ((MODEL_EXTENSIONS as readonly string[]).includes(extension)) return 'model';
+  if ((MODEL_PART_EXTENSIONS as readonly string[]).includes(extension)) return 'model-part';
+  return mediaKindOfPath(path);
+}
+
+/** What a review item at this path would be; null for model parts and anything else. */
+export function assetKindOfPath(path: string): AssetKind | null {
+  const kind = fileKindOfPath(path);
+  return kind === 'model-part' ? null : kind;
 }
 
 /** The MIME type of a media file by extension; null when it is not media. */

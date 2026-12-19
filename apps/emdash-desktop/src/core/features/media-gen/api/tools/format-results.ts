@@ -4,17 +4,60 @@
  */
 
 import type { ReviewAck } from '../contract';
-import { fallbackLine, feedbackTally } from '../notice-format';
+import { fallbackLine, feedbackTally, roundCoordinate, toBlender } from '../notice-format';
 import type {
   FrameExtractionResult,
   MediaJob,
   MediaKind,
   MediaModel,
+  ReviewItem,
   ReviewRecord,
+  ViewPin,
 } from '../types';
 
-/** Item id -> absolute path of the item's file. */
+/**
+ * Item id -> absolute path of the item's file. Also stored snapshot path -> absolute path for the
+ * views pinned in the review's feedback (see `itemPaths` in the review service); item ids never
+ * contain a slash, so the two cannot collide.
+ */
 export type ItemPaths = Readonly<Record<string, string>>;
+
+type Vec3 = readonly [number, number, number];
+
+function coordinates(value: Vec3): [number, number, number] {
+  return [roundCoordinate(value[0]), roundCoordinate(value[1]), roundCoordinate(value[2])];
+}
+
+/** A pinned view for the agent: snapshot, camera in glTF axes, and the same in Blender's. */
+function viewJson(view: ViewPin, paths: ItemPaths) {
+  return {
+    snapshot: paths[view.snapshot] ?? view.snapshot,
+    camera: {
+      position: coordinates(view.position),
+      target: coordinates(view.target),
+      fov_deg: roundCoordinate(view.fovDeg),
+    },
+    blender: {
+      location: coordinates(toBlender(view.position)),
+      target: coordinates(toBlender(view.target)),
+    },
+  };
+}
+
+/** What the present result says about a 3D model, when it was inspected. */
+function modelJson(item: ReviewItem) {
+  const info = item.modelInfo;
+  if (item.kind !== 'model' || !info) return {};
+  return {
+    model: {
+      format: info.format,
+      triangles: info.triangles,
+      materials: info.materials,
+      textures: info.textures,
+      animations: info.animations,
+    },
+  };
+}
 
 function withJson(sentence: string, value: unknown): string {
   return `${sentence}\n${JSON.stringify(value, null, 2)}`;
@@ -255,7 +298,12 @@ export function formatPresentResult(
     review_id: review.id,
     round: review.round,
     outcome: ack.outcome,
-    items: review.items.map((item) => ({ id: item.id, path: paths[item.id] ?? item.path })),
+    items: review.items.map((item) => ({
+      id: item.id,
+      path: paths[item.id] ?? item.path,
+      kind: item.kind,
+      ...modelJson(item),
+    })),
   });
 }
 
@@ -284,6 +332,9 @@ export function formatFeedbackResult(review: ReviewRecord, paths: ItemPaths): st
         path: paths[item.id] ?? item.path,
         verdict: entry?.verdict ?? 'none',
         comment: entry?.comment ?? '',
+        ...(entry?.views && entry.views.length > 0
+          ? { views: entry.views.map((view) => viewJson(view, paths)) }
+          : {}),
         ...(item.generationId
           ? {
               generation: {

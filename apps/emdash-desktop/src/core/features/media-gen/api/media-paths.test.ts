@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
+  assetKindOfPath,
+  fileKindOfPath,
   fileNameOf,
   mediaKindOfPath,
   mimeTypeOfPath,
@@ -37,6 +39,13 @@ describe('mimeTypeOfPath', () => {
     expect(mimeTypeOfPath('a.mp4')).toBe('video/mp4');
     expect(mimeTypeOfPath('a.webm')).toBe('video/webm');
     expect(mimeTypeOfPath('a.mov')).toBe('video/quicktime');
+  });
+
+  it('names the MIME type of 3D models and their parts', () => {
+    expect(mimeTypeOfPath('a.glb')).toBe('model/gltf-binary');
+    expect(mimeTypeOfPath('a.GLTF')).toBe('model/gltf+json');
+    expect(mimeTypeOfPath('a.bin')).toBe('application/octet-stream');
+    expect(mimeTypeOfPath('a.ktx2')).toBe('image/ktx2');
   });
 
   it('is null for anything else', () => {
@@ -97,5 +106,26 @@ describe('fileNameOf', () => {
     expect(fileNameOf('a/b/c.png')).toBe('c.png');
     expect(fileNameOf('a/b/')).toBe('b');
     expect(fileNameOf('solo.gif')).toBe('solo.gif');
+  });
+});
+
+describe('fileKindOfPath and assetKindOfPath', () => {
+  it.each([
+    ['chair.glb', 'model', 'model'],
+    ['C:\\art\\Chair.GLTF', 'model', 'model'],
+    ['scene.bin', 'model-part', null],
+    ['tex/albedo.KTX2', 'model-part', null],
+    ['a.png', 'image', 'image'],
+    ['a.mov', 'video', 'video'],
+    ['a.obj', null, null],
+    ['glb', null, null],
+  ] as const)('reads %j as %s (review item: %s)', (path, file, asset) => {
+    expect(fileKindOfPath(path)).toBe(file);
+    expect(assetKindOfPath(path)).toBe(asset);
+  });
+
+  it('keeps mediaKindOfPath to images and videos', () => {
+    expect(mediaKindOfPath('chair.glb')).toBeNull();
+    expect(mediaKindOfPath('scene.bin')).toBeNull();
   });
 });

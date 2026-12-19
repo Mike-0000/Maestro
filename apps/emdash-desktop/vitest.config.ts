@@ -120,7 +120,20 @@ export default defineConfig({
               // Prebundle before mounting query-backed React forms. A late JSX
               // optimization reload can otherwise split their provider contexts.
               optimizeDeps: {
-                include: ['react/jsx-dev-runtime', '@tanstack/react-query'],
+                include: [
+                  'react/jsx-dev-runtime',
+                  '@tanstack/react-query',
+                  // The 3D model viewer; discovered late, three would reload a running test.
+                  'three',
+                  'three/examples/jsm/controls/OrbitControls.js',
+                  'three/examples/jsm/environments/ColorEnvironment.js',
+                  'three/examples/jsm/environments/RoomEnvironment.js',
+                  'three/examples/jsm/exporters/GLTFExporter.js',
+                  'three/examples/jsm/libs/meshopt_decoder.module.js',
+                  'three/examples/jsm/loaders/DRACOLoader.js',
+                  'three/examples/jsm/loaders/GLTFLoader.js',
+                  'three/examples/jsm/loaders/KTX2Loader.js',
+                ],
               },
               test: {
                 name: 'browser',

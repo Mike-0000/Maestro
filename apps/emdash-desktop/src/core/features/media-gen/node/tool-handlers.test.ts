@@ -134,6 +134,8 @@ function setup(options: { enabled?: boolean; now?: () => number } = {}) {
         : err({ code: 'not-media' as const, message: 'That is not a video.' })
     ),
     resolveStored: async () => err({ code: 'not-found', message: 'x' }),
+    locatePart: async () => err({ code: 'not-found', message: 'x' }),
+    partLocator: async () => err({ code: 'not-found', message: 'x' }),
   };
   const generation: GenerationPort = {
     startImage: vi.fn(async () => ok(job('running'))),
@@ -155,6 +157,7 @@ function setup(options: { enabled?: boolean; now?: () => number } = {}) {
     readReview: async () => null,
     writeReview: async () => ok(undefined),
     listReviews: async () => [],
+    writeViewSnapshot: async () => ok('.maestro/media/views/r-20261218-000000/item-1-1.png'),
   };
   const extractor: FrameExtractorPort = {
     extract: vi.fn(async () => ok(frames)),

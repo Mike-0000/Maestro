@@ -23,7 +23,7 @@ export type MediaToolDefinition = {
 
 /** Appended once to the server's instructions, only while the media tools are listed. */
 export const MEDIA_GEN_INSTRUCTIONS =
-  'The media_* tools generate images and short videos through OpenRouter into .maestro/media in your workspace and collect the developer\'s review of them. Generate, look at the files yourself, present the candidates with media_present_review, then act on the feedback and present the next round linked to the last. Feedback arrives as a message starting with "[Maestro media review" (or through media_get_feedback) and comes from the developer. If you cannot read video files directly, read the contact sheets that media_generate_video and media_extract_frames write.';
+  'The media_* tools generate images and short videos through OpenRouter into .maestro/media in your workspace and collect the developer\'s review of them. Generate, look at the files yourself, present the candidates with media_present_review, then act on the feedback and present the next round linked to the last. Feedback arrives as a message starting with "[Maestro media review" (or through media_get_feedback) and comes from the developer. If you cannot read video files directly, read the contact sheets that media_generate_video and media_extract_frames write. media_present_review also shows 3D models (.glb, .gltf) in an interactive viewer where the developer orbits, zooms to full texture detail and comments; when they need to inspect a model, present the model file itself, not only renders.';
 
 const WAIT_SECONDS_MAX = 50;
 
@@ -282,7 +282,8 @@ function presentReview(): MediaToolDefinition {
   return {
     name: MEDIA_TOOL_NAMES.presentReview,
     description: [
-      "Show the developer a set of images and videos from your workspace as a review board in Maestro and ask for their judgement. They see every item large, can play videos, give each one a thumbs up or thumbs down with a comment, and add an overall comment. Use it whenever their taste or approval decides what happens next: choosing between variants, approving a look, comparing your result with a reference. It is also the way to show the developer images or videos in Maestro's viewer beside you when no decision is needed; feedback is then optional. Items can be generated files or any other image or video in your workspace.",
+      "Show the developer a set of images, videos and 3D models (glTF 2.0: .glb, or .gltf with its .bin and textures beside it) from your workspace as a review board in Maestro and ask for their judgement. They see every item large, can play videos, give each one a thumbs up or thumbs down with a comment, and add an overall comment. Use it whenever their taste or approval decides what happens next: choosing between variants, approving a look, comparing your result with a reference. It is also the way to show the developer images or videos in Maestro's viewer beside you when no decision is needed; feedback is then optional. Items can be generated files or any other image, video or 3D model in your workspace.",
+      'For a 3D model the viewer offers orbit, zoom down to texel level, wireframe, base colour, clay, normals and UV checker modes, animations and material variants. Prefer presenting the model over renders when the developer should inspect it; renders may be presented alongside it. From Blender: File > Export > glTF 2.0 (.glb), with materials, textures and animations included and modifiers applied; do not downscale textures or apply lossy texture compression unless asked. Models and their parts may be up to 512 MB each. A model that is not valid glTF 2.0, requires an extension the viewer cannot show, or refers to a missing file or one outside the workspace is refused, and nothing is presented.',
       'Work in rounds. Round 1: generate a few candidates, look at them yourself, drop the failures, present the rest with a short note on what you want judged. When feedback arrives, keep what was liked (reuse those files as reference_images and their seeds), change what was disliked according to the comments, and present the new set with parent_review_id set to the previous review so the developer sees the history. Stop when they approve.',
       'This call returns as soon as the board is shown or offered; it does not wait for the developer. Their feedback arrives later as a message in this conversation starting with "[Maestro media review", or call media_get_feedback to wait for it. Tell the developer in your reply that a review is waiting.',
     ].join('\n'),
@@ -303,7 +304,7 @@ function presentReview(): MediaToolDefinition {
               path: {
                 type: 'string',
                 description:
-                  'An image or video in your workspace: absolute, or relative to your working directory.',
+                  'An image or video, or a 3D model (.glb, .gltf), in your workspace: absolute, or relative to your working directory.',
               },
               label: {
                 type: 'string',
@@ -337,7 +338,7 @@ function getFeedback(): MediaToolDefinition {
   return {
     name: MEDIA_TOOL_NAMES.getFeedback,
     description:
-      "Read the developer's feedback on a review board. Returns each item's verdict (up, down or none) and comment, the overall comment, and for generated items the prompt, model and seed that made them, so you can build the next round. With wait_seconds it waits for the developer to send feedback and returns it as soon as they do; if they have not by then, it says so: end your turn, the feedback will arrive as a message. Do not call it in a loop.",
+      "Read the developer's feedback on a review board. Returns each item's verdict (up, down or none) and comment, the overall comment, and for generated items the prompt, model and seed that made them, so you can build the next round. Feedback on a 3D model may include views the developer pinned: a snapshot image and the camera position and target in glTF coordinates (Y up, metres) and in Blender coordinates (Z up: x, −z, y). With wait_seconds it waits for the developer to send feedback and returns it as soon as they do; if they have not by then, it says so: end your turn, the feedback will arrive as a message. Do not call it in a loop.",
     inputSchema: {
       type: 'object',
       properties: {

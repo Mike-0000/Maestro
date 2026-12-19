@@ -7,8 +7,48 @@ export const VIDEO_EXTENSIONS = ['.mp4', '.webm', '.mov'] as const;
 export const MAX_IMAGE_BYTES = 20 * 1024 * 1024;
 export const MAX_VIDEO_BYTES = 200 * 1024 * 1024;
 
+export const MODEL_EXTENSIONS = ['.glb', '.gltf'] as const;
+/** Files a .gltf may reference besides images: read only through readModelPart. */
+export const MODEL_PART_EXTENSIONS = ['.bin', '.ktx2'] as const;
+export const MAX_MODEL_BYTES = 512 * 1024 * 1024;
+/** A model plus every distinct file it refers to. */
+export const MAX_MODEL_TOTAL_BYTES = 1024 * 1024 * 1024;
+/** Above this, present() skips parsing the glTF JSON in the main process. */
+export const MAX_GLTF_INSPECT_BYTES = 32 * 1024 * 1024;
+export const MAX_VIEWS_PER_ITEM = 6;
+
 export const mediaKindSchema = z.enum(['image', 'video']);
 export type MediaKind = z.infer<typeof mediaKindSchema>;
+
+/** What a review item can be. MediaKind (image | video) stays the generation kind. */
+export const assetKindSchema = z.enum(['image', 'video', 'model']);
+export type AssetKind = z.infer<typeof assetKindSchema>;
+
+export const modelInfoSchema = z.object({
+  format: z.enum(['glb', 'gltf']),
+  triangles: z.number().int().min(0),
+  vertices: z.number().int().min(0),
+  meshes: z.number().int().min(0),
+  materials: z.number().int().min(0),
+  textures: z.number().int().min(0),
+  animations: z.array(z.string()).max(50),
+  variants: z.array(z.string()).max(50),
+  extensionsUsed: z.array(z.string()).max(50),
+  /** The model file plus every distinct file it refers to, as resolved. Absent in old records. */
+  totalBytes: z.number().int().min(0).optional(),
+});
+export type ModelInfo = z.infer<typeof modelInfoSchema>;
+
+const vec3Schema = z.tuple([z.number(), z.number(), z.number()]);
+/** A camera view the developer pinned to an item's feedback. Model space: glTF axes, metres. */
+export const viewPinSchema = z.object({
+  /** Workspace-relative path of the PNG snapshot. */
+  snapshot: z.string().min(1),
+  position: vec3Schema,
+  target: vec3Schema,
+  fovDeg: z.number().min(1).max(179),
+});
+export type ViewPin = z.infer<typeof viewPinSchema>;
 
 export const mediaErrorSchema = z.object({
   code: z.enum([
@@ -37,6 +77,7 @@ export const mediaErrorSchema = z.object({
     'unknown-review',
     'already-submitted',
     'frames-unavailable',
+    'invalid-model',
   ]),
   /** A full sentence: returned to the agent and shown in the UI. */
   message: z.string(),
@@ -226,6 +267,8 @@ export type MediaJob = {
 export const itemFeedbackSchema = z.object({
   verdict: z.enum(['up', 'down']).nullable(),
   comment: z.string().max(2000),
+  /** Camera views pinned on a 3D model, with their snapshots. */
+  views: z.array(viewPinSchema).max(MAX_VIEWS_PER_ITEM).optional(),
 });
 export const reviewFeedbackSchema = z.object({
   /** Keyed by item id. Items without an entry are unrated. */
@@ -238,7 +281,11 @@ export const reviewItemSchema = z.object({
   id: z.string(),
   /** Workspace-relative when inside the workspace, else absolute (project folder). */
   path: z.string(),
-  kind: mediaKindSchema,
+  kind: assetKindSchema,
+  /** File size when presented. */
+  bytes: z.number().int().min(0).optional(),
+  /** Models only, when the main process inspected the file. */
+  modelInfo: modelInfoSchema.optional(),
   label: z.string().optional(),
   caption: z.string().optional(),
   generationId: z.string().optional(),

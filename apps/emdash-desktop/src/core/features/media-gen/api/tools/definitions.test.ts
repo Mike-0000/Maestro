@@ -95,4 +95,21 @@ describe('media tool definitions', () => {
     expect(text).toContain('"[Maestro media job"');
     expect(text).toContain('"[Maestro media review"');
   });
+
+  it('offers 3D models on review boards and explains pinned views', () => {
+    expect(MEDIA_GEN_INSTRUCTIONS).toContain('3D models (.glb, .gltf) in an interactive viewer');
+    const review = definitions.find((tool) => tool.name === 'media_present_review');
+    if (!review) throw new Error('media_present_review is missing');
+    expect(review.description).toContain('3D models (glTF 2.0: .glb, or .gltf');
+    expect(review.description).toContain('File > Export > glTF 2.0 (.glb)');
+    expect(review.description).toContain('512 MB');
+    const items = (
+      review.inputSchema as {
+        properties: { items: { items: { properties: { path: { description: string } } } } };
+      }
+    ).properties.items.items.properties;
+    expect(items.path.description).toContain('a 3D model (.glb, .gltf)');
+    const feedback = definitions.find((tool) => tool.name === 'media_get_feedback');
+    expect(feedback?.description).toContain('Blender coordinates (Z up: x, −z, y)');
+  });
 });

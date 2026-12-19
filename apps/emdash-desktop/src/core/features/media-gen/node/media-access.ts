@@ -4,16 +4,18 @@ import { isLocalHostRef } from '@emdash/core/primitives/host/api';
 import { containsAbsolute, parseNativeAbsolute } from '@emdash/core/primitives/path/api';
 import { err, ok, type Result } from '@emdash/shared';
 import type { WorkspaceIdentityService } from '@core/features/workspaces/api/node/workspace-identity-service';
-import { fileNameOf, mediaKindOfPath, toStoredPath } from '../api/media-paths';
-import { MAX_IMAGE_BYTES, MAX_VIDEO_BYTES, type MediaError, type MediaKind } from '../api/types';
-import type { LocalCaller, LocatedMedia, MediaAccessPort, MediaCaller } from './ports';
+import { uriProblem } from '../api/gltf-refs';
+import { fileKindOfPath, fileNameOf, toStoredPath, type FileKind } from '../api/media-paths';
+import { MAX_IMAGE_BYTES, MAX_MODEL_BYTES, MAX_VIDEO_BYTES, type MediaError } from '../api/types';
+import type { LocalCaller, LocatedMedia, LocatePart, MediaAccessPort, MediaCaller } from './ports';
 
 /**
  * Decides which files the media tools and the review board may read. A file is allowed when its
  * real path (symlinks resolved) is inside the agent's workspace folder or the project folder, it
- * is a regular file, it has an image or video extension of an allowed kind, and it is within the
- * size limit for its kind. Every read goes through here, including the renderer's, so a path kept
- * from an earlier run is checked again.
+ * is a regular file, it has an extension of an allowed kind (image, video, 3D model, or a model's
+ * .bin or .ktx2 part), and it is within the size limit for its kind. Every read goes through here,
+ * including the renderer's, so a path kept from an earlier run is checked again. Files a model
+ * refers to are resolved here too (`locatePart`), beside the model, through the same check.
  *
  * Security-sensitive: this is the only bound on what an agent or a window can make Maestro read.
  * The containment logic is copied from `markdown-viewer/node/markdown-access.ts` (slices cannot
@@ -33,7 +35,24 @@ type Roots = {
   readonly real: readonly string[];
 };
 
-const ALL_KINDS: readonly MediaKind[] = ['image', 'video'];
+/** What a review item can be: what `resolveStored` (and so the board's readAsset) may read. */
+const REVIEW_KINDS: readonly FileKind[] = ['image', 'video', 'model'];
+/** What a model may refer to. Model parts are readable only through `locatePart`. */
+const PART_KINDS: readonly FileKind[] = ['image', 'model-part'];
+
+const LIMITS: Readonly<Record<FileKind, number>> = {
+  image: MAX_IMAGE_BYTES,
+  video: MAX_VIDEO_BYTES,
+  model: MAX_MODEL_BYTES,
+  'model-part': MAX_MODEL_BYTES,
+};
+
+const KIND_WORDING: Readonly<Record<FileKind, string>> = {
+  image: 'an image (.png, .jpg, .jpeg, .webp, .gif)',
+  video: 'a video (.mp4, .webm, .mov)',
+  model: 'a 3D model (.glb, .gltf)',
+  'model-part': 'a model buffer or texture (.bin, .ktx2)',
+};
 
 const OUTSIDE_ROOTS =
   "That file is outside the agent's workspace folder and the project folder, so Maestro will not read it.";
@@ -87,7 +106,7 @@ export class MediaAccess implements MediaAccessPort {
   async locate(
     ref: WorkspaceRef,
     requestedPath: string,
-    kinds: readonly MediaKind[]
+    kinds: readonly FileKind[]
   ): Promise<AccessResult<LocatedMedia>> {
     const requested = requestedPath.trim();
     if (!requested || requested.includes('\0')) {
@@ -108,7 +127,44 @@ export class MediaAccess implements MediaAccessPort {
   }
 
   resolveStored(ref: WorkspaceRef, stored: string): Promise<AccessResult<LocatedMedia>> {
-    return this.locate(ref, stored, ALL_KINDS);
+    return this.locate(ref, stored, REVIEW_KINDS);
+  }
+
+  /**
+   * A file a model refers to. The model is located first (the usual containment check); the URI
+   * must be relative (no scheme, no absolute path, no NUL), is percent-decoded and resolved
+   * against the model's real folder, and the result goes through the same check as every other
+   * read. `../textures/a.png` is fine while it stays inside the allowed folders. Images may be up
+   * to the model limit here, since textures are often larger than the image limit.
+   */
+  async locatePart(
+    ref: WorkspaceRef,
+    modelStored: string,
+    uri: string
+  ): Promise<AccessResult<LocatedMedia>> {
+    const locator = await this.partLocator(ref, modelStored);
+    return locator.success ? locator.data(uri) : locator;
+  }
+
+  /**
+   * `locatePart` for many URIs of one model: the model and the allowed folders are looked up once,
+   * then each URI gets the same checks `locatePart` makes. For checking a whole model at once.
+   */
+  async partLocator(ref: WorkspaceRef, modelStored: string): Promise<AccessResult<LocatePart>> {
+    const model = await this.locate(ref, modelStored, ['model']);
+    if (!model.success) return model;
+    const roots = await this.roots(ref);
+    if (!roots.success) return roots;
+    const folder = path.dirname(model.data.path);
+    return ok(async (uri: string) => {
+      const problem = uriProblem(uri);
+      if (problem !== null) return fail('invalid-path', problem);
+      // uriProblem has checked that the URI decodes and is relative once decoded.
+      const decoded = decodeURIComponent(uri);
+      if (!accepts(PART_KINDS, decoded)) return wrongKind(PART_KINDS, decoded);
+      const candidate = path.resolve(folder, decoded);
+      return checkFile(candidate, roots.data, PART_KINDS, { limit: MAX_MODEL_BYTES });
+    });
   }
 
   private async roots(ref: WorkspaceRef): Promise<AccessResult<Roots>> {
@@ -135,19 +191,18 @@ export class MediaAccess implements MediaAccessPort {
   }
 }
 
-function accepts(kinds: readonly MediaKind[], file: string): boolean {
-  const kind = mediaKindOfPath(file);
+function accepts(kinds: readonly FileKind[], file: string): boolean {
+  const kind = fileKindOfPath(file);
   return kind !== null && kinds.includes(kind);
 }
 
-function wrongKind(kinds: readonly MediaKind[], file: string): AccessResult<never> {
+function wrongKind(kinds: readonly FileKind[], file: string): AccessResult<never> {
   const name = fileNameOf(file);
+  const phrases = kinds.map((kind) => KIND_WORDING[kind]);
   const wanted =
-    kinds.length === 1 && kinds[0] === 'image'
-      ? 'an image (.png, .jpg, .jpeg, .webp, .gif)'
-      : kinds.length === 1 && kinds[0] === 'video'
-        ? 'a video (.mp4, .webm, .mov)'
-        : 'an image or a video (.png, .jpg, .jpeg, .webp, .gif, .mp4, .webm, .mov)';
+    phrases.length <= 1
+      ? (phrases[0] ?? 'a media file')
+      : `${phrases.slice(0, -1).join(', ')} or ${phrases.at(-1)}`;
   return fail('not-media', `"${name}" is not ${wanted}.`);
 }
 
@@ -176,7 +231,8 @@ function driveSpelling(requested: string): string[] {
 async function checkFile(
   candidate: string,
   roots: Roots,
-  kinds: readonly MediaKind[]
+  kinds: readonly FileKind[],
+  options: { readonly limit?: number } = {}
 ): Promise<AccessResult<LocatedMedia>> {
   // A path that is plainly elsewhere is refused without touching the disk.
   if (!roots.spelled.some((root) => isPathInside(root, candidate))) {
@@ -195,7 +251,7 @@ async function checkFile(
     return fail('outside-roots', OUTSIDE_ROOTS);
   }
   if (!accepts(kinds, real)) return wrongKind(kinds, real);
-  const kind = mediaKindOfPath(real);
+  const kind = fileKindOfPath(real);
   if (kind === null) return wrongKind(kinds, real);
   let size: number;
   try {
@@ -205,15 +261,22 @@ async function checkFile(
   } catch {
     return fail('unreadable', `${candidate} could not be read.`);
   }
-  const limit = kind === 'image' ? MAX_IMAGE_BYTES : MAX_VIDEO_BYTES;
+  const limit = options.limit ?? LIMITS[kind];
   if (size > limit) {
     return fail(
       'too-large',
-      `${fileNameOf(real)} is ${megabytes(size)}; Maestro reads ${kind}s up to ${megabytes(limit)}.`
+      `${fileNameOf(real)} is ${megabytes(size)}; Maestro reads ${KIND_NOUNS[kind]} up to ${megabytes(limit)}.`
     );
   }
   return ok({ path: real, stored: toStoredPath(roots.realWorkspace, real), kind, size });
 }
+
+const KIND_NOUNS: Readonly<Record<FileKind, string>> = {
+  image: 'images',
+  video: 'videos',
+  model: '3D models',
+  'model-part': 'model files',
+};
 
 function isMissing(error: unknown): boolean {
   const code = (error as NodeJS.ErrnoException | null)?.code;

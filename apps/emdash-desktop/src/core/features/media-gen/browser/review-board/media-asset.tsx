@@ -1,5 +1,6 @@
 import { Button, Spinner } from '@emdash/ui/react/primitives';
 import {
+  Box,
   ChevronLeft,
   ChevronRight,
   FileX,
@@ -12,9 +13,13 @@ import {
 } from 'lucide-react';
 import { observer } from 'mobx-react-lite';
 import {
+  Component,
+  lazy,
+  Suspense,
   useCallback,
   useEffect,
   useImperativeHandle,
+  useMemo,
   useRef,
   useState,
   type CSSProperties,
@@ -24,7 +29,15 @@ import {
 } from 'react';
 import { cn } from '@core/primitives/styling/browser/cn';
 import type { ReviewItem } from '../../api/types';
+import type { ModelSource, ModelViewerHandle } from '../model-viewer/types';
+import { ModelPreview } from './model-preview';
 import type { ReviewBoardStore } from './review-board-store';
+
+/** The 3D viewer (and three.js with it) is a chunk of its own, loaded when a model is opened. */
+const loadModelViewer = () =>
+  // oxlint-disable-next-line emdash/no-dynamic-imports -- Keeps three.js out of the main chunk until a model is opened.
+  import('../model-viewer/model-viewer');
+const LazyModelViewer = lazy(loadModelViewer);
 
 /** Seconds one frame step moves a video: generated clips are 24–30 fps, so 1/30 never skips. */
 export const FRAME_STEP_SECONDS = 1 / 30;
@@ -59,6 +72,8 @@ type MediaAssetProps = {
   lazy?: boolean;
   zoom?: ImageZoom;
   playerRef?: Ref<VideoPlayerHandle>;
+  /** The 3D viewer of a model on the stage: pinning views, framing. */
+  viewerRef?: Ref<ModelViewerHandle>;
   className?: string;
 };
 
@@ -77,9 +92,10 @@ function useDelayedFlag(active: boolean, delayMs = 400): boolean {
 }
 
 /**
- * One review item's image or video, read through `mediaGen.readAsset` into an object URL owned
- * by the board store. Covers the loading, missing-file and unreadable states in place, so tiles
- * and the lightbox keep their shape whatever the file does.
+ * One review item's image, video or 3D model, read through `mediaGen.readAsset` into an object URL
+ * owned by the board store. Covers the loading, missing-file and unreadable states in place, so
+ * tiles and the lightbox keep their shape whatever the file does. A model shows as a poster on
+ * the board (`ModelPreview`, which reads the file only to draw it) and in the viewer on the stage.
  */
 export const MediaAsset = observer(function MediaAsset({
   store,
@@ -88,14 +104,23 @@ export const MediaAsset = observer(function MediaAsset({
   lazy = false,
   zoom = 'fit',
   playerRef,
+  viewerRef,
   className,
 }: MediaAssetProps) {
   const boxRef = useRef<HTMLDivElement>(null);
   const missing = store.isMissing(item.id);
   const state = store.asset(item.path);
+  const isModel = item.kind === 'model';
+  const modelPreview = isModel && variant !== 'stage';
+
+  // The viewer on the stage keeps the model's parts in memory until it closes.
+  useEffect(() => {
+    if (!isModel || variant !== 'stage' || missing) return;
+    return store.holdModel(item.path);
+  }, [store, item.path, isModel, variant, missing]);
 
   useEffect(() => {
-    if (missing) return;
+    if (missing || modelPreview) return;
     const box = boxRef.current;
     if (!lazy || !box || typeof IntersectionObserver === 'undefined') {
       store.loadAsset(item.path);
@@ -112,11 +137,12 @@ export const MediaAsset = observer(function MediaAsset({
     );
     observer.observe(box);
     return () => observer.disconnect();
-  }, [store, item.path, lazy, missing]);
+  }, [store, item.path, lazy, missing, modelPreview]);
 
-  const loading = !missing && (!state || state.status === 'loading');
+  const loading = !missing && !modelPreview && (!state || state.status === 'loading');
   const showSpinner = useDelayedFlag(loading);
   const isImage = item.kind === 'image';
+  const modelSource = isModel && state?.status === 'ready' ? store.modelSource(item) : null;
 
   let content: ReactNode;
   if (missing) {
@@ -127,17 +153,35 @@ export const MediaAsset = observer(function MediaAsset({
         detail={item.path}
       />
     );
+  } else if (modelPreview) {
+    content = (
+      <ModelPreview store={store} item={item} variant={variant === 'single' ? 'single' : 'tile'} />
+    );
   } else if (state?.status === 'error') {
     content = (
       <MediaNotice
         icon={<ImageOff className="size-5" aria-hidden />}
-        title={isImage ? 'This image cannot be shown' : 'This video cannot be shown'}
+        title={
+          isModel
+            ? 'This model cannot be shown'
+            : isImage
+              ? 'This image cannot be shown'
+              : 'This video cannot be shown'
+        }
         detail={state.message}
         action={
           <Button variant="text" size="xs" onClick={() => store.reloadAsset(item.path)}>
             Try again
           </Button>
         }
+      />
+    );
+  } else if (modelSource) {
+    content = (
+      <ModelStage
+        source={modelSource}
+        label={item.label ?? item.caption ?? modelSource.name}
+        viewerRef={viewerRef}
       />
     );
   } else if (state?.status === 'ready') {
@@ -219,6 +263,75 @@ function MediaNotice({
       ) : null}
       {action}
     </div>
+  );
+}
+
+type ViewerBoundaryProps = {
+  children: ReactNode;
+  fallback: (error: Error) => ReactNode;
+};
+
+/** Catches a viewer chunk that failed to load or a viewer that threw while starting. */
+class ViewerBoundary extends Component<ViewerBoundaryProps, { error: Error | null }> {
+  override state: { error: Error | null } = { error: null };
+
+  static getDerivedStateFromError(error: unknown): { error: Error } {
+    return { error: error instanceof Error ? error : new Error(String(error)) };
+  }
+
+  override render(): ReactNode {
+    return this.state.error ? this.props.fallback(this.state.error) : this.props.children;
+  }
+}
+
+function DelayedSpinner({ label }: { label: string }) {
+  const visible = useDelayedFlag(true);
+  return (
+    <div className="flex size-full items-center justify-center">
+      {visible ? <Spinner size="sm" aria-label={label} /> : null}
+    </div>
+  );
+}
+
+/**
+ * The interactive 3D viewer on the lightbox stage, from its own lazily loaded chunk. "Try again"
+ * after a failure mounts a fresh viewer, and loads the chunk afresh when that was what failed.
+ */
+function ModelStage({
+  source,
+  label,
+  viewerRef,
+}: {
+  source: ModelSource;
+  label: string;
+  viewerRef?: Ref<ModelViewerHandle>;
+}) {
+  const [attempt, setAttempt] = useState(0);
+  // A rejected lazy() import stays rejected, so a retry needs a new lazy component.
+  const Viewer = useMemo(
+    () => (attempt === 0 ? LazyModelViewer : lazy(loadModelViewer)),
+    [attempt]
+  );
+  return (
+    <ViewerBoundary
+      key={attempt}
+      fallback={(error) => (
+        <MediaNotice
+          icon={<Box className="size-5" aria-hidden />}
+          title="The 3D viewer could not start"
+          detail={error.message}
+          action={
+            <Button variant="text" size="xs" onClick={() => setAttempt((value) => value + 1)}>
+              Try again
+            </Button>
+          }
+        />
+      )}
+    >
+      <Suspense fallback={<DelayedSpinner label="Opening the 3D viewer" />}>
+        <Viewer source={source} label={label} ref={viewerRef} className="size-full" />
+      </Suspense>
+    </ViewerBoundary>
   );
 }
 

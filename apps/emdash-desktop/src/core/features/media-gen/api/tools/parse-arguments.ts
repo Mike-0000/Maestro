@@ -458,7 +458,9 @@ export function parsePresentReviewArguments(
     if (!title) fail('Pass title: a short name for the board, such as "Logo options".');
     const rawItems = args.items;
     if (!Array.isArray(rawItems) || rawItems.length === 0) {
-      fail('Pass items: a list of { path, label, caption } for the images and videos to show.');
+      fail(
+        'Pass items: a list of { path, label, caption } for the images, videos and 3D models to show.'
+      );
     }
     if (rawItems.length > REVIEW_ITEMS_MAX) {
       fail(`items takes at most ${REVIEW_ITEMS_MAX} entries; you passed ${rawItems.length}.`);

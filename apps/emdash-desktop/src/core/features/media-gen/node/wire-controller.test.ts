@@ -3,11 +3,14 @@ import os from 'node:os';
 import path from 'node:path';
 import { LOCAL_HOST_REF } from '@emdash/core/primitives/host/api';
 import type { Secret } from '@emdash/shared';
+import type { WireFile } from '@emdash/wire/rpc';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { WorkspaceIdentity } from '@core/features/workspaces/api/node/workspace-identity-service';
 import type { ChorusHostServices } from '@core/primitives/chorus-host/api/host-services';
 import type { SecretStore } from '@core/primitives/secrets/api/secret-store';
+import type { ReviewRecord } from '../api/types';
 import { getMediaGenRuntime, resetMediaGenRuntimeForTests } from './media-gen-runtime';
+import { MediaStore } from './media-store';
 import { createMediaGenWireController } from './wire-controller';
 
 const PNG = Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex');
@@ -27,7 +30,31 @@ beforeAll(async () => {
   await mkdir(dataDir, { recursive: true });
   await writeFile(path.join(worktree, 'art', 'logo.png'), PNG);
   await writeFile(path.join(outside, 'secret.png'), PNG);
+  await mkdir(path.join(worktree, 'models'), { recursive: true });
+  await writeFile(path.join(worktree, 'models', 'scene.gltf'), '{"asset":{"version":"2.0"}}');
+  await writeFile(path.join(worktree, 'models', 'scene.bin'), Buffer.alloc(12));
 });
+
+function wireFile(data: Uint8Array): WireFile {
+  return {
+    name: 'view.png',
+    mimeType: 'image/png',
+    size: data.byteLength,
+    stream: async function* () {
+      yield data;
+    },
+    bytes: async () => data,
+    file: async () => ({
+      name: 'view.png',
+      mimeType: 'image/png',
+      size: data.byteLength,
+      stream: async function* () {
+        yield data;
+      },
+    }),
+    cancel: () => {},
+  };
+}
 
 afterAll(async () => {
   await rm(root, { recursive: true, force: true });
@@ -115,5 +142,71 @@ describe('createMediaGenWireController', () => {
     await expect(
       wire.call('reportAgentNotice', { id: 'n-missing', delivered: true })
     ).resolves.toEqual({ recorded: false });
+  });
+
+  it('serves a part a model refers to, but not through readAsset', async () => {
+    const wire = controller();
+    const part = (await wire.call('readModelPart', {
+      ...ref,
+      model: 'models/scene.gltf',
+      uri: 'scene.bin',
+    })) as { success: boolean; data: { meta: { name: string; mimeType: string; size: number } } };
+    expect(part.success).toBe(true);
+    expect(part.data.meta).toEqual({
+      name: 'scene.bin',
+      mimeType: 'application/octet-stream',
+      size: 12,
+    });
+    await expect(
+      wire.call('readAsset', { ...ref, path: 'models/scene.bin' })
+    ).resolves.toMatchObject({ success: false, error: { code: 'not-media' } });
+    await expect(
+      wire.call('readModelPart', { ...ref, model: 'models/scene.gltf', uri: 'http://x.test/a.bin' })
+    ).resolves.toMatchObject({ success: false, error: { code: 'invalid-path' } });
+    await expect(
+      wire.call('readModelPart', {
+        ...ref,
+        model: 'models/scene.gltf',
+        uri: '../../outside/secret.png',
+      })
+    ).resolves.toMatchObject({ success: false, error: { code: 'outside-roots' } });
+  });
+
+  it('saves a pinned view snapshot of a pending review', async () => {
+    const reviewId = 'r-20261218-abcdef';
+    const review: ReviewRecord = {
+      schemaVersion: 1,
+      id: reviewId,
+      title: 'Chair',
+      createdAt: '2026-12-18T10:00:00.000Z',
+      conversationId: 'c1',
+      taskId: 't1',
+      projectId: 'p1',
+      workspaceId: 'ws1',
+      agentName: 'Claude',
+      round: 1,
+      items: [{ id: '1', path: 'models/scene.gltf', kind: 'model' }],
+      status: 'pending',
+    };
+    const written = await new MediaStore().writeReview(worktree, review);
+    expect(written.success).toBe(true);
+    const wire = controller();
+    await expect(
+      wire.call(
+        'saveViewSnapshot',
+        { ...ref, reviewId, itemId: '1' },
+        { uploadFile: wireFile(PNG) }
+      )
+    ).resolves.toEqual({
+      success: true,
+      data: { snapshot: `.maestro/media/views/${reviewId}/item-1-1.png` },
+    });
+    await expect(
+      wire.call(
+        'saveViewSnapshot',
+        { ...ref, reviewId, itemId: '1' },
+        { uploadFile: wireFile(new Uint8Array([1, 2, 3])) }
+      )
+    ).resolves.toMatchObject({ success: false, error: { code: 'invalid-request' } });
   });
 });
