@@ -56,13 +56,28 @@ export function createMediaGenWireController(options: {
       if (!located.success) return located;
       const mimeType = mimeTypeOfPath(located.data.path);
       if (!mimeType) {
-        return err({ code: 'not-media', message: 'That file is not an image or a video.' });
+        return err({
+          code: 'not-media',
+          message: 'That file is not an image, a video or a 3D model.',
+        });
       }
       return ok({
         meta: { name: fileNameOf(located.data.path), mimeType, size: located.data.size },
         source: createReadStream(located.data.path),
       });
     },
+    // A file a model refers to, resolved beside the model and checked like every other read.
+    readModelPart: async ({ model, uri, ...ref }) => {
+      const located = await access.locatePart(ref, model, uri);
+      if (!located.success) return located;
+      const mimeType = mimeTypeOfPath(located.data.path) ?? 'application/octet-stream';
+      return ok({
+        meta: { name: fileNameOf(located.data.path), mimeType, size: located.data.size },
+        source: createReadStream(located.data.path),
+      });
+    },
+    saveViewSnapshot: async ({ reviewId, itemId, ...ref }, file) =>
+      reviews.saveViewSnapshot(ref, reviewId, itemId, await file.bytes()),
 
     reviewRequests: reviewRequestEvents,
     acknowledgeReviewRequest: ({ id, ack }) => ({

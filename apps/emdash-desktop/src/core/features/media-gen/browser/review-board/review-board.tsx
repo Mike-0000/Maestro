@@ -93,7 +93,7 @@ export const ReviewBoard = observer(function ReviewBoard({
               {items.length === 0 ? (
                 <EmptyState
                   label="Nothing to look at"
-                  description="The agent presented this board without any images or videos."
+                  description="The agent presented this board without any items."
                 />
               ) : (
                 <ItemGrid store={store} detail={shown} onOpen={setLightboxIndex} />

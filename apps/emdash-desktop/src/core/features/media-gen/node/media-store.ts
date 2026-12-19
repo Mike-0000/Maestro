@@ -23,6 +23,10 @@ const GENERATION_ID = /^g-\d{8}-[0-9a-f]{6}$/u;
 const REVIEW_ID = /^r-\d{8}-[0-9a-f]{6}$/u;
 /** A file name the service writes into a generation folder. */
 const OUTPUT_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,120}$/u;
+/** A review item id as it may appear in a snapshot file name. */
+const ITEM_ID = /^[A-Za-z0-9_-]{1,40}$/u;
+/** Snapshots kept per item, pinned or not: a bound on what a window can write. */
+const MAX_SNAPSHOTS_PER_ITEM = 200;
 const GITIGNORE = '*\n';
 
 export function isGenerationId(id: string): boolean {
@@ -146,6 +150,54 @@ export class MediaStore implements MediaStorePort {
       (item) => item.status === 'ok' && item.path?.toLowerCase() === target
     );
     return output ? { record, index: output.index } : null;
+  }
+
+  /**
+   * Writes the PNG of a view pinned on a review item to
+   * `.maestro/media/views/<reviewId>/item-<itemId>-<n>.png` with the next free `n`; returns its
+   * stored path. Callers serialize writes per review.
+   */
+  async writeViewSnapshot(
+    workspacePath: string,
+    reviewId: string,
+    itemId: string,
+    bytes: Uint8Array
+  ): Promise<Result<string, MediaError>> {
+    if (!isReviewId(reviewId) || !ITEM_ID.test(itemId)) {
+      return writeFailed(`a snapshot for item "${itemId}"`);
+    }
+    const ensured = await this.ensureMediaDir(workspacePath);
+    if (!ensured.success) return ensured;
+    const dir = path.join(mediaDirOf(workspacePath), 'views', reviewId);
+    let names: string[];
+    try {
+      await mkdir(dir, { recursive: true });
+      names = await readdir(dir);
+    } catch {
+      return writeFailed(`the folder ${dir}`);
+    }
+    const pattern = new RegExp(`^item-${escapeRegExp(itemId)}-(\\d+)\\.png$`, 'iu');
+    let last = 0;
+    let existing = 0;
+    for (const name of names) {
+      const n = Number(pattern.exec(name)?.[1] ?? Number.NaN);
+      if (!Number.isSafeInteger(n)) continue;
+      existing += 1;
+      last = Math.max(last, n);
+    }
+    if (existing >= MAX_SNAPSHOTS_PER_ITEM) {
+      return err({
+        code: 'write-failed',
+        message: `Item ${itemId} already has ${existing} view snapshots; Maestro keeps up to ${MAX_SNAPSHOTS_PER_ITEM}.`,
+      });
+    }
+    const file = path.join(dir, `item-${itemId}-${last + 1}.png`);
+    try {
+      await writeAtomic(file, bytes);
+    } catch {
+      return writeFailed(file);
+    }
+    return ok(toStoredPath(workspacePath, file));
   }
 
   async readReview(workspacePath: string, reviewId: string): Promise<ReviewRecord | null> {

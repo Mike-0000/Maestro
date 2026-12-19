@@ -4,6 +4,8 @@ import {
   feedbackTally,
   formatFeedbackNotice,
   formatJobNotice,
+  roundCoordinate,
+  toBlender,
 } from './notice-format';
 import type { GenerationRecord, MediaJob, ReviewRecord } from './types';
 
@@ -195,5 +197,61 @@ describe('formatJobNotice', () => {
     expect(
       formatJobNotice(job({ record: { status: 'failed', error: 'Model refused the prompt.' } }))
     ).toBe('[Maestro media job g-20261218-3fa9c1: failed]\nModel refused the prompt.');
+  });
+});
+
+describe('pinned views in the feedback notice', () => {
+  const snapshot = '.maestro/media/views/r-20261218-ab12cd/item-1-1.png';
+  const modelReview = (comment: string, items = 1) =>
+    review({
+      items: Array.from({ length: items }, (_, index) => ({
+        id: String(index + 1),
+        path: `models/chair-${index + 1}.glb`,
+        kind: 'model' as const,
+      })),
+      feedback: {
+        overall: '',
+        items: Object.fromEntries(
+          Array.from({ length: items }, (_, index) => [
+            String(index + 1),
+            {
+              verdict: 'down' as const,
+              comment,
+              views: [
+                {
+                  snapshot,
+                  position: [1.23456, -0.00001, 3] as [number, number, number],
+                  target: [0, 0.5, -2] as [number, number, number],
+                  fovDeg: 35,
+                },
+              ],
+            },
+          ])
+        ),
+        submittedAt: 'x',
+      },
+    });
+
+  it('adds one line per view with glTF and Blender coordinates', () => {
+    const lines = formatFeedbackNotice(modelReview('Seam on the leg.')).split('\n');
+    expect(lines[1]).toBe('1. chair-1.glb: thumbs down. Seam on the leg.');
+    expect(lines[2]).toBe(
+      `   View 1: ${snapshot}; camera (1.235, 0, 3) looking at (0, 0.5, -2), 35° fov (glTF, Y up); Blender (Z up): (1.235, -3, 0) looking at (0, 2, 0.5).`
+    );
+  });
+
+  it('drops view lines when comments must be cut below 100 characters', () => {
+    const text = formatFeedbackNotice(modelReview('c'.repeat(2_000), 24));
+    expect(text.length).toBeLessThanOrEqual(FEEDBACK_NOTICE_CHARS);
+    expect(text).not.toContain('View 1:');
+    expect(text).toContain('Call media_get_feedback for the full text.');
+  });
+});
+
+describe('coordinates', () => {
+  it('converts glTF (Y up) to Blender (Z up) and rounds to three decimals', () => {
+    expect(toBlender([1, 2, 3])).toEqual([1, -3, 2]);
+    expect(roundCoordinate(1.23456)).toBe(1.235);
+    expect(Object.is(roundCoordinate(-0.0001), 0)).toBe(true);
   });
 });

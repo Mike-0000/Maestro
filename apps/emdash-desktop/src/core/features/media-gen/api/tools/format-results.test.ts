@@ -317,8 +317,8 @@ describe('review results', () => {
       round: 2,
       outcome: 'opened',
       items: [
-        { id: '1', path: '/repo/g-1.png' },
-        { id: '2', path: '/repo/b.png' },
+        { id: '1', path: '/repo/g-1.png', kind: 'image' },
+        { id: '2', path: '/repo/b.png', kind: 'image' },
       ],
     });
   });
@@ -358,5 +358,86 @@ describe('review results', () => {
     });
     expect(items[1]).toEqual({ id: '2', path: '/repo/b.png', verdict: 'none', comment: '' });
     expect(json.next).toContain('parent_review_id "r-20261218-ab12cd"');
+  });
+});
+
+describe('3D models in review results', () => {
+  const snapshot = '.maestro/media/views/r-20261218-ab12cd/item-1-1.png';
+  const modelReview = (overrides: Partial<ReviewRecord> = {}) =>
+    review({
+      items: [
+        {
+          id: '1',
+          path: 'models/chair.glb',
+          kind: 'model',
+          bytes: 2048,
+          modelInfo: {
+            format: 'glb',
+            triangles: 84_312,
+            vertices: 40_000,
+            meshes: 2,
+            materials: 5,
+            textures: 7,
+            animations: ['Walk'],
+            variants: [],
+            extensionsUsed: [],
+          },
+        },
+        { id: '2', path: 'models/raw.gltf', kind: 'model' },
+      ],
+      ...overrides,
+    });
+  const paths = {
+    '1': '/repo/models/chair.glb',
+    '2': '/repo/models/raw.gltf',
+    [snapshot]: '/repo/.maestro/media/views/r-20261218-ab12cd/item-1-1.png',
+  };
+
+  it('gives the kind of each item and what is known about a model', () => {
+    const { json } = split(
+      formatPresentResult(modelReview(), { outcome: 'opened', message: 'Opened it.' }, paths)
+    );
+    expect(json.items).toEqual([
+      {
+        id: '1',
+        path: '/repo/models/chair.glb',
+        kind: 'model',
+        model: {
+          format: 'glb',
+          triangles: 84_312,
+          materials: 5,
+          textures: 7,
+          animations: ['Walk'],
+        },
+      },
+      { id: '2', path: '/repo/models/raw.gltf', kind: 'model' },
+    ]);
+  });
+
+  it('returns pinned views with absolute snapshots and Blender coordinates', () => {
+    const submitted = modelReview({
+      status: 'submitted',
+      feedback: {
+        overall: '',
+        items: {
+          '1': {
+            verdict: 'down',
+            comment: 'Seam.',
+            views: [{ snapshot, position: [1, 2, 3.00004], target: [0, 0.5, -1], fovDeg: 35 }],
+          },
+        },
+        submittedAt: 'y',
+      },
+    });
+    const { json } = split(formatFeedbackResult(submitted, paths));
+    const items = json.items as Record<string, unknown>[];
+    expect(items[0]?.views).toEqual([
+      {
+        snapshot: '/repo/.maestro/media/views/r-20261218-ab12cd/item-1-1.png',
+        camera: { position: [1, 2, 3], target: [0, 0.5, -1], fov_deg: 35 },
+        blender: { location: [1, -3, 2], target: [0, 1, 0.5] },
+      },
+    ]);
+    expect(items[1]).not.toHaveProperty('views');
   });
 });

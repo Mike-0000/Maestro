@@ -191,3 +191,124 @@ describe('MediaAccess callers and stored paths', () => {
     expect(!kept.success && kept.error.code).toBe('outside-roots');
   });
 });
+
+describe('MediaAccess and 3D models', () => {
+  const MODEL = 'models/scene.gltf';
+  const part = async (uri: string, model = MODEL) => {
+    const result = await access.locatePart(ws, model, uri);
+    return result.success ? 'allowed' : result.error.code;
+  };
+
+  beforeAll(async () => {
+    const models = path.join(worktree, 'models');
+    await mkdir(path.join(models, 'tex'), { recursive: true });
+    await mkdir(path.join(worktree, 'textures'), { recursive: true });
+    await writeFile(path.join(models, 'scene.gltf'), '{"asset":{"version":"2.0"}}');
+    await writeFile(path.join(models, 'scene.bin'), Buffer.alloc(36));
+    await writeFile(path.join(models, 'tex', 'a b.png'), PNG);
+    await writeFile(path.join(models, 'albedo.ktx2'), Buffer.alloc(16));
+    await writeFile(path.join(worktree, 'textures', 'shared.png'), PNG);
+    await writeFile(path.join(models, 'big.png'), '');
+    await truncate(path.join(models, 'big.png'), 30 * 1024 * 1024);
+    await writeFile(path.join(models, 'big.glb'), '');
+    await truncate(path.join(models, 'big.glb'), MAX_IMAGE_BYTES + 1);
+    await writeFile(path.join(outside, 'secret.bin'), 'secret');
+    if (fileLinks) {
+      await symlink(path.join(outside, 'secret.bin'), path.join(models, 'link.bin'), 'file');
+    }
+  });
+
+  it('locates .glb and .gltf as models, above the image limit', async () => {
+    const result = await access.locate(ws, MODEL, ['model']);
+    expect(result.success && result.data).toMatchObject({ stored: MODEL, kind: 'model' });
+    const big = await access.locate(ws, 'models/big.glb', ['image', 'video', 'model']);
+    expect(big.success && big.data.kind).toBe('model');
+    expect(await refusal(MODEL)).toBe('not-media');
+  });
+
+  it('says a 3D model is wanted when the name is of another kind', async () => {
+    const result = await access.locate(ws, 'notes.md', ['image', 'video', 'model']);
+    expect(!result.success && result.error.message).toBe(
+      '"notes.md" is not an image (.png, .jpg, .jpeg, .webp, .gif), a video (.mp4, .webm, .mov) or a 3D model (.glb, .gltf).'
+    );
+  });
+
+  it('serves review items, but never a model part, through resolveStored', async () => {
+    const model = await access.resolveStored(ws, MODEL);
+    expect(model.success && model.data.kind).toBe('model');
+    const bin = await access.resolveStored(ws, 'models/scene.bin');
+    expect(!bin.success && bin.error.code).toBe('not-media');
+  });
+
+  it('resolves a part beside the model, percent-decoded, and one up a folder', async () => {
+    const bin = await access.locatePart(ws, MODEL, 'scene.bin');
+    expect(bin.success && bin.data).toEqual({
+      path: path.join(worktree, 'models', 'scene.bin'),
+      stored: 'models/scene.bin',
+      kind: 'model-part',
+      size: 36,
+    });
+    const texture = await access.locatePart(ws, MODEL, 'tex/a%20b.png');
+    expect(texture.success && texture.data.stored).toBe('models/tex/a b.png');
+    expect(await part('albedo.ktx2')).toBe('allowed');
+    expect(await part('../textures/shared.png')).toBe('allowed');
+  });
+
+  it('makes a part locator that checks every URI like locatePart', async () => {
+    const locator = await access.partLocator(ws, MODEL);
+    if (!locator.success) throw new Error(locator.error.message);
+    const bin = await locator.data('scene.bin');
+    expect(bin.success && bin.data.stored).toBe('models/scene.bin');
+    const net = await locator.data('https://example.com/a.png');
+    expect(!net.success && net.error.code).toBe('invalid-path');
+    const climb = await locator.data('../../../outside/secret.bin');
+    expect(!climb.success && climb.error.code).toBe('outside-roots');
+    const notModel = await access.partLocator(ws, 'art/hero.PNG');
+    expect(!notModel.success && notModel.error.code).toBe('not-media');
+  });
+
+  it('allows a texture above the image limit, up to the model limit', async () => {
+    expect(await refusal('models/big.png', ['image'])).toBe('too-large');
+    const big = await access.locatePart(ws, MODEL, 'big.png');
+    expect(big.success && big.data).toMatchObject({ kind: 'image', size: 30 * 1024 * 1024 });
+  });
+
+  it('refuses URIs with a scheme, absolute paths, NUL bytes and bad encoding', async () => {
+    for (const uri of [
+      'http://example.com/scene.bin',
+      'https://example.com/a.png',
+      'file:///etc/scene.bin',
+      'data:application/octet-stream;base64,AAAA',
+      'C:\\x.bin',
+      'C:x.bin',
+      '/etc/scene.bin',
+      '\\\\server\\share\\a.bin',
+      '%2Fetc%2Fscene.bin',
+      'C%3A%5Cx.bin',
+      'http%3A%2F%2Fexample.com%2Fa.png',
+      'scene.bin\0.png',
+      'scene%00.bin',
+      'a%ZZ.bin',
+      '   ',
+    ]) {
+      expect([uri, await part(uri)]).toEqual([uri, 'invalid-path']);
+    }
+  });
+
+  it('refuses a part that climbs out of the folders, plainly, encoded or through a link', async () => {
+    expect(await part('../../../outside/secret.bin')).toBe('outside-roots');
+    expect(await part('..%2F..%2F..%2Foutside%2Fsecret.bin')).toBe('outside-roots');
+    expect(await part('../elsewhere/secret.bin')).toBe('outside-roots');
+    if (fileLinks) expect(await part('link.bin')).toBe('outside-roots');
+  });
+
+  it('refuses parts of other kinds, missing parts, and a model that is not one', async () => {
+    expect(await part('scene.gltf')).toBe('not-media');
+    expect(await part('../notes.md')).toBe('not-media');
+    expect(await part('clip.mp4')).toBe('not-media');
+    expect(await part('missing.bin')).toBe('not-found');
+    expect(await part('scene.bin', 'art/hero.PNG')).toBe('not-media');
+    expect(await part('scene.bin', 'models/none.gltf')).toBe('not-found');
+    expect(await part('secret.bin', path.join(outside, 'scene.gltf'))).toBe('outside-roots');
+  });
+});

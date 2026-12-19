@@ -6,7 +6,7 @@
  */
 
 import { fileNameOf } from './media-paths';
-import type { GenerationRecord, MediaJob, ReviewItem, ReviewRecord } from './types';
+import type { GenerationRecord, MediaJob, ReviewItem, ReviewRecord, ViewPin } from './types';
 
 /** The most a feedback message may hold; longer comments are cut. */
 export const FEEDBACK_NOTICE_CHARS = 4_000;
@@ -14,6 +14,31 @@ export const FEEDBACK_NOTICE_CHARS = 4_000;
 const FULL_TEXT_HINT = 'Call media_get_feedback for the full text.';
 /** Per-comment caps tried in turn until the message fits. */
 const COMMENT_CAPS = [Number.POSITIVE_INFINITY, 400, 200, 100, 50, 20, 0];
+/** Pinned-view lines are kept while comments may be at least this long. */
+const VIEW_LINES_MIN_CAP = 100;
+
+type Vec3 = readonly [number, number, number];
+
+/** A glTF point (Y up) in Blender's axes (Z up): (x, -z, y). */
+export function toBlender(point: Vec3): [number, number, number] {
+  return [point[0], -point[2], point[1]];
+}
+
+/** At most three decimals, no trailing zeros, never "-0". */
+export function roundCoordinate(value: number): number {
+  const rounded = Math.round(value * 1000) / 1000;
+  return Object.is(rounded, -0) ? 0 : rounded;
+}
+
+function point(value: Vec3): string {
+  return `(${value.map((part) => String(roundCoordinate(part))).join(', ')})`;
+}
+
+/** One line for a view pinned on an item; `n` counts from 1. */
+export function viewLine(view: ViewPin, n: number): string {
+  const fov = roundCoordinate(view.fovDeg);
+  return `   View ${n}: ${view.snapshot}; camera ${point(view.position)} looking at ${point(view.target)}, ${fov}° fov (glTF, Y up); Blender (Z up): ${point(toBlender(view.position))} looking at ${point(toBlender(view.target))}.`;
+}
 
 export type FeedbackTally = {
   readonly liked: string[];
@@ -77,6 +102,12 @@ function buildFeedback(
     lines.push(
       `${item.id}. ${itemName(item, absolutePaths)}: ${words}${comment.text ? ` ${comment.text}` : ''}`
     );
+    const views = entry?.views ?? [];
+    if (cap >= VIEW_LINES_MIN_CAP) {
+      for (const [index, view] of views.entries()) lines.push(viewLine(view, index + 1));
+    } else if (views.length > 0) {
+      cut = true;
+    }
   }
   const next = `Call media_get_feedback with review_id "${review.id}" for paths, prompts and seeds. Keep what was liked, change what was disliked, and present the next set with parent_review_id "${review.id}".`;
   lines.push(cut ? `${FULL_TEXT_HINT} ${next}` : next);

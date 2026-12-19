@@ -1,6 +1,14 @@
-import { defineContract, downloadFile, eventStream, fallible, procedure } from '@emdash/wire/rpc';
+import {
+  defineContract,
+  downloadFile,
+  eventStream,
+  fallible,
+  procedure,
+  uploadFile,
+} from '@emdash/wire/rpc';
 import { z } from 'zod';
 import {
+  MAX_IMAGE_BYTES,
   mediaErrorSchema,
   mediaKindSchema,
   mediaModelSchema,
@@ -85,6 +93,22 @@ export const mediaGenContract = defineContract({
   /** An image or video of a review, checked against the workspace's folders on every read. */
   readAsset: downloadFile({
     input: workspaceRef.extend({ path: z.string() }),
+    error: mediaErrorSchema,
+  }),
+  /**
+   * A file a review's .gltf or .glb refers to (buffer, texture), resolved beside the model in the
+   * main process and checked against the workspace's folders on every read.
+   */
+  readModelPart: downloadFile({
+    input: workspaceRef.extend({ model: z.string(), uri: z.string() }),
+    error: mediaErrorSchema,
+  }),
+  /** A PNG snapshot of a camera view the developer pinned on a 3D model item. */
+  saveViewSnapshot: uploadFile({
+    input: reviewKey.extend({ itemId: z.string().min(1) }),
+    accept: ['image/png'],
+    maxSize: MAX_IMAGE_BYTES,
+    result: z.object({ snapshot: z.string() }),
     error: mediaErrorSchema,
   }),
 

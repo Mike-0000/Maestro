@@ -161,3 +161,44 @@ describe('MediaStore reviews', () => {
     expect(!bad.success && bad.error.code).toBe('write-failed');
   });
 });
+
+describe('MediaStore view snapshots', () => {
+  const reviewId = 'r-20261218-ab12cd';
+  const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 1, 2, 3]);
+
+  it('writes item-<id>-<n>.png with the next free n, under the ignored media folder', async () => {
+    const first = await store.writeViewSnapshot(workspace, reviewId, '1', png);
+    expect(first).toEqual({
+      success: true,
+      data: `.maestro/media/views/${reviewId}/item-1-1.png`,
+    });
+    const second = await store.writeViewSnapshot(workspace, reviewId, '1', png);
+    expect(second.success && second.data).toBe(`.maestro/media/views/${reviewId}/item-1-2.png`);
+    const other = await store.writeViewSnapshot(workspace, reviewId, '2', png);
+    expect(other.success && other.data).toBe(`.maestro/media/views/${reviewId}/item-2-1.png`);
+    const file = path.join(mediaDirOf(workspace), 'views', reviewId, 'item-1-2.png');
+    expect(new Uint8Array(await readFile(file))).toEqual(png);
+    expect(await readFile(path.join(mediaDirOf(workspace), '.gitignore'), 'utf8')).toBe('*\n');
+  });
+
+  it('continues after the highest number on disk', async () => {
+    const dir = path.join(mediaDirOf(workspace), 'views', reviewId);
+    await store.writeViewSnapshot(workspace, reviewId, '1', png);
+    await writeFile(path.join(dir, 'item-1-7.png'), png);
+    await writeFile(path.join(dir, 'item-11-9.png'), png);
+    const next = await store.writeViewSnapshot(workspace, reviewId, '1', png);
+    expect(next.success && next.data).toBe(`.maestro/media/views/${reviewId}/item-1-8.png`);
+  });
+
+  it('refuses review and item ids that are not its own', async () => {
+    for (const [review, item] of [
+      ['../x', '1'],
+      [reviewId, '../1'],
+      [reviewId, ''],
+      [reviewId, 'a/b'],
+    ] as const) {
+      const result = await store.writeViewSnapshot(workspace, review, item, png);
+      expect(!result.success && result.error.code).toBe('write-failed');
+    }
+  });
+});

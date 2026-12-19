@@ -2,12 +2,12 @@ import path from 'node:path';
 import { err, ok } from '@emdash/shared';
 import { describe, expect, it, vi } from 'vitest';
 import type { ReviewAck } from '../api/contract';
-import { mediaKindOfPath } from '../api/media-paths';
+import { fileKindOfPath, type FileKind } from '../api/media-paths';
 import { formatFeedbackNotice } from '../api/notice-format';
-import type { GenerationRecord, MediaKind, ReviewRecord } from '../api/types';
+import type { GenerationRecord, ReviewRecord } from '../api/types';
 import type { LocalCaller, MediaAccessPort, MediaStorePort, NoticePort } from './ports';
 import type { ReviewChange } from './review-hub';
-import { itemPaths, ReviewService } from './review-service';
+import { itemPaths, ReviewService, type ReviewServiceDeps } from './review-service';
 
 const WORKSPACE = path.resolve('/repo');
 const caller: LocalCaller = {
@@ -39,11 +39,14 @@ const generation: GenerationRecord = {
 
 type Deferred = { resolve: (report: { delivered: boolean; detail?: string }) => void };
 
-function setup(options: { ack?: ReviewAck } = {}) {
+function setup(
+  options: { ack?: ReviewAck; inspectModel?: ReviewServiceDeps['inspectModel'] } = {}
+) {
   const reviews = new Map<string, ReviewRecord>();
   const changes: ReviewChange[] = [];
   const sends: Deferred[] = [];
   let hex = 0;
+  let snapshots = 0;
 
   const access: MediaAccessPort = {
     localCaller: async () => ok(caller),
@@ -51,11 +54,11 @@ function setup(options: { ack?: ReviewAck } = {}) {
       target.workspaceId === 'w1' || target.workspaceId === 'w2'
         ? ok(WORKSPACE)
         : err({ code: 'unknown-workspace', message: 'No such workspace.' }),
-    locate: async (_target, file, kinds: readonly MediaKind[]) => {
+    locate: async (_target, file, kinds: readonly FileKind[]) => {
       if (file.includes('outside')) {
         return err({ code: 'outside-roots', message: 'That file is outside your workspace.' });
       }
-      const kind = mediaKindOfPath(file);
+      const kind = fileKindOfPath(file);
       if (!kind || !kinds.includes(kind)) {
         return err({ code: 'not-media', message: 'That is not an image or video.' });
       }
@@ -65,6 +68,15 @@ function setup(options: { ack?: ReviewAck } = {}) {
       stored.includes('gone')
         ? err({ code: 'not-found', message: 'Missing.' })
         : ok({ path: path.join(WORKSPACE, stored), stored, kind: 'image', size: 1 }),
+    locatePart: vi.fn<MediaAccessPort['locatePart']>(async (_target, _model, uri) =>
+      uri.includes('missing')
+        ? err({ code: 'not-found', message: `There is no file at ${uri}.` })
+        : ok({ path: path.join(WORKSPACE, uri), stored: uri, kind: 'model-part', size: 1 })
+    ),
+    partLocator: async (target, model) =>
+      model.includes('nomodel')
+        ? err({ code: 'not-found', message: 'There is no model.' })
+        : ok((uri: string) => access.locatePart(target, model, uri)),
   };
   const store: MediaStorePort = {
     ensureMediaDir: vi.fn(async () => ok(path.join(WORKSPACE, '.maestro', 'media'))),
@@ -79,6 +91,12 @@ function setup(options: { ack?: ReviewAck } = {}) {
       return ok(undefined);
     }),
     listReviews: async () => [...reviews.values()],
+    writeViewSnapshot: vi.fn<MediaStorePort['writeViewSnapshot']>(
+      async (_workspace, reviewId, itemId) => {
+        snapshots += 1;
+        return ok(`.maestro/media/views/${reviewId}/item-${itemId}-${snapshots}.png`);
+      }
+    ),
   };
   const present = vi.fn(
     async () => options.ack ?? { outcome: 'opened' as const, message: 'Opened the review.' }
@@ -100,12 +118,13 @@ function setup(options: { ack?: ReviewAck } = {}) {
       emitChange: (change) => changes.push(change),
       now: () => new Date(nowMs),
       randomHex: () => (hex++).toString(16).padStart(6, '0'),
+      ...(options.inspectModel ? { inspectModel: options.inspectModel } : {}),
     });
   const service = makeService();
   const advance = (ms: number) => {
     nowMs += ms;
   };
-  return { service, makeService, advance, reviews, changes, sends, present, send, store };
+  return { service, makeService, advance, reviews, changes, sends, present, send, store, access };
 }
 
 async function presentTwo(service: ReviewService, parentReviewId?: string) {
@@ -144,13 +163,14 @@ describe('ReviewService.present', () => {
         id: '1',
         path: 'gen/g-1.png',
         kind: 'image',
+        bytes: 10,
         label: 'A',
         generationId: 'g-20261218-3fa9c1',
         prompt: 'a fox logo',
         model: 'google/gemini',
         seed: 41,
       },
-      { id: '2', path: 'art/b.mp4', kind: 'video' },
+      { id: '2', path: 'art/b.mp4', kind: 'video', bytes: 10 },
     ]);
     expect(reviews.get(review.id)).toEqual(review);
     expect(changes).toEqual([{ workspaceId: 'w1', reviewId: review.id, change: 'presented' }]);
@@ -440,5 +460,186 @@ describe('ReviewService review fixes', () => {
       conversationId: 'someone-else',
       taskId: 'other-task',
     });
+  });
+});
+
+describe('ReviewService and 3D models', () => {
+  const modelInfo = {
+    format: 'glb' as const,
+    triangles: 12,
+    vertices: 24,
+    meshes: 1,
+    materials: 1,
+    textures: 0,
+    animations: [],
+    variants: [],
+    extensionsUsed: [],
+  };
+  const PNG_BYTES = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0]);
+  const view = (n: number) => ({
+    snapshot: `.maestro/media/views/r-20261218-000000/item-1-${n}.png`,
+    position: [1.23456, 0.5, 3] as [number, number, number],
+    target: [0, 0.5, 0] as [number, number, number],
+    fovDeg: 35,
+  });
+
+  async function presentModel(service: ReviewService) {
+    const result = await service.present(caller, {
+      title: 'Chair',
+      items: [{ path: 'models/chair.glb' }, { path: 'art/ref.png' }],
+    });
+    if (!result.success) throw new Error(result.error.message);
+    return result.data.review;
+  }
+
+  it('presents a model with its size and model info, resolving parts beside it', async () => {
+    const inspect = vi.fn<NonNullable<ReviewServiceDeps['inspectModel']>>(
+      async (_located, part) => {
+        const located = await part('chair.bin');
+        return located.success ? ok({ modelInfo }) : located;
+      }
+    );
+    const { service, access } = setup({ inspectModel: inspect });
+    const review = await presentModel(service);
+    expect(review.items[0]).toEqual({
+      id: '1',
+      path: 'models/chair.glb',
+      kind: 'model',
+      bytes: 10,
+      modelInfo,
+    });
+    expect(review.items[1]).toMatchObject({ kind: 'image', bytes: 10 });
+    expect(inspect).toHaveBeenCalledTimes(1);
+    expect(access.locatePart).toHaveBeenCalledWith(ref, 'models/chair.glb', 'chair.bin');
+  });
+
+  it('refuses a model whose part locator cannot be made, before inspecting it', async () => {
+    const inspect = vi.fn<NonNullable<ReviewServiceDeps['inspectModel']>>(async () => ok({}));
+    const { service, reviews } = setup({ inspectModel: inspect });
+    const result = await service.present(caller, {
+      title: 'T',
+      items: [{ path: 'models/nomodel.glb' }],
+    });
+    expect(!result.success && result.error.message).toBe(
+      'Item 1 (models/nomodel.glb): There is no model. Nothing was presented.'
+    );
+    expect(inspect).not.toHaveBeenCalled();
+    expect(reviews.size).toBe(0);
+  });
+
+  it('presents a model without model info when it was not inspected deeply', async () => {
+    const { service } = setup({ inspectModel: async () => ok({}) });
+    const review = await presentModel(service);
+    expect(review.items[0]).toEqual({
+      id: '1',
+      path: 'models/chair.glb',
+      kind: 'model',
+      bytes: 10,
+    });
+  });
+
+  it('refuses the whole call when a model fails inspection, and stores nothing', async () => {
+    const { service, reviews, present } = setup({
+      inspectModel: async () =>
+        err({
+          code: 'not-found',
+          message: 'tex/gone.png, which this model refers to: There is no file at x.',
+        }),
+    });
+    const result = await service.present(caller, {
+      title: 'Chair',
+      items: [{ path: 'art/ref.png' }, { path: 'models/chair.gltf' }],
+    });
+    expect(!result.success && result.error).toEqual({
+      code: 'not-found',
+      message:
+        'Item 2 (models/chair.gltf): tex/gone.png, which this model refers to: There is no file at x. Nothing was presented.',
+    });
+    expect(reviews.size).toBe(0);
+    expect(present).not.toHaveBeenCalled();
+  });
+
+  it('refuses a model part as a review item', async () => {
+    const { service } = setup();
+    const result = await service.present(caller, {
+      title: 'T',
+      items: [{ path: 'models/chair.bin' }],
+    });
+    expect(!result.success && result.error.code).toBe('not-media');
+  });
+
+  it('saves view snapshots of a pending review item', async () => {
+    const { service, store } = setup({ inspectModel: async () => ok({}) });
+    const review = await presentModel(service);
+    const first = await service.saveViewSnapshot(ref, review.id, '1', PNG_BYTES);
+    expect(first.success && first.data.snapshot).toBe(
+      `.maestro/media/views/${review.id}/item-1-1.png`
+    );
+    expect(store.writeViewSnapshot).toHaveBeenCalledWith(WORKSPACE, review.id, '1', PNG_BYTES);
+  });
+
+  it('refuses snapshots that are not PNG, of unknown items, and of submitted reviews', async () => {
+    const { service, store } = setup({ inspectModel: async () => ok({}) });
+    const review = await presentModel(service);
+    const notPng = await service.saveViewSnapshot(ref, review.id, '1', new Uint8Array(16));
+    expect(!notPng.success && notPng.error.code).toBe('invalid-request');
+    const unknownItem = await service.saveViewSnapshot(ref, review.id, '9', PNG_BYTES);
+    expect(!unknownItem.success && unknownItem.error.code).toBe('invalid-request');
+    const unknownReview = await service.saveViewSnapshot(ref, 'r-20261218-ffffff', '1', PNG_BYTES);
+    expect(!unknownReview.success && unknownReview.error.code).toBe('unknown-review');
+    await service.submit(ref, review.id, { overall: '', items: {} });
+    const late = await service.saveViewSnapshot(ref, review.id, '1', PNG_BYTES);
+    expect(!late.success && late.error.code).toBe('already-submitted');
+    expect(store.writeViewSnapshot).not.toHaveBeenCalled();
+  });
+
+  it('carries pinned views through the draft, the submit, the notice and the paths', async () => {
+    const { service, reviews, send } = setup({ inspectModel: async () => ok({}) });
+    const review = await presentModel(service);
+    const withViews = {
+      overall: '',
+      items: { '1': { verdict: 'down' as const, comment: 'Seam.', views: [view(1), view(2)] } },
+    };
+    expect((await service.saveDraft(ref, review.id, withViews)).success).toBe(true);
+    expect(reviews.get(review.id)?.draft?.items['1']?.views).toEqual([view(1), view(2)]);
+
+    const submitted = await service.submit(ref, review.id, withViews);
+    expect(submitted.success && submitted.data.review.feedback?.items['1']?.views).toHaveLength(2);
+    const stored = reviews.get(review.id);
+    if (!stored) throw new Error('not stored');
+    const text = send.mock.calls[0]?.[0].text ?? '';
+    expect(text).toContain(
+      `   View 1: ${view(1).snapshot}; camera (1.235, 0.5, 3) looking at (0, 0.5, 0), 35° fov (glTF, Y up); Blender (Z up): (1.235, -3, 0.5) looking at (0, 0, 0.5).`
+    );
+    expect(itemPaths(WORKSPACE, stored)[view(2).snapshot]).toBe(
+      path.join(WORKSPACE, '.maestro', 'media', 'views', review.id, 'item-1-2.png')
+    );
+  });
+
+  it('refuses a pinned view that names a file Maestro did not save for that item', async () => {
+    const { service } = setup({ inspectModel: async () => ok({}) });
+    const review = await presentModel(service);
+    for (const snapshot of [
+      '../../etc/passwd',
+      `.maestro/media/views/${review.id}/item-2-1.png`,
+      `.maestro/media/views/r-20261218-ffffff/item-1-1.png`,
+      `.maestro/media/views/${review.id}/item-1-1.png/../../x.png`,
+    ]) {
+      const result = await service.saveDraft(ref, review.id, {
+        overall: '',
+        items: { '1': { verdict: null, comment: '', views: [{ ...view(1), snapshot }] } },
+      });
+      expect([snapshot, !result.success && result.error.code]).toEqual([
+        snapshot,
+        'invalid-request',
+      ]);
+    }
+    const tooMany = await service.saveDraft(ref, review.id, {
+      overall: '',
+      items: {
+        '1': { verdict: null, comment: '', views: [1, 2, 3, 4, 5, 6, 7].map((n) => view(n)) },
+      },
+    });
+    expect(!tooMany.success && tooMany.error.code).toBe('invalid-request');
   });
 });

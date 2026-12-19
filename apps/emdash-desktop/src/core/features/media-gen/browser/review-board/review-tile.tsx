@@ -2,9 +2,11 @@ import { FactGrid } from '@emdash/ui/react/patterns';
 import { Button, Popover, Textarea, Toggle, toast } from '@emdash/ui/react/primitives';
 import { Info, Maximize2, ThumbsDown, ThumbsUp } from 'lucide-react';
 import { observer } from 'mobx-react-lite';
+import { formatBytes } from '@core/primitives/formatting/browser/formatBytes';
 import { cn } from '@core/primitives/styling/browser/cn';
 import type { ReviewItem } from '../../api/types';
 import { MediaAsset } from './media-asset';
+import { modelFacts } from './model-preview';
 import { ITEM_COMMENT_MAX, type ReviewBoardStore, type Verdict } from './review-board-store';
 
 /** How the board lays its tiles out: one item large, two side by side, or a grid. */
@@ -40,6 +42,7 @@ export const ReviewTile = observer(function ReviewTile({
   const title = itemTitle(item, index);
   const single = layout === 'single';
   const isVideo = item.kind === 'video';
+  const isModel = item.kind === 'model';
   const missing = store.isMissing(item.id);
 
   return (
@@ -50,7 +53,18 @@ export const ReviewTile = observer(function ReviewTile({
     >
       {/* Overflow clipped: an aspect-ratio box otherwise grows to fit a tall image. */}
       <div className={cn('relative', single ? undefined : 'aspect-[4/3] min-h-0 overflow-hidden')}>
-        {isVideo && !missing ? (
+        {isModel && !missing ? (
+          <>
+            <MediaAsset store={store} item={item} variant={single ? 'single' : 'tile'} lazy />
+            {/* Over the preview rather than around it: the preview has buttons of its own. */}
+            <button
+              type="button"
+              aria-label={`Open ${title} large`}
+              onClick={() => onOpen(index)}
+              className="absolute inset-0 cursor-zoom-in outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+            />
+          </>
+        ) : isVideo && !missing ? (
           <>
             <MediaAsset store={store} item={item} variant={single ? 'single' : 'tile'} lazy />
             <Button
@@ -222,6 +236,41 @@ export const ItemComment = observer(function ItemComment({
   );
 });
 
+function count(value: number): string {
+  return value.toLocaleString();
+}
+
+/** What the main process found in a 3D model when it was presented. */
+function ModelFacts({ item }: { item: ReviewItem }) {
+  const info = item.modelInfo;
+  if (!info) {
+    return <FactGrid.Row label="Format">{modelFacts(item)}</FactGrid.Row>;
+  }
+  return (
+    <>
+      <FactGrid.Row label="Format">{info.format === 'gltf' ? 'glTF' : 'GLB'}</FactGrid.Row>
+      <FactGrid.Row label="Triangles">
+        <span className="tabular-nums">{count(info.triangles)}</span>
+      </FactGrid.Row>
+      <FactGrid.Row label="Vertices">
+        <span className="tabular-nums">{count(info.vertices)}</span>
+      </FactGrid.Row>
+      <FactGrid.Row label="Materials">
+        <span className="tabular-nums">{count(info.materials)}</span>
+      </FactGrid.Row>
+      <FactGrid.Row label="Textures">
+        <span className="tabular-nums">{count(info.textures)}</span>
+      </FactGrid.Row>
+      {info.animations.length > 0 ? (
+        <FactGrid.Row label="Animations">{info.animations.join(', ')}</FactGrid.Row>
+      ) : null}
+      {info.variants.length > 0 ? (
+        <FactGrid.Row label="Variants">{info.variants.join(', ')}</FactGrid.Row>
+      ) : null}
+    </>
+  );
+}
+
 /** The item's provenance behind an info button: prompt, model, seed and the file path. */
 export function ItemDetails({
   item,
@@ -258,7 +307,7 @@ export function ItemDetails({
         <Info className="size-3.5" aria-hidden />
       </Popover.Trigger>
       <Popover.Content align="end" className="flex w-80 flex-col gap-3 p-3">
-        <FactGrid stackBelow="never" labelWidth="4rem">
+        <FactGrid stackBelow="never" labelWidth={item.kind === 'model' ? '5rem' : '4rem'}>
           {item.prompt ? (
             <FactGrid.Row label="Prompt">
               <span className="block max-h-40 overflow-y-auto whitespace-pre-wrap">
@@ -270,6 +319,12 @@ export function ItemDetails({
           {item.seed !== undefined ? (
             <FactGrid.Row label="Seed">
               <span className="tabular-nums">{item.seed}</span>
+            </FactGrid.Row>
+          ) : null}
+          {item.kind === 'model' ? <ModelFacts item={item} /> : null}
+          {item.bytes !== undefined ? (
+            <FactGrid.Row label="Size">
+              <span className="tabular-nums">{formatBytes(item.bytes)}</span>
             </FactGrid.Row>
           ) : null}
           <FactGrid.Row label="File">

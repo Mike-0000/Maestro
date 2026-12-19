@@ -1,4 +1,5 @@
 import type { Result, Secret } from '@emdash/shared';
+import type { FileKind } from '../api/media-paths';
 import type {
   FrameExtractionOptions,
   FrameExtractionResult,
@@ -28,9 +29,12 @@ export type LocatedMedia = {
   readonly path: string;
   /** Workspace-relative with forward slashes when inside the workspace, else the absolute path. */
   readonly stored: string;
-  readonly kind: MediaKind;
+  readonly kind: FileKind;
   readonly size: number;
 };
+
+/** Resolves a URI a model refers to, beside that model, with every check of `locatePart`. */
+export type LocatePart = (uri: string) => Promise<Result<LocatedMedia, MediaError>>;
 
 export interface MediaAccessPort {
   /** Refuses a session without a workspace and a remote workspace. */
@@ -42,8 +46,22 @@ export interface MediaAccessPort {
   locate(
     ref: { projectId: string; workspaceId: string },
     path: string,
-    kinds: readonly MediaKind[]
+    kinds: readonly FileKind[]
   ): Promise<Result<LocatedMedia, MediaError>>;
+  /**
+   * A file a model refers to (`uri` as written in the glTF, relative to the model's folder),
+   * checked like every other read. Images may be up to MAX_MODEL_BYTES here.
+   */
+  locatePart(
+    ref: { projectId: string; workspaceId: string },
+    modelStored: string,
+    uri: string
+  ): Promise<Result<LocatedMedia, MediaError>>;
+  /** `locatePart` for many URIs of one model: the model and folders are looked up once. */
+  partLocator(
+    ref: { projectId: string; workspaceId: string },
+    modelStored: string
+  ): Promise<Result<LocatePart, MediaError>>;
   /** Absolute path of a stored (relative or absolute) path, re-checked. */
   resolveStored(
     ref: { projectId: string; workspaceId: string },
@@ -119,6 +137,13 @@ export interface MediaStorePort {
   readReview(workspacePath: string, reviewId: string): Promise<ReviewRecord | null>;
   writeReview(workspacePath: string, review: ReviewRecord): Promise<Result<void, MediaError>>;
   listReviews(workspacePath: string): Promise<ReviewRecord[]>;
+  /** Stores a pinned view's PNG under `.maestro/media/views/<reviewId>/`; its stored path. */
+  writeViewSnapshot(
+    workspacePath: string,
+    reviewId: string,
+    itemId: string,
+    bytes: Uint8Array
+  ): Promise<Result<string, MediaError>>;
 }
 
 export interface FrameExtractorPort {

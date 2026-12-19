@@ -4,7 +4,9 @@ import {
   DEFAULT_MEDIA_SETTINGS,
   frameExtractionOptionsSchema,
   generationRecordSchema,
+  MAX_VIEWS_PER_ITEM,
   mediaErrorSchema,
+  mediaKindSchema,
   mediaSettingsSchema,
   reviewDetailSchema,
   reviewRecordSchema,
@@ -193,5 +195,81 @@ describe('mediaErrorSchema', () => {
       mediaErrorSchema.safeParse({ code: 'over-budget', message: 'Over the limit.' }).success
     ).toBe(true);
     expect(mediaErrorSchema.safeParse({ code: 'nope', message: 'x' }).success).toBe(false);
+  });
+});
+
+describe('3D model review items', () => {
+  const view = {
+    snapshot: '.maestro/media/views/r-20261218-d4e5f6/item-m1-1.png',
+    position: [1, 2, 3],
+    target: [0, 0.5, 0],
+    fovDeg: 35,
+  };
+  const withModel: ReviewRecord = {
+    ...review,
+    items: [
+      ...review.items,
+      {
+        id: 'm1',
+        path: 'models/chair.glb',
+        kind: 'model',
+        bytes: 1_234_567,
+        modelInfo: {
+          format: 'glb',
+          triangles: 84_312,
+          vertices: 50_000,
+          meshes: 3,
+          materials: 5,
+          textures: 9,
+          animations: ['Idle', 'Walk'],
+          variants: [],
+          extensionsUsed: ['KHR_materials_variants'],
+          totalBytes: 2_345_678,
+        },
+      },
+    ],
+    feedback: {
+      items: { m1: { verdict: 'down', comment: 'Seam.', views: [view as never] } },
+      overall: '',
+      submittedAt: '2026-12-18T10:05:00.000Z',
+    },
+  };
+
+  it('round-trips a model item with its info and pinned views', () => {
+    expect(reviewRecordSchema.parse(roundTrip(withModel))).toEqual(roundTrip(withModel));
+  });
+
+  it('still reads a sidecar written before models existed', () => {
+    expect(reviewRecordSchema.parse(roundTrip(review))).toEqual(review);
+  });
+
+  it('bounds pinned views per item and their field of view', () => {
+    const many = {
+      ...withModel,
+      feedback: {
+        ...withModel.feedback,
+        items: {
+          m1: {
+            verdict: null,
+            comment: '',
+            views: Array.from({ length: MAX_VIEWS_PER_ITEM + 1 }, () => view),
+          },
+        },
+      },
+    };
+    expect(reviewRecordSchema.safeParse(many).success).toBe(false);
+    const wideFov = {
+      ...withModel,
+      feedback: {
+        ...withModel.feedback,
+        items: { m1: { verdict: null, comment: '', views: [{ ...view, fovDeg: 180 }] } },
+      },
+    };
+    expect(reviewRecordSchema.safeParse(wideFov).success).toBe(false);
+  });
+
+  it('keeps the generation kind to images and videos', () => {
+    expect(mediaKindSchema.safeParse('model').success).toBe(false);
+    expect(mediaErrorSchema.safeParse({ code: 'invalid-model', message: 'x' }).success).toBe(true);
   });
 });

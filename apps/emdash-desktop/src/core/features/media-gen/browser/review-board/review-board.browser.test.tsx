@@ -1,7 +1,12 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { ReviewDetail, ReviewFeedback, ReviewRecord } from '../../api/types';
+import { z } from 'zod';
+import { defineCommand } from '@core/primitives/commands/api';
+import { defineViewScope } from '@core/primitives/view-scopes/api';
+import { scopes } from '@core/primitives/view-scopes/browser';
+import type { ReviewDetail, ReviewFeedback, ReviewItem, ReviewRecord } from '../../api/types';
+import type { ModelViewerProps } from '../model-viewer/types';
 import { ReviewBoard } from './review-board';
 import '@emdash/ui/style.css';
 
@@ -14,6 +19,18 @@ const PNG_BYTES = Uint8Array.from(
 );
 
 const REF = { projectId: 'p1', workspaceId: 'ws1', reviewId: 'r1' };
+
+const BEHIND_COMMAND = defineCommand({
+  id: 'test.behindLightbox',
+  title: 'Behind the lightbox',
+  category: 'Test',
+});
+const BEHIND_SCOPE = defineViewScope({
+  id: 'test.behind',
+  params: z.object({}),
+  commands: [BEHIND_COMMAND] as const,
+  activation: 'logical',
+});
 
 function review(overrides: Partial<ReviewRecord> = {}): ReviewRecord {
   return {
@@ -49,7 +66,14 @@ const mocks = vi.hoisted(() => ({
   submitFeedback: vi.fn(),
   redeliverFeedback: vi.fn(),
   readAsset: vi.fn(),
+  readModelPart: vi.fn(),
+  saveViewSnapshot: vi.fn(),
   subscribe: vi.fn(),
+  renderModelPoster: vi.fn(),
+  frame: vi.fn(),
+  /** Set when the board first imports the lazy 3D modules. */
+  viewerImported: false,
+  posterImported: false,
 }));
 
 vi.mock('../../api/browser/client', () => ({
@@ -59,9 +83,34 @@ vi.mock('../../api/browser/client', () => ({
     submitFeedback: mocks.submitFeedback,
     redeliverFeedback: mocks.redeliverFeedback,
     readAsset: mocks.readAsset,
+    readModelPart: mocks.readModelPart,
+    saveViewSnapshot: mocks.saveViewSnapshot,
     reviewChanges: { subscribe: mocks.subscribe },
   }),
 }));
+
+// The real viewer and poster renderer need WebGL and three.js; the board only needs their seams.
+vi.mock('../model-viewer/poster', () => {
+  mocks.posterImported = true;
+  return { renderModelPoster: mocks.renderModelPoster };
+});
+
+vi.mock('../model-viewer/model-viewer', async () => {
+  const { useImperativeHandle } = await import('react');
+  mocks.viewerImported = true;
+  function StubViewer({ source, label, ref }: ModelViewerProps) {
+    useImperativeHandle(ref, () => ({
+      captureView: async () => ({
+        png: new Blob([PNG_BYTES], { type: 'image/png' }),
+        camera: { position: [1, 2, 3], target: [0, 0.5, 0], fovDeg: 35 },
+      }),
+      frame: mocks.frame,
+      resetView: () => undefined,
+    }));
+    return <div data-testid="stub-viewer" data-url={source.url} aria-label={label} />;
+  }
+  return { default: StubViewer };
+});
 
 beforeAll(() => {
   (
@@ -152,6 +201,17 @@ describe('ReviewBoard', () => {
       };
     });
     mocks.subscribe.mockResolvedValue(() => undefined);
+    mocks.renderModelPoster.mockImplementation(
+      async () => new Blob([PNG_BYTES], { type: 'image/png' })
+    );
+    let snapshots = 0;
+    mocks.saveViewSnapshot.mockImplementation(async (input: { itemId: string }) => {
+      snapshots += 1;
+      return {
+        success: true,
+        data: { snapshot: `.maestro/media/views/r1/item-${input.itemId}-${snapshots}.png` },
+      };
+    });
     host = document.createElement('div');
     host.style.height = '800px';
     host.style.width = '1000px';
@@ -204,10 +264,25 @@ describe('ReviewBoard', () => {
   });
 
   it('opens the lightbox, moves with the arrow keys and closes on Escape', async () => {
+    // A pane-like scope behind the board, with a shortcut of its own (as Mod+1 or Mod+W are).
+    const behindExecute = vi.fn();
+    const behind = scopes.instantiate(BEHIND_SCOPE(), {
+      impl: { [BEHIND_COMMAND.id]: () => ({ execute: behindExecute }) },
+    });
+    scopes.activate(behind);
+    expect(scopes.resolveKeybinding(new Set([BEHIND_COMMAND.id])).kind).toBe('winner');
+    behindExecute.mockClear();
     await mount();
     await act(async () => button('Open Idle large').click());
     await vi.waitFor(() => expect(dialog()).not.toBeNull());
     expect(dialog()?.getAttribute('aria-label')).toBe('Idle, 1 of 3');
+    // The lightbox captures app shortcuts (tab and pane commands do not reach the tab behind
+    // it), while Escape stays with the dialog itself.
+    expect(scopes.activePath[0]?.def.id).toBe('modal');
+    expect(scopes.resolveKeybinding(new Set(['modal.close', BEHIND_COMMAND.id]))).toEqual({
+      kind: 'none',
+    });
+    expect(behindExecute).not.toHaveBeenCalled();
 
     await act(async () => press(dialog()!, 'ArrowRight'));
     expect(dialog()?.getAttribute('aria-label')).toBe('Run, 2 of 3');
@@ -222,6 +297,9 @@ describe('ReviewBoard', () => {
 
     await act(async () => press(document.activeElement ?? dialog()!, 'Escape'));
     await vi.waitFor(() => expect(dialog()).toBeNull());
+    expect(scopes.activePath.some((handle) => handle.def.id === 'modal')).toBe(false);
+    expect(scopes.resolveKeybinding(new Set([BEHIND_COMMAND.id])).kind).toBe('winner');
+    behind.dispose();
   });
 
   it('sends the feedback and makes the board read-only', async () => {
@@ -291,5 +369,161 @@ describe('ReviewBoard', () => {
     });
     await vi.waitFor(() => expect(host.textContent).toContain('This review cannot be shown'));
     expect(host.textContent).toContain('No review with that id.');
+  });
+
+  describe('3D models', () => {
+    const SHIP: ReviewItem = {
+      id: 'm',
+      path: '.maestro/media/ship.glb',
+      kind: 'model',
+      label: 'Ship',
+      bytes: 4096,
+      modelInfo: {
+        format: 'glb',
+        triangles: 12,
+        vertices: 24,
+        meshes: 1,
+        materials: 1,
+        textures: 0,
+        animations: [],
+        variants: [],
+        extensionsUsed: [],
+      },
+    };
+    const CITY: ReviewItem = {
+      id: 'h',
+      path: '.maestro/media/city.glb',
+      kind: 'model',
+      label: 'City',
+      bytes: 70 * 1024 * 1024,
+    };
+    const IDLE: ReviewItem = {
+      id: 'a',
+      path: '.maestro/media/idle.png',
+      kind: 'image',
+      label: 'Idle',
+    };
+
+    function tile(id: string): HTMLElement {
+      const found = host.querySelector<HTMLElement>(`[data-review-item="${id}"]`);
+      if (!found) throw new Error(`No tile ${id}`);
+      return found;
+    }
+
+    // Runs first among the model tests: the lazy modules are imported once per test file.
+    it('shows posters on the board and loads the viewer only when a model is opened', async () => {
+      mocks.current = detail({ items: [IDLE, SHIP, CITY] });
+      await mount();
+      await vi.waitFor(() => expect(tile('m').querySelector('img[src^="blob:"]')).not.toBeNull());
+      expect(mocks.posterImported).toBe(true);
+      expect(mocks.renderModelPoster).toHaveBeenCalledTimes(1);
+      expect(mocks.renderModelPoster.mock.calls[0]?.[0]).toMatchObject({
+        source: { format: 'glb', name: 'ship.glb' },
+      });
+      expect(tile('m').textContent).toContain('3D');
+
+      // A model over the automatic limit waits, unread, behind "Render preview".
+      expect(tile('h').textContent).toContain('3D model');
+      expect(tile('h').textContent).toContain('70.0 MB');
+      expect(mocks.readAsset).not.toHaveBeenCalledWith(
+        expect.objectContaining({ path: CITY.path })
+      );
+      expect(mocks.viewerImported).toBe(false);
+
+      await act(async () => buttonByText('Render preview', tile('h'))?.click());
+      await vi.waitFor(() => expect(tile('h').querySelector('img[src^="blob:"]')).not.toBeNull());
+      expect(mocks.renderModelPoster).toHaveBeenCalledTimes(2);
+      expect(mocks.viewerImported).toBe(false);
+
+      await act(async () => button('Open Ship large').click());
+      await vi.waitFor(() =>
+        expect(dialog()?.querySelector('[data-testid="stub-viewer"]')).not.toBeNull()
+      );
+      expect(mocks.viewerImported).toBe(true);
+      expect(dialog()?.getAttribute('aria-label')).toBe('Ship, 2 of 3');
+      // Zoom belongs to pictures; the viewer zooms itself.
+      expect(dialog()?.querySelector('button[aria-label="Actual size"]')).toBeNull();
+
+      // F frames the model from anywhere in the lightbox; arrows still move between items.
+      await act(async () => press(dialog()!, 'f'));
+      expect(mocks.frame).toHaveBeenCalledTimes(1);
+      await act(async () => press(dialog()!, 'ArrowLeft'));
+      expect(dialog()?.getAttribute('aria-label')).toBe('Idle, 1 of 3');
+    });
+
+    it('shows why a poster could not be drawn', async () => {
+      mocks.renderModelPoster.mockRejectedValue(new Error('Rendering the preview took too long.'));
+      mocks.current = detail({ items: [IDLE, SHIP] });
+      await mount();
+      await vi.waitFor(() =>
+        expect(tile('m').textContent).toContain('Rendering the preview took too long.')
+      );
+      expect(tile('m').textContent).toContain('GLB · 12 triangles · 1 material');
+      expect(buttonByText('Try again', tile('m'))).toBeTruthy();
+    });
+
+    it('pins views from the lightbox, removes one, and sends the rest with the feedback', async () => {
+      mocks.current = detail({ items: [SHIP] });
+      await mount();
+      await act(async () => button('Open Ship large').click());
+      await vi.waitFor(() =>
+        expect(dialog()?.querySelector('[data-testid="stub-viewer"]')).not.toBeNull()
+      );
+
+      const pin = async () => {
+        await act(async () => buttonByText('Pin this view', dialog()!)?.click());
+      };
+      await pin();
+      await vi.waitFor(() =>
+        expect(dialog()?.querySelectorAll('[data-pinned-view]').length).toBe(1)
+      );
+      expect(mocks.saveViewSnapshot).toHaveBeenCalledWith(
+        { ...REF, itemId: 'm' },
+        expect.objectContaining({ name: 'view.png', mimeType: 'image/png' })
+      );
+      // The chip shows the snapshot, read like any workspace image.
+      await vi.waitFor(() =>
+        expect(dialog()?.querySelector('[data-pinned-view="0"] img[src^="blob:"]')).not.toBeNull()
+      );
+      expect(mocks.readAsset).toHaveBeenCalledWith(
+        expect.objectContaining({ path: '.maestro/media/views/r1/item-m-1.png' })
+      );
+
+      await vi.waitFor(() =>
+        expect(buttonByText('Pin this view', dialog()!)?.disabled).toBe(false)
+      );
+      await pin();
+      await vi.waitFor(() =>
+        expect(dialog()?.querySelectorAll('[data-pinned-view]').length).toBe(2)
+      );
+      await act(async () => button('Remove view 1', dialog()!).click());
+      expect(dialog()?.querySelectorAll('[data-pinned-view]').length).toBe(1);
+
+      await act(async () => press(document.activeElement ?? dialog()!, 'Escape'));
+      await vi.waitFor(() => expect(dialog()).toBeNull());
+      expect(buttonByText('Send feedback', host)?.disabled).toBe(false);
+      await act(async () => buttonByText('Send feedback', host)?.click());
+      await vi.waitFor(() => expect(mocks.submitFeedback).toHaveBeenCalledTimes(1));
+      expect(mocks.submitFeedback).toHaveBeenCalledWith({
+        ...REF,
+        feedback: {
+          items: {
+            m: {
+              verdict: null,
+              comment: '',
+              views: [
+                {
+                  snapshot: '.maestro/media/views/r1/item-m-2.png',
+                  position: [1, 2, 3],
+                  target: [0, 0.5, 0],
+                  fovDeg: 35,
+                },
+              ],
+            },
+          },
+          overall: '',
+        },
+      });
+    });
   });
 });

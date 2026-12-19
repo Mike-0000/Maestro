@@ -6,7 +6,9 @@ import { newReviewId } from '../api/media-paths';
 import { formatFeedbackNotice } from '../api/notice-format';
 import { isReviewId } from '../api/tools/parse-arguments';
 import {
+  MEDIA_DIR,
   reviewFeedbackSchema,
+  type AssetKind,
   type MediaError,
   type ReviewDetail,
   type ReviewFeedback,
@@ -14,6 +16,7 @@ import {
   type ReviewRecord,
   type ReviewSummary,
 } from '../api/types';
+import { inspectModel } from './model-inspect';
 import { NOTICE_REPORT_TIMEOUT_MS } from './notice-hub';
 import type { LocalCaller, MediaAccessPort, MediaStorePort, NoticePort } from './ports';
 import type { ReviewChange, ReviewHub } from './review-hub';
@@ -42,7 +45,15 @@ export type ReviewServiceDeps = {
    * minute past the notice hub's own wait.
    */
   readonly staleDeliveryMs?: number;
+  /** Checks a presented 3D model; `inspectModel` by default (tests replace it). */
+  readonly inspectModel?: typeof inspectModel;
 };
+
+const PNG_MAGIC = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a] as const;
+
+function isPng(bytes: Uint8Array): boolean {
+  return bytes.byteLength > PNG_MAGIC.length && PNG_MAGIC.every((byte, i) => bytes[i] === byte);
+}
 
 /** The session a feedback message is typed into. */
 type SessionScope = {
@@ -70,10 +81,21 @@ export function absoluteItemPath(workspacePath: string, stored: string): string 
   return path.join(workspacePath, ...stored.split('/'));
 }
 
+/**
+ * Absolute paths for the agent: item id -> the item's file, and stored snapshot path -> the
+ * snapshot of each view pinned in the feedback (or draft). Item ids never contain a slash.
+ */
 export function itemPaths(workspacePath: string, review: ReviewRecord): Record<string, string> {
-  return Object.fromEntries(
+  const paths: Record<string, string> = Object.fromEntries(
     review.items.map((item) => [item.id, absoluteItemPath(workspacePath, item.path)])
   );
+  const feedback = review.feedback ?? review.draft;
+  for (const entry of Object.values(feedback?.items ?? {})) {
+    for (const view of entry.views ?? []) {
+      paths[view.snapshot] = absoluteItemPath(workspacePath, view.snapshot);
+    }
+  }
+  return paths;
 }
 
 function summaryOf(review: ReviewRecord): ReviewSummary {
@@ -119,9 +141,11 @@ export class ReviewService {
   /** The session that presented each review during this run of the app (see `deliver`). */
   private readonly presenters = new Map<string, SessionScope>();
   private readonly staleDeliveryMs: number;
+  private readonly inspectModel: typeof inspectModel;
 
   constructor(private readonly deps: ReviewServiceDeps) {
     this.now = deps.now ?? (() => new Date());
+    this.inspectModel = deps.inspectModel ?? inspectModel;
     this.randomHex = deps.randomHex ?? (() => randomBytes(3).toString('hex'));
     this.staleDeliveryMs = deps.staleDeliveryMs ?? NOTICE_REPORT_TIMEOUT_MS + 60_000;
   }
@@ -145,12 +169,25 @@ export class ReviewService {
     const items: ReviewItem[] = [];
     for (const [index, entry] of input.items.entries()) {
       const id = String(index + 1);
-      const located = await this.deps.access.locate(ref, entry.path, ['image', 'video']);
-      if (!located.success) {
-        return err({
-          code: located.error.code,
-          message: `Item ${id} (${entry.path}): ${located.error.message} Nothing was presented.`,
+      const refuse = (error: MediaError) =>
+        err({
+          code: error.code,
+          message: `Item ${id} (${entry.path}): ${error.message} Nothing was presented.`,
         });
+      const located = await this.deps.access.locate(ref, entry.path, ['image', 'video', 'model']);
+      if (!located.success) return refuse(located.error);
+      const kind = assetKindOf(located.data.kind);
+      if (kind === null) {
+        return refuse({ code: 'not-media', message: 'That file cannot be a review item.' });
+      }
+      let modelInfo: ReviewItem['modelInfo'];
+      if (kind === 'model') {
+        // The model and the allowed folders are looked up once for all of its parts.
+        const locator = await this.deps.access.partLocator(ref, located.data.stored);
+        if (!locator.success) return refuse(locator.error);
+        const inspected = await this.inspectModel(located.data, locator.data);
+        if (!inspected.success) return refuse(inspected.error);
+        modelInfo = inspected.data.modelInfo;
       }
       const generated = await this.deps.store.generationForPath(
         caller.workspacePath,
@@ -162,7 +199,9 @@ export class ReviewService {
       items.push({
         id,
         path: located.data.stored,
-        kind: located.data.kind,
+        kind,
+        bytes: located.data.size,
+        ...(modelInfo ? { modelInfo } : {}),
         ...(entry.label ? { label: entry.label } : {}),
         ...(entry.caption ? { caption: entry.caption } : {}),
         ...(generated
@@ -274,6 +313,45 @@ export class ReviewService {
       this.deps.emitChange({ workspaceId: ref.workspaceId, reviewId, change: 'draft' });
     }
     return result;
+  }
+
+  /**
+   * Stores the PNG of a camera view the developer pinned on an item of a pending review, under
+   * `.maestro/media/views/<reviewId>/`. The window then adds the view to its draft; a snapshot
+   * that never makes it into feedback stays on disk as scratch.
+   */
+  async saveViewSnapshot(
+    ref: WorkspaceRef,
+    reviewId: string,
+    itemId: string,
+    bytes: Uint8Array
+  ): Promise<Result<{ snapshot: string }, MediaError>> {
+    const workspacePath = await this.deps.access.workspacePath(ref);
+    if (!workspacePath.success) return err(workspacePath.error);
+    return this.serialized(
+      reviewId,
+      async (): Promise<Result<{ snapshot: string }, MediaError>> => {
+        const review = await this.readOwn(workspacePath.data, ref, reviewId);
+        if (!review) return err(unknownReview(reviewId));
+        if (review.status !== 'pending') return err(alreadySubmitted(review));
+        if (!review.items.some((item) => item.id === itemId)) {
+          return err({
+            code: 'invalid-request',
+            message: `The review "${review.title}" has no item ${itemId}.`,
+          });
+        }
+        if (!isPng(bytes)) {
+          return err({ code: 'invalid-request', message: 'The view snapshot is not a PNG image.' });
+        }
+        const written = await this.deps.store.writeViewSnapshot(
+          workspacePath.data,
+          reviewId,
+          itemId,
+          bytes
+        );
+        return written.success ? ok({ snapshot: written.data }) : err(written.error);
+      }
+    );
   }
 
   /**
@@ -547,6 +625,10 @@ export class ReviewService {
   }
 }
 
+function assetKindOf(kind: string): AssetKind | null {
+  return kind === 'image' || kind === 'video' || kind === 'model' ? kind : null;
+}
+
 function waiterKey(workspaceId: string, reviewId: string): string {
   return `${workspaceId}\u0000${reviewId}`;
 }
@@ -558,6 +640,12 @@ function alreadySubmitted(review: ReviewRecord): MediaError {
   };
 }
 
+function isSnapshotOf(reviewId: string, itemId: string, snapshot: string): boolean {
+  const prefix = `${MEDIA_DIR}/views/${reviewId}/item-${itemId}-`;
+  if (!snapshot.startsWith(prefix) || !snapshot.endsWith('.png')) return false;
+  return /^\d{1,6}$/u.test(snapshot.slice(prefix.length, -'.png'.length));
+}
+
 /** Feedback names only items of the review and keeps within the schema's limits. */
 function checkFeedback(
   review: ReviewRecord,
@@ -567,7 +655,8 @@ function checkFeedback(
   if (!parsed.success) {
     return err({
       code: 'invalid-request',
-      message: 'The feedback is not valid: a comment may be too long.',
+      message:
+        'The feedback is not valid: a comment may be too long, or an item may have too many pinned views.',
     });
   }
   const known = new Set(review.items.map((item) => item.id));
@@ -577,6 +666,16 @@ function checkFeedback(
       code: 'invalid-request',
       message: `The review "${review.title}" has no item ${unknown.join(', ')}.`,
     });
+  }
+  // A pinned view names a snapshot Maestro saved for that item: the agent is told to open it.
+  for (const [itemId, entry] of Object.entries(parsed.data.items)) {
+    const stray = entry.views?.find((view) => !isSnapshotOf(review.id, itemId, view.snapshot));
+    if (stray) {
+      return err({
+        code: 'invalid-request',
+        message: `A view pinned on item ${itemId} names ${stray.snapshot}, which is not a snapshot Maestro saved for it.`,
+      });
+    }
   }
   return ok(parsed.data);
 }
