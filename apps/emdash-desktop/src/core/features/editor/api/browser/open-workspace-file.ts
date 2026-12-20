@@ -3,6 +3,10 @@ import { getCanvasStore } from '@core/features/canvas/contributions/browser/app-
 import { viewOnScreen } from '@core/features/markdown-viewer/api/browser/open-markdown-doc';
 import { getTaskStore } from '@core/features/tasks/api/browser/task-state/task-selectors';
 import { taskViewDef } from '@core/features/tasks/contributions/views';
+import {
+  besidePaneTarget,
+  getTaskComposition,
+} from '@core/features/workbench/api/browser/task-composition-selectors';
 import { taskCompositionHandleStoreToken } from '@core/features/workbench/contributions/browser/task-store-tokens';
 import { log } from '@core/primitives/logging/browser/logger';
 import { getNavigation } from '@core/primitives/navigation/browser/navigation-selectors';
@@ -74,8 +78,10 @@ async function openInTaskView(
   const opening = (async () => {
     // `openFileInTaskEditor` does nothing without a pane layout: wait for the view to restore it.
     if (!(await whenTaskEditorReady(projectId, taskId)) || cancelled) return false;
+    const layout = getTaskComposition(projectId, taskId)?.paneLayout;
     const opened = await openFileInTaskEditor(projectId, taskId, file.path, {
-      target: 'right',
+      // One side pane for everything agents show, not a new split per file.
+      target: layout ? besidePaneTarget(layout, 'file') : 'right',
       ...(line ? { line } : {}),
     });
     // Opened in a view the developer has since left is not in front of them.

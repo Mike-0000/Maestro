@@ -49,7 +49,7 @@ export async function openFileInTaskEditor(
   projectId: string,
   taskId: string,
   filePath: string,
-  options: { target?: 'active' | 'right'; line?: number } = {}
+  options: { target?: 'active' | 'right' | { paneId: string }; line?: number } = {}
 ): Promise<boolean> {
   const provisioned = asProvisioned(getTaskStore(projectId, taskId));
   if (!provisioned) return false;

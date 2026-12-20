@@ -28,12 +28,39 @@ export async function openTaskConversation(
   await handle.current?.openConversation(conversationId);
 }
 
+/** Tab kinds that hold an agent or a shell: the side pane is the one without them. */
+const AGENT_TAB_KINDS: ReadonlySet<string> = new Set(['conversation', 'acp-chat', 'terminal']);
+
+type PaneGroupsView = {
+  readonly groups: readonly {
+    readonly paneId: string;
+    readonly pane: { readonly resolvedTabs: readonly { readonly kind: string }[] };
+  }[];
+};
+
 /**
- * Opens a tab beside what the developer is looking at in a task view: in the pane that already
- * holds a tab of this kind, else in the pane to the right of the focused one, splitting if there
- * is none. Reusing the pane keeps a run of opens from splitting the view again each time. Waits
- * for the task's pane layout to exist and be restored. False when the task has no view to open
- * the tab in.
+ * Where something an agent shows the developer (a file, a doc, a review board) opens in a task
+ * view: among the panes with no agent or terminal in them, the one that already holds a tab of
+ * this kind, else the rightmost; with no such pane, a new pane split off to the right. Opening
+ * moves focus into that pane, so targeting "right of the focused pane" instead would split a new
+ * pane for every open.
+ */
+export function besidePaneTarget(
+  layout: PaneGroupsView,
+  kind: string
+): { paneId: string } | 'right' {
+  const sidePanes = layout.groups.filter(
+    (group) => !group.pane.resolvedTabs.some((tab) => AGENT_TAB_KINDS.has(tab.kind))
+  );
+  const home = sidePanes.find((group) => group.pane.resolvedTabs.some((tab) => tab.kind === kind));
+  const side = home ?? sidePanes.at(-1);
+  return side ? { paneId: side.paneId } : 'right';
+}
+
+/**
+ * Opens a tab beside what the developer is looking at in a task view, in the pane
+ * `besidePaneTarget` picks. Waits for the task's pane layout to exist and be restored. False when
+ * the task has no view to open the tab in.
  */
 export async function openTaskTabBeside(
   projectId: string,
@@ -51,10 +78,7 @@ export async function openTaskTabBeside(
   const composition = handle.current;
   if (!composition || !(await composition.whenPaneLayoutRestored())) return false;
   const layout = composition.paneLayout;
-  const home = layout.groups.find((group) =>
-    group.pane.resolvedTabs.some((tab) => tab.kind === kind)
-  );
-  layout.open(kind, args, { target: home ? { paneId: home.paneId } : 'right', preview: false });
+  layout.open(kind, args, { target: besidePaneTarget(layout, kind), preview: false });
   return true;
 }
 
