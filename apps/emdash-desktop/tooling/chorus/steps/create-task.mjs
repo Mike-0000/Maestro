@@ -38,7 +38,7 @@ export default async function createTask({ app, page, shot, log }) {
   await passOnboarding(page);
   await openDemoProject({ app, page });
   await page.waitForTimeout(15000);
-  await createIdleAgentTask(page, { taskName: 'canvas-smoke', agentLabel: 'Claude Code' });
+  await createIdleAgentTask(page, { taskName: 'task-smoke', agentLabel: 'Claude Code' });
   await page.waitForTimeout(15000);
   await shot('task-created');
   log(await page.evaluate(() => document.body.innerText.slice(0, 1500)));

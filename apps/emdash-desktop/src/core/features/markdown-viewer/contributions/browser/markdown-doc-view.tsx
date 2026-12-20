@@ -21,8 +21,7 @@ const LOADING: ViewState = { status: 'loading' };
 /**
  * A Markdown file, rendered read-only and kept current with the file on disk. Every read is a
  * checked read in the main process (`MarkdownAccess`), so a window restored from an earlier run
- * shows nothing the viewer may no longer show. Works in any view: the canvas document window and
- * the task-view tab both mount it.
+ * shows nothing the viewer may no longer show. The task-view tab mounts it.
  */
 export function MarkdownDocView({
   doc,

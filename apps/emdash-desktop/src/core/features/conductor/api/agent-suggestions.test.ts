@@ -13,9 +13,9 @@ const PROVIDERS: SuggestableProvider[] = [
 const ids = (typed: string) => suggestAgents(typed, PROVIDERS).map((s) => s.providerId);
 
 describe('suggestAgents', () => {
-  it('offers to open the agent on the canvas', () => {
+  it('offers to start the agent', () => {
     expect(suggestAgents('Claude', PROVIDERS)).toEqual([
-      { providerId: 'claude', label: 'Open Claude agent on the canvas' },
+      { providerId: 'claude', label: 'Start a Claude agent' },
     ]);
   });
 

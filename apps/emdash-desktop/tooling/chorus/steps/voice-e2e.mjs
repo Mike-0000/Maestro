@@ -4,11 +4,11 @@ import { openDemoProject } from './open-project.mjs';
 
 /**
  * End-to-end voice test with no cloud calls: a mock whisper-server answers /inference, so a
- * spoken (fake-device) utterance flows mic → WAV → main → engine → conductor grammar → canvas.
+ * spoken (fake-device) utterance flows mic → WAV → main → engine → conductor grammar → HUD reply.
  * Run with --fake-mic.
  */
 const PORT = 18178;
-const TRANSCRIPT = 'Take a note: voice works end to end.';
+const TRANSCRIPT = 'What is Claude 1 doing?';
 
 async function hudText(page) {
   return page.evaluate(
@@ -55,18 +55,17 @@ export default async function voiceE2e({ app, page, shot, log }) {
     await page.waitForTimeout(1000);
     await shot('voice-settings-local');
 
-    await page.getByRole('button', { name: 'Canvas', exact: true }).click();
-    await page.waitForTimeout(4000);
-    const notesBefore = await page.locator('textarea[placeholder^="Write a goal"]').count();
+    // A status question is a grammar intent, so no model call is made.
+    const hudBefore = await hudText(page);
 
     await page.getByRole('button', { name: 'Start listening' }).click();
     await page.waitForTimeout(2000);
     await page.getByRole('button', { name: 'Stop listening' }).click();
     await page.waitForTimeout(4000);
-    log('hud:', await hudText(page));
+    const hudAfter = await hudText(page);
+    log('hud:', hudAfter);
     log('whisper requests:', JSON.stringify(requests));
-    const notesAfter = await page.locator('textarea[placeholder^="Write a goal"]').count();
-    log(`notes on canvas: ${notesBefore} -> ${notesAfter}`);
+    log(`hud changed after the utterance: ${hudBefore !== hudAfter}`);
     await shot('voice-e2e');
   } finally {
     server.close();

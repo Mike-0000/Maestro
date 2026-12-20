@@ -9,13 +9,11 @@ import { EmptyState } from '@emdash/ui/react/components';
 import { Button } from '@emdash/ui/react/primitives';
 import { flushSync } from 'react-dom';
 import ReactDOM from 'react-dom/client';
-import { composeCanvasBoardHandle } from '@core/features/canvas/api/browser/stores/board-handle';
-import { getCanvasStore } from '@core/features/canvas/contributions/browser/app-stores';
+import { getAgentRosterStore } from '@core/features/agent-roster/contributions/browser/app-stores';
 import {
-  canvasBoardMemento,
-  canvasViewMemento,
-} from '@core/features/canvas/contributions/mementos';
-import { canvasViewDef } from '@core/features/canvas/contributions/views';
+  agentNamesMemento,
+  legacyCanvasNamesMemento,
+} from '@core/features/agent-roster/contributions/mementos';
 import { runClientGate } from '@core/features/client-mode/browser/run-client-gate';
 import { installChatUiRuntime } from '@core/features/conversations/api/browser/chat/chat-ui-runtime';
 import { configureDevPerfClient } from '@core/features/dev-perf/api/browser/client';
@@ -163,11 +161,10 @@ async function bootstrap() {
   const historyHandle = appSpace.handle(workbenchHistoryMemento);
   const legacyNavigationHandle = appSpace.handle(workbenchNavigationMemento);
   const sidebarHandle = appSpace.handle(workbenchSidebarMemento);
-  // The canvas sees one board: the shared `canvas.board` with this device's `canvas.view` over it.
-  const canvasHandle = composeCanvasBoardHandle(
-    appSpace.handle(canvasBoardMemento),
-    appSpace.handle(canvasViewMemento)
-  );
+  const agentNamesHandle = appSpace.handle(agentNamesMemento);
+  // Names lived in the old canvas board row (`canvas.board`) before `agents.names`: read once to
+  // seed it.
+  const legacyNamesHandle = appSpace.handle(legacyCanvasNamesMemento);
   const projectsLoaded = getProjectManagerStore()
     .load()
     .then(() => bootMark('projects-loaded'));
@@ -179,9 +176,11 @@ async function bootstrap() {
     bootMark('memento-handles-ready');
     getNavigation().attachMemento(historyHandle, legacyNavigationHandle);
     getSidebarStore().attachMemento(sidebarHandle);
-    // Automatic writes to the shared board run on the brain only.
-    getCanvasStore().attachMemento(canvasHandle, { brain: brainRole });
-    if (getCanvasStore().openOnLaunch) getNavigation().navigate(canvasViewDef({}));
+    // Automatic name writes run on the brain only.
+    getAgentRosterStore().attachMemento(agentNamesHandle, {
+      legacy: legacyNamesHandle,
+      brain: brainRole,
+    });
     wireNavigationTelemetry(getNavigation());
   });
   const sidebarInitialized = Promise.all([navigationRestored, projectsLoaded]).then(() => {

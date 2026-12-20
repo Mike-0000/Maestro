@@ -1,4 +1,3 @@
-import { canvasViewDef } from '@core/features/canvas/contributions/views';
 import { taskViewDef } from '@core/features/tasks/contributions/views';
 import { openTaskTabBeside } from '@core/features/workbench/api/browser/task-composition-selectors';
 import { log } from '@core/primitives/logging/browser/logger';
@@ -17,7 +16,6 @@ const TASK_TAB_TIMEOUT_MS = 6_000;
 
 /** The view the developer is looking at, as the placement rule sees it. */
 export type ViewOnScreen =
-  | { readonly kind: 'canvas' }
   | { readonly kind: 'task'; readonly projectId: string; readonly taskId: string }
   /** Home, settings and the other views that hold no agent windows. */
   | { readonly kind: 'other' };
@@ -50,7 +48,6 @@ export type ReviewOpenResult = {
 /** The view the developer is looking at. */
 export function viewOnScreen(): ViewOnScreen {
   const ref = getNavigation().currentRef;
-  if (ref.viewId === canvasViewDef.id) return { kind: 'canvas' };
   const { projectId, taskId } = ref.params as { projectId?: string; taskId?: string };
   return ref.viewId === taskViewDef.id && projectId && taskId
     ? { kind: 'task', projectId, taskId }

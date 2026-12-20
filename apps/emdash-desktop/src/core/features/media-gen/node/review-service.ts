@@ -507,7 +507,7 @@ export class ReviewService {
    * `conversationId`. The message therefore goes to the session that presented the review, as
    * recorded in memory by `present`. After a restart that record is gone and the stored scope is
    * used; the brain window's messenger then refuses to type into a conversation that does not
-   * belong to `taskId` on the canvas, so an edited file cannot reach another task's agent.
+   * belong to `taskId` in the agent roster, so an edited file cannot reach another task's agent.
    */
   private deliver(workspacePath: string, ref: WorkspaceRef, review: ReviewRecord): void {
     const key = waiterKey(ref.workspaceId, review.id);

@@ -1,9 +1,9 @@
 import { observable } from 'mobx';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type {
-  AgentTileEntry,
-  CanvasStore,
-} from '@core/features/canvas/api/browser/stores/canvas-store';
+  AgentEntry,
+  AgentRosterStore,
+} from '@core/features/agent-roster/api/browser/stores/agent-roster-store';
 import { DEFAULT_CONDUCTOR_SETTINGS, type ConductorStatus } from '../api/contract';
 import type { ConductorTalkLine } from '../api/voice-line';
 import type { FrontConductor } from './chat-conductor/front';
@@ -35,8 +35,8 @@ vi.mock('../api/browser/client', () => ({
     getStatus: vi.fn(async () => mocks.status),
   }),
 }));
-vi.mock('@core/features/canvas/contributions/browser/app-stores', () => ({
-  getCanvasBrowserHost: () => ({}),
+vi.mock('@core/features/browser/contributions/browser/app-stores', () => ({
+  getTaskAppBrowsers: () => ({}),
 }));
 vi.mock('@core/features/browser/api/browser/client', () => ({ getBrowserClient: vi.fn() }));
 vi.mock('@core/features/agents/api/browser/client', () => ({ getAgentsClient: vi.fn() }));
@@ -84,9 +84,8 @@ function status(): ConductorStatus {
   } as unknown as ConductorStatus;
 }
 
-function agent(overrides: Partial<AgentTileEntry> = {}): AgentTileEntry {
+function agent(overrides: Partial<AgentEntry> = {}): AgentEntry {
   return {
-    tileId: 'tile-atlas',
     conversationId: 'conv-atlas',
     taskId: 'task-atlas',
     projectId: 'proj',
@@ -108,46 +107,24 @@ function agent(overrides: Partial<AgentTileEntry> = {}): AgentTileEntry {
     createdAt: null,
     lastInteractedAt: null,
     ...overrides,
-  } as AgentTileEntry;
+  } as AgentEntry;
 }
 
-function fakeCanvas(entries: AgentTileEntry[]): CanvasStore {
+function fakeRoster(entries: AgentEntry[]): AgentRosterStore {
   return {
-    agentEntries: entries,
-    visibleAgentEntries: entries,
+    entries,
+    entry: (conversationId: string) =>
+      entries.find((candidate) => candidate.conversationId === conversationId),
     attentionEntries: [],
-    browserEntries: [],
-    visibleBrowserEntries: [],
     projectOptions: [{ id: 'proj', name: 'demo' }],
-    projectFilter: null,
-    layoutSettings: { groupPlanAgents: false, speakLayoutConfirmations: false },
-    regionEntries: [],
-    layoutWindows: [],
-    selection: [],
-    lastChange: null,
-    focusedTileId: null,
-    focusedRegionId: null,
-    multiCanvas: false,
-    stageActive: false,
-    currentRegion: () => null,
-    previousRegionId: null,
-    newestRegionId: null,
-    visibleTileIds: () => entries.map((entry) => entry.tileId),
-    location: { kind: 'board', regionScope: null },
-    noteDrop: null,
     insights: new Map(),
     spokenName: () => 'Atlas',
     formerNamesOf: () => [],
-    isOffBoard: () => false,
     waitingSince: () => undefined,
-    regionOf: () => null,
-    windowName: (id: string) => id,
-    entryForTile: (tileId: string) => entries.find((entry) => entry.tileId === tileId),
     insight: () => undefined,
     setInsight: vi.fn(),
     clearInsight: vi.fn(),
-    browserForTask: () => undefined,
-  } as unknown as CanvasStore;
+  } as unknown as AgentRosterStore;
 }
 
 type Transcript = (
@@ -232,9 +209,9 @@ function fakeFront(name = 'Atlas') {
   return { front, session };
 }
 
-function setup(entries: AgentTileEntry[] = [agent()]) {
+function setup(entries: AgentEntry[] = [agent()]) {
   const voice = fakeVoice();
-  const store = new ConductorStore(fakeCanvas(entries), voice as unknown as ConductorVoicePort);
+  const store = new ConductorStore(fakeRoster(entries), voice as unknown as ConductorVoicePort);
   mocks.status = status();
   store.status = status();
   store.activate();
@@ -326,7 +303,7 @@ describe('with a chat conductor in front', () => {
 
   it("types dictation into the agent of the chat on screen, and Maestro's send it submits it", async () => {
     const { store, voice, session } = setup();
-    // Nothing on the canvas or the workbench is focused here: only the Conductor view says which
+    // Nothing in the workbench is focused here: only the Conductor view says which
     // chat is on screen, and its terminal is hidden behind the thread.
     await voice.speak_('add a retry', { intent: 'dictation' });
     expect(mocks.sendToAgent).toHaveBeenCalledTimes(1);
@@ -485,7 +462,7 @@ describe('with no chat conductor in front', () => {
     const { store, voice, chats, session } = setup();
     chats.front = null;
     await voice.speak_('add a retry', { intent: 'dictation' });
-    // Nothing is focused in this canvas: the existing path says so.
+    // Nothing is focused here: the existing path says so.
     expect(store.reply).toBe('Focus an agent first, then dictate.');
     expect(mocks.sendToAgent).not.toHaveBeenCalled();
     expect(session.sent).toEqual([]);

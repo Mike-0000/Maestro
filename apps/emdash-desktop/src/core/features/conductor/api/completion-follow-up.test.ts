@@ -23,7 +23,6 @@ describe('completion follow-up tools', () => {
     expect([...COMPLETION_FOLLOW_UP_TOOLS].sort()).toEqual([
       'agent_details',
       'agent_diagnostics',
-      'describe_canvas',
       'list_agents',
       'read_agent',
       'recent_activity',
@@ -35,11 +34,9 @@ describe('completion follow-up tools', () => {
     for (const tool of [...DIRECT_TOOLS, ...CONFIRM_REQUIRED_TOOLS]) {
       expect(isFollowUpTool(tool)).toBe(false);
     }
-    for (const tool of ['use_app', 'look_at_app', 'close_agent', 'arrange_canvas', 'add_note']) {
+    for (const tool of ['use_app', 'look_at_app', 'stop_agent', 'archive_agent', 'focus_agent']) {
       expect(isFollowUpTool(tool)).toBe(false);
     }
-    // Agent output never moves windows between desks or switches the canvas mode.
-    expect(isFollowUpTool('canvas_desks')).toBe(false);
   });
 });
 

@@ -1,4 +1,4 @@
-import { CANVAS_COMMAND_DEFS } from '@core/features/canvas/contributions/commands';
+import { AGENT_ROSTER_COMMAND_DEFS } from '@core/features/agent-roster/contributions/commands';
 import { CODEX_ACCOUNTS_COMMAND_DEFS } from '@core/features/claude-accounts/contributions/codex-commands';
 import { CLAUDE_ACCOUNTS_COMMAND_DEFS } from '@core/features/claude-accounts/contributions/commands';
 import { OMP_ACCOUNTS_COMMAND_DEFS } from '@core/features/claude-accounts/contributions/omp-commands';
@@ -20,7 +20,7 @@ import { COMMAND_CATALOG } from '../shared/command-catalog';
 
 export const windowScope = defineWindowScope([
   ...DEV_PERF_COMMAND_DEFS,
-  ...CANVAS_COMMAND_DEFS,
+  ...AGENT_ROSTER_COMMAND_DEFS,
   ...VOICE_COMMAND_DEFS,
   ...CLAUDE_ACCOUNTS_COMMAND_DEFS,
   ...CODEX_ACCOUNTS_COMMAND_DEFS,

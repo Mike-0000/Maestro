@@ -1,5 +1,5 @@
 import { makeAutoObservable, reaction, runInAction } from 'mobx';
-import type { CanvasStore } from '@core/features/canvas/api/browser/stores/canvas-store';
+import type { AgentRosterStore } from '@core/features/agent-roster/api/browser/stores/agent-roster-store';
 import { getLocalUpdatesClient } from '@core/features/local-updates/api/browser/client';
 import { getTaskStore } from '@core/features/tasks/api/browser/task-state/task-selectors';
 import { log } from '@core/primitives/logging/browser/logger';
@@ -42,8 +42,6 @@ export type Plan = {
   subtasks: PlannedSubtask[];
   status: PlanStatus;
   createdAt: number;
-  /** Region the plan's agents gather in on the canvas (when grouping plan agents is on). */
-  regionName?: string;
 };
 
 export type ProposeResult = { ok: true; plan: Plan } | { ok: false; reason: string };
@@ -80,14 +78,14 @@ export class PlanStore {
   private checkingDelivery = false;
 
   constructor(
-    private readonly canvas: CanvasStore,
+    private readonly roster: AgentRosterStore,
     private readonly events: PlanEvents
   ) {
     makeAutoObservable<
       PlanStore,
-      'canvas' | 'events' | 'radarTimer' | 'disposers' | 'checkingDelivery'
+      'roster' | 'events' | 'radarTimer' | 'disposers' | 'checkingDelivery'
     >(this, {
-      canvas: false,
+      roster: false,
       events: false,
       radarTimer: false,
       disposers: false,
@@ -99,7 +97,7 @@ export class PlanStore {
         () =>
           this.plan?.subtasks.map((subtask) =>
             subtask.conversationId
-              ? (entryForConversation(this.canvas, subtask.conversationId)?.status ?? 'unknown')
+              ? (entryForConversation(this.roster, subtask.conversationId)?.status ?? 'unknown')
               : subtask.state
           ) ?? [],
         () => this.advance()
@@ -197,7 +195,7 @@ export class PlanStore {
       };
     }
     const projectName =
-      this.canvas.projectOptions.find((project) => project.id === projectId)?.name ?? 'project';
+      this.roster.projectOptions.find((project) => project.id === projectId)?.name ?? 'project';
     const plan: Plan = {
       id: crypto.randomUUID(),
       goal: input.goal,
@@ -223,9 +221,6 @@ export class PlanStore {
     const plan = this.plan;
     if (!plan || plan.status !== 'proposed') return;
     plan.status = 'running';
-    if (this.canvas.layoutSettings.groupPlanAgents && plan.subtasks.length > 1) {
-      plan.regionName = this.canvas.reserveRegion([], planRegionName(plan.goal));
-    }
     for (const subtask of plan.subtasks) {
       if (subtask.state === 'pending') await this.spawn(subtask);
     }
@@ -309,7 +304,7 @@ export class PlanStore {
     try {
       const prompt = scopedPrompt(subtask, plan.goal);
       const conversationId = crypto.randomUUID();
-      const name = this.canvas.claimSpokenName(conversationId);
+      const name = this.roster.claimSpokenName(conversationId);
       const result = await spawnAgentTask({
         projectId: plan.projectId,
         providerId: subtask.provider,
@@ -320,10 +315,9 @@ export class PlanStore {
         // Parallel subtasks need isolation: the conflict radar compares their branches.
         worktree: true,
       }).catch((error: unknown) => {
-        this.canvas.releaseSpokenName(conversationId);
+        this.roster.releaseSpokenName(conversationId);
         throw error;
       });
-      if (plan.regionName) this.canvas.joinRegionOnArrival(result.conversationId, plan.regionName);
       runInAction(() => {
         subtask.taskId = result.taskId;
         subtask.conversationId = result.conversationId;
@@ -332,7 +326,7 @@ export class PlanStore {
       const started = await startAgentSession(plan.projectId, result.taskId, result.conversationId);
       if (!started) throw new Error('The agent did not start in time.');
       if (result.promptDeferred) {
-        void deliverPromptWhenReady(this.canvas, result.conversationId, prompt).catch(
+        void deliverPromptWhenReady(this.roster, result.conversationId, prompt).catch(
           (error: unknown) => this.briefNotDelivered(subtask, name, error)
         );
       }
@@ -369,7 +363,7 @@ export class PlanStore {
     if (!plan || plan.status !== 'running') return;
     for (const subtask of plan.subtasks) {
       if (subtask.state !== 'running' || !subtask.conversationId) continue;
-      const entry = entryForConversation(this.canvas, subtask.conversationId);
+      const entry = entryForConversation(this.roster, subtask.conversationId);
       if (entry?.status !== 'completed') continue;
       const hasDependents = plan.subtasks.some((other) => other.sequential_after === subtask.title);
       if (hasDependents) {
@@ -563,15 +557,4 @@ function hasCycle(subtasks: readonly PlanSubtask[]): boolean {
     }
   }
   return false;
-}
-
-/** A short region name from a plan goal: its first few words ("Checkout redesign"). */
-export function planRegionName(goal: string): string {
-  const words = goal
-    .replace(/[^\p{L}\p{N}\s'-]/gu, ' ')
-    .split(/\s+/)
-    .filter(Boolean)
-    .slice(0, 4);
-  const name = words.join(' ').slice(0, 32).trim();
-  return name ? name.charAt(0).toUpperCase() + name.slice(1) : 'Plan';
 }

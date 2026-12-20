@@ -5,7 +5,7 @@ import type { RosterAgent } from './resolver';
 const roster: RosterAgent[] = [
   { id: 'a', name: 'Atlas', providerLabel: 'Claude', taskName: 'auth-refactor' },
   { id: 'b', name: 'Bravo', providerLabel: 'Codex', taskName: 'api-tests' },
-  { id: 'c', name: 'Cedar', providerLabel: 'Gemini', taskName: 'docs', hidden: true },
+  { id: 'c', name: 'Cedar', providerLabel: 'Gemini', taskName: 'docs' },
 ];
 
 function parse(utterance: string, focused: string | null = null): GrammarCommand | null {
@@ -15,74 +15,19 @@ function parse(utterance: string, focused: string | null = null): GrammarCommand
 function agentOf(command: GrammarCommand | null): string | null | undefined {
   if (!command) return undefined;
   if ('agent' in command) return command.agent?.id ?? null;
-  if (command.kind === 'reopen') {
-    return typeof command.target === 'string' ? command.target : command.target.id;
-  }
   return undefined;
 }
 
-describe('window commands', () => {
-  it.each([
-    ['close Atlas', 'a'],
-    ['Close Atlas.', 'a'],
-    ['hide bravo', 'b'],
-    ['dismiss the codex window', 'b'],
-    ["close Atlas's terminal", 'a'],
-    ['can you close Atlas', 'a'],
-    ['please close Bravo', 'b'],
-    ['get rid of Bravo', 'b'],
-    ['close at less', 'a'],
-    ['close brave oh', 'b'],
-  ])('%s closes one agent', (utterance, id) => {
-    const command = parse(utterance);
-    expect(command?.kind).toBe('close');
-    expect(agentOf(command)).toBe(id);
-  });
-
-  it.each(['close', 'Close.', 'close this', 'close that window', 'hide it', 'close this one'])(
-    '%s closes whatever is in front of the user',
+describe('agent commands', () => {
+  it.each(['close Atlas', 'close', 'close all', 'reopen', 'hide bravo', 'bring Cedar back'])(
+    '%s is no fast command: windows are not closed or reopened',
     (utterance) => {
-      expect(parse(utterance, 'a')).toEqual({ kind: 'close', agent: null });
+      // Left to the model, which has no window tools either.
+      expect(parse(utterance, 'a')).toBeNull();
     }
   );
 
-  it('never treats a close as a stop, interrupt, or reject', () => {
-    for (const utterance of ['close', 'close Atlas', 'close all']) {
-      expect(parse(utterance)?.kind).not.toMatch(/^(?:reject|interrupt|kill|archive)$/);
-    }
-  });
-
-  it.each([
-    ['close all', 'all'],
-    ['close everything', 'all'],
-    ['hide all the windows', 'all'],
-    ['close the others', 'others'],
-    ['close everything else', 'others'],
-    ['close the finished ones', 'done'],
-  ])('%s closes many (%s)', (utterance, scope) => {
-    expect(parse(utterance, 'a')).toEqual({ kind: 'closeMany', scope });
-  });
-
-  it('leaves an unknown close target to the model instead of guessing', () => {
-    expect(parse('close the pull request')).toBeNull();
-  });
-
-  it.each([
-    ['reopen', 'last'],
-    ['undo that', 'last'],
-    ['bring it back', 'last'],
-    ['reopen all', 'all'],
-    ['show hidden windows', 'all'],
-    ['reopen Cedar', 'c'],
-    ['bring Cedar back', 'c'],
-    ['unhide Cedar', 'c'],
-  ])('%s reopens %s', (utterance, target) => {
-    const command = parse(utterance);
-    expect(command?.kind).toBe('reopen');
-    expect(agentOf(command)).toBe(target);
-  });
-
-  it('finds closed agents by name for focus too', () => {
+  it('finds agents by name for focus', () => {
     const command = parse('go to Cedar');
     expect(command?.kind).toBe('focus');
     expect(agentOf(command)).toBe('c');
@@ -122,10 +67,12 @@ describe('window commands', () => {
     expect(parse('kill this one', 'b')).toMatchObject({ kind: 'kill' });
   });
 
-  it('explains close versus archive for delete', () => {
+  it('explains archive versus kill for delete', () => {
     const command = parse('delete Atlas');
     expect(command?.kind).toBe('clarify');
-    expect(command && 'question' in command && command.question).toMatch(/close Atlas.*archive/);
+    expect(command && 'question' in command && command.question).toMatch(
+      /archive Atlas.*kill Atlas/
+    );
   });
 
   it.each(['help', 'what can I say', 'commands', 'what can you do'])('%s -> help', (utterance) => {

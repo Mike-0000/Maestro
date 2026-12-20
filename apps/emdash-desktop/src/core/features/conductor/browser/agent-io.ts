@@ -1,6 +1,5 @@
 import { reaction } from 'mobx';
-import type { AgentTileEntry } from '@core/features/canvas/api/browser/stores/canvas-store';
-import { readTerminalTail } from '@core/features/canvas/api/browser/terminal-tail';
+import type { AgentEntry } from '@core/features/agent-roster/api/browser/stores/agent-roster-store';
 import { getConversationsClient } from '@core/features/conversations/api/browser/client';
 import { conversationRegistry } from '@core/features/conversations/api/browser/stores/conversation-registry';
 import {
@@ -13,6 +12,7 @@ import {
 } from '@core/features/terminals/api/browser/pty/developer-typing';
 import { createTerminalAttachmentTarget } from '@core/features/terminals/api/browser/pty/terminal-attachment-target';
 import { buildTerminalImageInjection } from '@core/features/terminals/api/browser/pty/terminal-image-paths';
+import { readTerminalTail } from '@core/features/terminals/api/browser/terminal-tail';
 import { finalAssistantReply } from '@core/primitives/agents/api/completion-report';
 import { buildPromptInjectionPayload } from '@core/primitives/prompt-injection/api/prompt-injection';
 import type { ConductorImage } from '../api/chat-conductor/images';
@@ -183,7 +183,7 @@ const unsentWatches = new Map<string, () => void>();
  * finished turn or a prompt (both from its hooks) means a turn ran. "Working" does not count: the
  * host reports it on any Enter for agents without a start hook, Codex among them.
  */
-function markUnsent(entry: AgentTileEntry): void {
+function markUnsent(entry: AgentEntry): void {
   noteUnsentMessage(entry.conversationId);
   unsentWatches.get(entry.conversationId)?.();
   const conversation = liveConversation(entry);
@@ -219,7 +219,7 @@ async function sendRaw(conversationId: string, data: string): Promise<void> {
   if (refused) throw new Error(`The agent did not accept input (${refused}).`);
 }
 
-function pastePayload(entry: AgentTileEntry, text: string): string {
+function pastePayload(entry: AgentEntry, text: string): string {
   return buildPromptInjectionPayload({
     providerId: entry.providerId,
     text,
@@ -228,7 +228,7 @@ function pastePayload(entry: AgentTileEntry, text: string): string {
 }
 
 async function pressEnterAfterPaste(
-  entry: AgentTileEntry,
+  entry: AgentEntry,
   pastedAt: number,
   text: string,
   before: CodexBefore | null
@@ -242,12 +242,12 @@ async function pressEnterAfterPaste(
   noteConductorSubmit(entry.conversationId);
 }
 
-function liveConversation(entry: AgentTileEntry) {
+function liveConversation(entry: AgentEntry) {
   return conversationRegistry.get(entry.taskId)?.conversations.get(entry.conversationId);
 }
 
 /** Whether the agent shows a prompt typing would answer, from its live status (not the snapshot). */
-function atPromptNow(entry: AgentTileEntry): boolean {
+function atPromptNow(entry: AgentEntry): boolean {
   const conversation = liveConversation(entry);
   return (
     conversation?.status === 'awaiting-input' &&
@@ -257,7 +257,7 @@ function atPromptNow(entry: AgentTileEntry): boolean {
 }
 
 /** Connects the agent's terminal so its screen can be read; it never starts the agent. */
-async function connectTerminal(entry: AgentTileEntry): Promise<void> {
+async function connectTerminal(entry: AgentEntry): Promise<void> {
   const session = conversationRegistry.get(entry.taskId)?.sessions.get(entry.conversationId);
   await session?.connect().catch(() => {});
 }
@@ -268,7 +268,7 @@ async function connectTerminal(entry: AgentTileEntry): Promise<void> {
  * under them: the bottom of what it drew is read, not the bottom of the screen. Null when its
  * terminal cannot be read.
  */
-function codexScreen(entry: AgentTileEntry): string[] | null {
+function codexScreen(entry: AgentEntry): string[] | null {
   const terminal = conversationRegistry.get(entry.taskId)?.sessions.get(entry.conversationId)
     ?.pty?.terminal;
   return terminal ? readTerminalTail(terminal, terminal.rows) : null;
@@ -302,7 +302,7 @@ export function codexShowsApproval(screen: string[]): boolean {
  * Maestro's permission hook has returned, so a held request can come before it. Null for other
  * agents, and when the screen cannot be read.
  */
-export async function codexApprovalShown(entry: AgentTileEntry): Promise<boolean | null> {
+export async function codexApprovalShown(entry: AgentEntry): Promise<boolean | null> {
   if (entry.type === 'acp' || entry.providerId !== 'codex') return null;
   await connectTerminal(entry);
   const screen = codexScreen(entry);
@@ -348,7 +348,7 @@ interface CodexBefore {
   workingBefore: boolean;
 }
 
-function codexBefore(entry: AgentTileEntry): CodexBefore {
+function codexBefore(entry: AgentEntry): CodexBefore {
   const screen = codexScreen(entry);
   return { workingBefore: screen ? codexShowsWorking(screen) : false };
 }
@@ -360,7 +360,7 @@ function codexBefore(entry: AgentTileEntry): CodexBefore {
  * screen cannot be read.
  */
 async function awaitCodexPaste(
-  entry: AgentTileEntry,
+  entry: AgentEntry,
   text: string,
   pastedAt: number,
   budgetMs: number
@@ -397,7 +397,7 @@ type CodexSubmit = 'working' | 'sent' | 'prompt';
  * Null when the screen cannot be read.
  */
 async function awaitCodexSubmit(
-  entry: AgentTileEntry,
+  entry: AgentEntry,
   text: string,
   promptBefore: boolean,
   before: CodexBefore,
@@ -429,7 +429,7 @@ async function awaitCodexSubmit(
  * 'unverified': nothing can confirm it, and nothing safe can be done about it either.
  */
 async function submitCodexPaste(
-  entry: AgentTileEntry,
+  entry: AgentEntry,
   pastedAt: number,
   text: string,
   before: CodexBefore
@@ -518,7 +518,7 @@ export function codexBlindWaitMs(chars: number): number {
  * while Codex shows a popup, like a prompt.
  */
 function pasteAndSubmit<T>(
-  entry: AgentTileEntry,
+  entry: AgentEntry,
   options: SendOptions,
   text: string,
   paste: () => Promise<T>,
@@ -546,7 +546,7 @@ function pasteAndSubmit<T>(
 }
 
 /** Whether Codex shows a popup now (false when its screen cannot be read). */
-function codexMenuNow(entry: AgentTileEntry): boolean {
+function codexMenuNow(entry: AgentEntry): boolean {
   const screen = codexScreen(entry);
   return screen !== null && codexShowsMenu(screen);
 }
@@ -558,7 +558,7 @@ function codexMenuNow(entry: AgentTileEntry): boolean {
  * such session, so the caller can start it. A submitted send waits like `sendToAgent`'s.
  */
 export async function sendToLiveSession(
-  entry: AgentTileEntry,
+  entry: AgentEntry,
   text: string,
   submit = true,
   options: SendOptions = {}
@@ -596,7 +596,7 @@ export async function sendToLiveSession(
  * Text typed without Enter (dictation) neither waits nor queues.
  */
 export async function sendToAgent(
-  entry: AgentTileEntry,
+  entry: AgentEntry,
   text: string,
   submit = true,
   options: SendOptions = {}
@@ -641,14 +641,14 @@ export async function sendToAgent(
 }
 
 /** Presses Enter in an agent (submits dictated text). */
-export async function submitAgentInput(entry: AgentTileEntry): Promise<void> {
+export async function submitAgentInput(entry: AgentEntry): Promise<void> {
   if (entry.type === 'acp') throw new Error('Chat agents submit when you send.');
   await writeToInput(entry.conversationId, () => sendRaw(entry.conversationId, '\r'));
   noteConductorSubmit(entry.conversationId);
 }
 
 /** Interrupts a working agent (Escape for TUI agents, turn cancellation for chat agents). */
-export async function interruptAgent(entry: AgentTileEntry): Promise<void> {
+export async function interruptAgent(entry: AgentEntry): Promise<void> {
   if (entry.type === 'acp') {
     const client = await getConversationsClient();
     await client.acp.cancelTurn({ conversationId: entry.conversationId });
@@ -661,7 +661,7 @@ export async function interruptAgent(entry: AgentTileEntry): Promise<void> {
  * Ends an agent's session (kills the TUI process or terminates the chat session). The
  * conversation stays on the task and can be resumed later.
  */
-export async function stopAgentSession(entry: AgentTileEntry): Promise<void> {
+export async function stopAgentSession(entry: AgentEntry): Promise<void> {
   const manager = conversationRegistry.get(entry.taskId);
   if (!manager) throw new Error(`${entry.taskName} is not loaded.`);
   await manager.killSession(entry.conversationId);
@@ -674,17 +674,17 @@ export async function stopAgentSession(entry: AgentTileEntry): Promise<void> {
  * default, so Enter accepts it; Escape declines.
  */
 export async function answerPermission(
-  entry: AgentTileEntry,
+  entry: AgentEntry,
   decision: 'allow' | 'deny'
 ): Promise<void> {
   if (entry.type === 'acp') {
-    throw new Error('Answer chat-agent permission requests in its tile.');
+    throw new Error('Answer chat-agent permission requests in its chat.');
   }
   await sendRaw(entry.conversationId, decision === 'allow' ? '\r' : ESC);
 }
 
 /** Recent output of an agent as plain text (terminal tail, or the chat transcript tail). */
-export async function readAgentOutput(entry: AgentTileEntry, lines = 40): Promise<string> {
+export async function readAgentOutput(entry: AgentEntry, lines = 40): Promise<string> {
   if (entry.type === 'acp') {
     const client = await getConversationsClient();
     const result = await client.acp.exportAcpTranscript({ conversationId: entry.conversationId });
@@ -702,10 +702,7 @@ export async function readAgentOutput(entry: AgentTileEntry, lines = 40): Promis
  * The bottom `rows` rows of a terminal agent's screen as plain text; null for chat agents or when
  * it has no terminal yet.
  */
-export async function readTerminalRows(
-  entry: AgentTileEntry,
-  rows: number
-): Promise<string[] | null> {
+export async function readTerminalRows(entry: AgentEntry, rows: number): Promise<string[] | null> {
   if (entry.type === 'acp') return null;
   const session = conversationRegistry.get(entry.taskId)?.sessions.get(entry.conversationId);
   if (!session) return null;
@@ -722,7 +719,7 @@ const CHAT_REPLY_RETRY_MS = 500;
  * A chat (ACP) agent's final reply in its latest turn: the assistant text after its last tool
  * call, never its thinking. TUI agents report theirs through their Stop hook instead.
  */
-export async function readFinalChatReply(entry: AgentTileEntry): Promise<string | null> {
+export async function readFinalChatReply(entry: AgentEntry): Promise<string | null> {
   if (entry.type !== 'acp') return null;
   const client = await getConversationsClient();
   for (let attempt = 0; attempt < 2; attempt++) {
@@ -745,7 +742,7 @@ const TERMINAL_SETTLE_MS = 300;
  * The recent terminal text of a TUI agent that just finished, for agents whose completion carried
  * no reply (see `terminalTailReport`). Null for chat agents or when there is no terminal.
  */
-export async function readFinishedTerminal(entry: AgentTileEntry): Promise<string | null> {
+export async function readFinishedTerminal(entry: AgentEntry): Promise<string | null> {
   if (entry.type === 'acp') return null;
   const session = conversationRegistry.get(entry.taskId)?.sessions.get(entry.conversationId);
   if (!session) return null;
@@ -756,7 +753,7 @@ export async function readFinishedTerminal(entry: AgentTileEntry): Promise<strin
 }
 
 /** The last meaningful line of output, for one-sentence spoken status. */
-export async function lastMeaningfulLine(entry: AgentTileEntry): Promise<string | null> {
+export async function lastMeaningfulLine(entry: AgentEntry): Promise<string | null> {
   const output = await readAgentOutput(entry, 30);
   const lines = output
     .split('\n')

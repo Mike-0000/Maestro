@@ -1,7 +1,4 @@
-import {
-  canvasBoardMemento,
-  canvasViewMemento,
-} from '@core/features/canvas/contributions/mementos';
+import { agentNamesMemento } from '@core/features/agent-roster/contributions/mementos';
 import {
   chatViewChoiceMemento,
   conductorViewMemento,
@@ -52,8 +49,7 @@ export const mementoCatalog: readonly MementoCatalogEntry[] = [
   workbenchPanelLayoutsMemento,
   workbenchSidebarMemento,
   workbenchHistoryMemento,
-  canvasBoardMemento,
-  canvasViewMemento,
+  agentNamesMemento,
   chatViewChoiceMemento,
   conductorViewMemento,
 ];

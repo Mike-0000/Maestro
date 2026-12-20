@@ -11,11 +11,14 @@ import { getBrowserClient } from './client';
 
 export type TaskBrowserControl = 'user' | 'agents';
 
+/** Matches the cap main applies to a browser's approved public origins. */
+const MAX_PUBLIC_ORIGINS = 16;
+
 /**
  * Who drives each browser tab in a task's own view, and its registration with main's agent
  * control. A task-view tab is one of its task's browsers: main points the task's agents at the
  * one the developer looked at last, so they see and use the tab beside the chat rather than a
- * canvas tile nobody is looking at.
+ * copy nobody is looking at.
  *
  * Security: a tab on the developer's own profile is registered as `user` only, so agents can be
  * told it is the browser in use; main never reads or drives it. Handing a tab to agents moves it
@@ -24,6 +27,8 @@ export type TaskBrowserControl = 'user' | 'agents';
  */
 export class TaskBrowserControlStore {
   readonly controls = observable.map<string, TaskBrowserControl>();
+  /** Public origins the developer approved for the conductor, per browser. Not kept across restarts. */
+  private readonly publicOrigins = new Map<string, string[]>();
 
   constructor() {
     makeObservable(this, { setControl: action });
@@ -62,6 +67,7 @@ export class TaskBrowserControlStore {
     return () => {
       dispose();
       this.controls.delete(browserId);
+      this.publicOrigins.delete(browserId);
       void getBrowserClient().then((client) => client.forgetControl({ browserId }));
     };
   }
@@ -99,6 +105,19 @@ export class TaskBrowserControlStore {
     return this.sync(browserId);
   }
 
+  publicOriginApproved(browserId: string, origin: string): boolean {
+    return this.publicOrigins.get(browserId)?.includes(origin) ?? false;
+  }
+
+  /** Records the developer's approval of a public origin for this browser and tells main. */
+  async approvePublicOrigin(browserId: string, origin: string): Promise<boolean> {
+    const approved = this.publicOrigins.get(browserId) ?? [];
+    if (!approved.includes(origin)) {
+      this.publicOrigins.set(browserId, [...approved, origin].slice(-MAX_PUBLIC_ORIGINS));
+    }
+    return this.sync(browserId);
+  }
+
   /** The developer takes a tab back from agents; main ends any agent lease on it. */
   takeBack(browserId: string): void {
     this.setControl(browserId, 'user');
@@ -127,6 +146,7 @@ export class TaskBrowserControlStore {
       control,
       surface: 'task-view',
       ...(origins.length > 0 ? { origins } : {}),
+      publicOrigins: this.publicOrigins.get(browserId) ?? [],
     });
     if (!result.success) {
       log.warn('task-browser-control: setControl failed', { error: result.error });

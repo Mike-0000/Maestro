@@ -1,9 +1,9 @@
 import type Anthropic from '@anthropic-ai/sdk';
 import { beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 import type {
-  AgentTileEntry,
-  CanvasStore,
-} from '@core/features/canvas/api/browser/stores/canvas-store';
+  AgentEntry,
+  AgentRosterStore,
+} from '@core/features/agent-roster/api/browser/stores/agent-roster-store';
 import { buildCompletionReport } from '@core/primitives/agents/api/completion-report';
 import { DEFAULT_CONDUCTOR_SETTINGS, type ConductorStatus } from '../api/contract';
 import { ConductorStore, type ConductorVoicePort } from './conductor-store';
@@ -15,10 +15,12 @@ import type * as Roster from './roster';
 
 const mocks = vi.hoisted(() => ({
   runTurn: vi.fn(),
-  host: {
+  browsers: {
+    agentBrowserForTask: vi.fn((): string | null => null),
     devServerUrls: vi.fn((): string[] => []),
     appRunning: vi.fn(() => false),
-    openForTask: vi.fn(() => 'b1'),
+    showApp: vi.fn(async (): Promise<string | null> => 'b1'),
+    background: { keep: vi.fn() },
   },
   sendToAgent: vi.fn(async () => {}),
   stopAgentSession: vi.fn(async () => {}),
@@ -37,8 +39,8 @@ vi.mock('../api/browser/client', () => ({
     getStatus: vi.fn(async () => status()),
   }),
 }));
-vi.mock('@core/features/canvas/contributions/browser/app-stores', () => ({
-  getCanvasBrowserHost: () => mocks.host,
+vi.mock('@core/features/browser/contributions/browser/app-stores', () => ({
+  getTaskAppBrowsers: () => mocks.browsers,
 }));
 vi.mock('@core/features/browser/api/browser/client', () => ({ getBrowserClient: vi.fn() }));
 vi.mock('@core/features/agents/api/browser/client', () => ({ getAgentsClient: vi.fn() }));
@@ -93,9 +95,8 @@ function status(overrides: Partial<ConductorStatus['settings']> = {}): Conductor
   } as unknown as ConductorStatus;
 }
 
-function agent(overrides: Partial<AgentTileEntry> = {}): AgentTileEntry {
+function agent(overrides: Partial<AgentEntry> = {}): AgentEntry {
   return {
-    tileId: 'tile-z',
     conversationId: 'conv-z',
     taskId: 'task-z',
     projectId: 'proj',
@@ -117,37 +118,23 @@ function agent(overrides: Partial<AgentTileEntry> = {}): AgentTileEntry {
     createdAt: null,
     lastInteractedAt: null,
     ...overrides,
-  } as AgentTileEntry;
+  } as AgentEntry;
 }
 
-function fakeCanvas(entries: AgentTileEntry[]): CanvasStore {
+function fakeRoster(entries: AgentEntry[]): AgentRosterStore {
   return {
-    agentEntries: entries,
-    visibleAgentEntries: entries,
+    entries,
+    entry: (conversationId: string) =>
+      entries.find((candidate) => candidate.conversationId === conversationId),
     attentionEntries: [],
-    browserEntries: [],
-    visibleBrowserEntries: [],
     projectOptions: [{ id: 'proj', name: 'demo' }],
-    projectFilter: null,
-    regionEntries: [],
-    layoutWindows: [],
-    selection: [],
-    lastChange: null,
-    focusedTileId: null,
-    location: { kind: 'board', regionScope: null },
-    noteDrop: null,
     insights: new Map(),
     spokenName: () => 'Zulu',
     formerNamesOf: () => [],
     departedNames: [],
-    isOffBoard: () => false,
     waitingSince: () => undefined,
-    regionOf: () => null,
-    windowName: (id: string) => id,
-    entryForTile: () => undefined,
     insight: () => undefined,
-    browserForTask: () => undefined,
-  } as unknown as CanvasStore;
+  } as unknown as AgentRosterStore;
 }
 
 function voice(): ConductorVoicePort & { announce: Mock<(text: string) => void> } {
@@ -184,7 +171,7 @@ function turn(content: unknown[], stopReason: string) {
 
 function setup(entry = agent(), settings: Partial<ConductorStatus['settings']> = {}) {
   const speech = voice();
-  const store = new ConductorStore(fakeCanvas([entry]), speech);
+  const store = new ConductorStore(fakeRoster([entry]), speech);
   store.status = status(settings);
   return { store, speech, announce: (entries = [entry]) => store['announceBatch'](entries) };
 }
@@ -200,7 +187,7 @@ function lastUserText(messages: Anthropic.Beta.BetaMessageParam[]): string {
 
 beforeEach(() => {
   vi.clearAllMocks();
-  mocks.host.devServerUrls.mockReturnValue([]);
+  mocks.browsers.devServerUrls.mockReturnValue([]);
 });
 
 describe('completion follow-ups', () => {
@@ -222,7 +209,7 @@ describe('completion follow-ups', () => {
     expect(event).toContain(NODE_APP_REPLY);
     expect(event).toContain('Local app URLs in the reply: http://localhost:3000/');
     expect(event).toContain("Finished agents' final replies");
-    expect(mocks.host.openForTask).toHaveBeenCalledWith(
+    expect(mocks.browsers.showApp).toHaveBeenCalledWith(
       expect.objectContaining({ taskId: 'task-z', url: 'http://localhost:3000/' })
     );
     expect(speech.announce).toHaveBeenCalledTimes(1);
@@ -270,7 +257,7 @@ describe('completion follow-ups', () => {
 
     expect(mocks.sendToAgent).not.toHaveBeenCalled();
     expect(mocks.stopAgentSession).not.toHaveBeenCalled();
-    expect(mocks.host.openForTask).not.toHaveBeenCalled();
+    expect(mocks.browsers.showApp).not.toHaveBeenCalled();
     const results = sentMessages(1).at(-1)!.content as Anthropic.Beta.BetaToolResultBlockParam[];
     expect(results.map((result) => result.is_error)).toEqual([true, true, true]);
     expect(String(results[0]!.content)).toContain('only lets the developer start that');

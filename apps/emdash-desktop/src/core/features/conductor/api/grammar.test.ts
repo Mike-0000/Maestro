@@ -11,10 +11,9 @@ const roster: RosterAgent[] = [
 
 type Expected =
   | null
-  | { kind: Exclude<GrammarCommand['kind'], 'focus' | 'interrupt' | 'status' | 'send' | 'note'> }
+  | { kind: Exclude<GrammarCommand['kind'], 'focus' | 'interrupt' | 'status' | 'send'> }
   | { kind: 'focus' | 'interrupt' | 'status'; agent: string }
-  | { kind: 'send'; agent: string; text: string }
-  | { kind: 'note'; text: string };
+  | { kind: 'send'; agent: string; text: string };
 
 /**
  * Routing eval (docs/chorus/PLAN.md §9.3). Each row is a realistic transcript: fillers, casing and
@@ -35,9 +34,6 @@ const cases: [utterance: string, focused: string | null, expected: Expected][] =
   ['Next.', null, { kind: 'next' }],
   ["What's next?", null, { kind: 'next' }],
   ['who needs me', null, { kind: 'next' }],
-  ['Show me everything.', null, { kind: 'overview' }],
-  ['Zoom out.', null, { kind: 'overview' }],
-  ['overview please', null, { kind: 'overview' }],
   ['Focus Claude 2.', null, { kind: 'focus', agent: 'c2' }],
   ['go to clod two', null, { kind: 'focus', agent: 'c2' }],
   ['Show me Codex.', null, { kind: 'focus', agent: 'x1' }],
@@ -105,19 +101,11 @@ const cases: [utterance: string, focused: string | null, expected: Expected][] =
       text: 'write a test for the parser',
     },
   ],
-  // Dictation control, voice, notes
+  // Dictation control and voice
   ['Send it.', null, { kind: 'submit' }],
   ['submit', null, { kind: 'submit' }],
   ['Mute.', null, { kind: 'mute' }],
   ['unmute', null, { kind: 'unmute' }],
-  [
-    'Take a note: check the migration on staging',
-    null,
-    {
-      kind: 'note',
-      text: 'check the migration on staging',
-    },
-  ],
   // Ambiguity asks, never guesses
   ['tell Claude to run the tests', null, { kind: 'clarify' }],
   ['focus claude', null, { kind: 'clarify' }],
@@ -128,6 +116,9 @@ const cases: [utterance: string, focused: string | null, expected: Expected][] =
   ['stop the world', null, null],
   ['tell Claude 3 to deploy', null, null],
   ['Codex needs to be faster', null, null],
+  // Notes and the overview are gone: the model answers them.
+  ['Take a note: check the migration on staging', null, null],
+  ['Show me everything.', null, null],
 ];
 
 describe('parseCommand routing eval', () => {

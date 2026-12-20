@@ -1,5 +1,4 @@
 import { when } from 'mobx';
-import { getCanvasStore } from '@core/features/canvas/contributions/browser/app-stores';
 import { viewOnScreen } from '@core/features/markdown-viewer/api/browser/open-markdown-doc';
 import { getTaskStore } from '@core/features/tasks/api/browser/task-state/task-selectors';
 import { taskViewDef } from '@core/features/tasks/contributions/views';
@@ -11,7 +10,11 @@ import { taskCompositionHandleStoreToken } from '@core/features/workbench/contri
 import { log } from '@core/primitives/logging/browser/logger';
 import { getNavigation } from '@core/primitives/navigation/browser/navigation-selectors';
 import type { WorkspaceFile } from '../contract';
-import { placeWorkspaceFile, workspaceFileName, type FilePlacement } from '../file-placement';
+import {
+  placeWorkspaceFile,
+  type FilePlacement,
+  type FilePlacementOptions,
+} from '../file-placement';
 import { openFileInTaskEditor } from './open-file-in-file-editor';
 
 /**
@@ -21,8 +24,11 @@ import { openFileInTaskEditor } from './open-file-in-file-editor';
  */
 const TASK_EDITOR_TIMEOUT_MS = 6_000;
 
-export type WorkspaceFileOpenOptions = {
-  /** The conversation whose agent asked; a canvas window opens beside it. */
+export type WorkspaceFileOpenOptions = FilePlacementOptions & {
+  /**
+   * The conversation whose agent the file is for. Placement does not depend on it: the file
+   * always opens in its own task's view.
+   */
   readonly conversationId?: string;
   /** 1-based line to put the cursor on. */
   readonly line?: number;
@@ -35,42 +41,16 @@ export type WorkspaceFileOpenResult = {
 };
 
 /**
- * Opens a checked workspace file in an editor in the view the developer is looking at (see
- * `placeWorkspaceFile`), with the keyboard in it, and says where it went and whether it is
- * showing. The same file opens once: a second call brings its editor forward (and moves the
- * cursor to `line`).
+ * Opens a checked workspace file in an editor in its own task's view (see `placeWorkspaceFile`),
+ * with the keyboard in it, and says where it went and whether it came up. The same file opens
+ * once: a second call brings its editor forward (and moves the cursor to `line`).
  */
 export async function openWorkspaceFile(
   file: WorkspaceFile,
   options: WorkspaceFileOpenOptions = {}
 ): Promise<WorkspaceFileOpenResult> {
-  const placement = placeWorkspaceFile(viewOnScreen(), file);
-  if (placement.surface === 'canvas') {
-    const canvas = getCanvasStore();
-    const tileId = canvas.openDoc({
-      ...file,
-      // The window's header names the real file, whatever title the request carried.
-      title: workspaceFileName(file.path),
-      kind: 'file',
-      ...(options.conversationId ? { conversationId: options.conversationId } : {}),
-      ...(options.line ? { line: options.line } : {}),
-    });
-    if (tileId) return { placement, opened: canvas.isDocOnScreen(tileId) };
-    // The file's task has no place on the canvas (an automation run): its own view takes it.
-    return openInTaskView(
-      { surface: 'task', projectId: file.projectId, taskId: file.taskId, navigate: true },
-      file,
-      options.line
-    );
-  }
-  return openInTaskView(placement, file, options.line);
-}
-
-async function openInTaskView(
-  placement: Extract<FilePlacement, { surface: 'task' }>,
-  file: WorkspaceFile,
-  line: number | undefined
-): Promise<WorkspaceFileOpenResult> {
+  const placement = placeWorkspaceFile(viewOnScreen(), file, options);
+  const { line } = options;
   const { projectId, taskId } = placement;
   if (placement.navigate) getNavigation().navigate(taskViewDef({ projectId, taskId }));
   // Set when the wait runs out: the agent is told nothing opened, so nothing may pop up later.
@@ -84,8 +64,9 @@ async function openInTaskView(
       target: layout ? besidePaneTarget(layout, 'file') : 'right',
       ...(line ? { line } : {}),
     });
-    // Opened in a view the developer has since left is not in front of them.
-    return opened && isTaskOnScreen(projectId, taskId);
+    // A file left waiting in another task's view is opened there; otherwise, opened in a view
+    // the developer has since left is not in front of them.
+    return opened && (placement.elsewhere === true || isTaskOnScreen(projectId, taskId));
   })().catch((error: unknown) => {
     log.warn('editor: opening a file in a task view failed', { error });
     return false;

@@ -398,7 +398,7 @@ const descriptions: Record<ChatConductorToolName, string> = {
   close_browser:
     "Close one of the task's browser tabs, by its id from list_browsers. Close only a tab you opened, or one the developer asked you to close.",
   open_file:
-    "Open a text file from the task's folder in Maestro's editor in front of the developer, so they can type values into it themselves and save it: API keys and other secrets in .env.local or .env, or config values. It opens beside the chat's agent: a window on the canvas, or a pane in the task's view. Use it when an agent says the developer has to fill in such a file, and when the developer asks to edit one. Only text files inside the task's folder or its project open; create makes a missing one first. The result says whether it opened, or why not. The tool never shows you the file's contents.",
+    "Open a text file from the task's folder in Maestro's editor in front of the developer, so they can type values into it themselves and save it: API keys and other secrets in .env.local or .env, or config values. It opens beside the chat's agent, in the task's view. Use it when an agent says the developer has to fill in such a file, and when the developer asks to edit one. Only text files inside the task's folder or its project open; create makes a missing one first. The result says whether it opened, or why not. The tool never shows you the file's contents.",
   list_accounts:
     "List the accounts of the chat's provider connected to Maestro (Claude accounts for Claude Code, ChatGPT accounts for Codex and Oh My Pi): each one's name, whether it is signed in, how much of its 5-hour and weekly usage is spent, which one the chat's agent runs on, and which one new agents get.",
   post_digest:

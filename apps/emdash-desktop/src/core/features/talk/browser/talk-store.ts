@@ -169,7 +169,7 @@ const MAX_CANCELLED_RETRIES = 3;
 
 const DROPPED_REPLY = 'The voice line dropped before that was finished.';
 const NO_ANSWER_REPLY = 'The voice line did not answer.';
-const TOO_MANY_STEPS_REPLY = 'I stopped after several steps. Check the canvas.';
+const TOO_MANY_STEPS_REPLY = 'I stopped after several steps. Check the agents.';
 const STOPPED_RESULT = 'The developer said stop. Nothing more was done.';
 const NO_TURN_RESULT = 'Nothing was done: no request from the developer is open.';
 
@@ -1331,7 +1331,7 @@ export class TalkStore {
     });
   }
 
-  /** Replaces what the model was told about the agents and the canvas with how things are now. */
+  /** Replaces what the model was told about the agents and their task views with how things are now. */
   private setState(context: string): void {
     const previous = this.stateItem;
     const id = `state_${++this.stateSeq}`;

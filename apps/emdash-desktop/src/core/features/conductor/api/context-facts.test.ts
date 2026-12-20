@@ -3,7 +3,6 @@ import {
   agentLine,
   announcementsLine,
   announcementsMode,
-  desksLine,
   epoch,
   newestFirst,
   newestPerProject,
@@ -11,7 +10,6 @@ import {
   soundAlikeLine,
   waitingLine,
   type AgentFact,
-  type DeskFact,
 } from './context-facts';
 
 const MINUTE = 60_000;
@@ -42,7 +40,7 @@ describe('agentLine names', () => {
 });
 
 describe('agentLine', () => {
-  it('states when the agent started, was messaged, and where it is', () => {
+  it('states when the agent started, was messaged, and its diff', () => {
     expect(
       agentLine(
         fact('Jasper 3', 'chorus', {
@@ -52,7 +50,6 @@ describe('agentLine', () => {
           createdAt: NOW - 3 * 60 * MINUTE,
           lastMessagedAt: NOW - 12 * MINUTE,
           waitingSince: NOW - 8 * MINUTE,
-          region: 'Chorus',
           diff: '+12/-3 lines',
         }),
         NOW
@@ -60,7 +57,7 @@ describe('agentLine', () => {
     ).toBe(
       '- Jasper 3 (Claude, also titled "Vesper 3", focused): waiting for input for 8 min; ' +
         'task "Jasper 3 task" in project chorus; started 3 h ago; last messaged 12 min ago; ' +
-        'in region Chorus; +12/-3 lines'
+        '+12/-3 lines'
     );
   });
 
@@ -121,44 +118,6 @@ describe('soundAlikeLine', () => {
     ];
     expect(soundAlikeLine(agents)).toBe('Atlas / Atlas 3; Vesper 2 / vesper');
     expect(soundAlikeLine([fact('Atlas', 'chorus'), fact('Bravo', 'chorus')])).toBeNull();
-  });
-});
-
-describe('desks in the context (Canvas Pro)', () => {
-  const desk = (name: string, extra: Partial<DeskFact> = {}): DeskFact => ({
-    name,
-    active: false,
-    windowCount: 0,
-    status: '',
-    gathers: null,
-    ...extra,
-  });
-
-  it('lists the desks in order, starring the one in view', () => {
-    expect(
-      desksLine([
-        desk('Main', { windowCount: 3 }),
-        desk('Review', { active: true, windowCount: 2, status: '1 needs you' }),
-        desk('Triage', { gathers: 'needs you' }),
-      ])
-    ).toBe('Main (3), Review* (2, 1 needs you), Triage (gathers needs you)');
-    expect(desksLine([])).toBe('none');
-  });
-
-  it('stays bounded, and still names the desk in view', () => {
-    const many = Array.from({ length: 15 }, (_, index) =>
-      desk(`D${index + 1}`, { windowCount: 1, active: index === 13 })
-    );
-    const line = desksLine(many, 3);
-    expect(line).toBe('D1 (1), D2 (1), D3 (1), and 12 more, including D14* (1)');
-    expect(desksLine(many.slice(0, 4), 3)).toBe('D1 (1), D2 (1), D3 (1), and 1 more');
-  });
-
-  it("says which desk an agent's window is on", () => {
-    expect(agentLine(fact('Atlas', 'chorus', { desk: 'Review' }), NOW)).toContain('on desk Review');
-    expect(agentLine(fact('Atlas', 'chorus', { desk: 'Review', region: 'Pair' }), NOW)).toContain(
-      'in region Pair; on desk Review'
-    );
   });
 });
 

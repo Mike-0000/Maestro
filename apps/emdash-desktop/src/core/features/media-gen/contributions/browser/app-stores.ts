@@ -11,7 +11,7 @@ const reviewRequestBridgeToken = scopedStoreToken<ReviewRequestBridge>(
 );
 const agentNoticeBridgeToken = scopedStoreToken<AgentNoticeBridge>('mediaGen.agentNoticeBridge');
 
-// The review bridge reaches the canvas and navigation stores when a request arrives, and the
+// The review bridge reaches the agent roster and navigation stores when a request arrives, and the
 // notice bridge reaches the conductor's messenger: register after those.
 export const mediaGenAppStoreContributions: readonly AppScopedStoreContribution[] = [
   contributeScopedStore({

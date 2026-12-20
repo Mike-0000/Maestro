@@ -1,7 +1,7 @@
 import type {
-  AgentTileEntry,
-  CanvasStore,
-} from '@core/features/canvas/api/browser/stores/canvas-store';
+  AgentEntry,
+  AgentRosterStore,
+} from '@core/features/agent-roster/api/browser/stores/agent-roster-store';
 import { log } from '@core/primitives/logging/browser/logger';
 import { plainText } from '../api/agent-requests';
 import type { AgentMessenger } from '../api/browser/agent-message-seam';
@@ -14,7 +14,7 @@ export const AGENT_MESSAGE_WAIT_MS = 10 * 60_000;
 export const AGENT_MESSAGE_POLL_MS = 2_000;
 
 export type AgentMessengerDeps = {
-  readonly send?: (entry: AgentTileEntry, text: string) => Promise<void>;
+  readonly send?: (entry: AgentEntry, text: string) => Promise<void>;
   readonly sleep?: (ms: number) => Promise<void>;
   readonly now?: () => number;
   readonly waitMs?: number;
@@ -22,14 +22,14 @@ export type AgentMessengerDeps = {
 };
 
 /**
- * Types Maestro-authored messages (media review feedback, finished jobs) into an agent on the
- * canvas, the way the conductor sends its replies but without its spoken notices. It never starts
- * a stopped agent, and it waits while the agent sits at a permission prompt or dialog, where typed
- * text could be read as the developer's answer. Rejects with a sentence that says why the message
- * was not delivered.
+ * Types Maestro-authored messages (media review feedback, finished jobs) into an agent, the way
+ * the conductor sends its replies but without its spoken notices. It never starts a stopped
+ * agent, and it waits while the agent sits at a permission prompt or dialog, where typed text
+ * could be read as the developer's answer. Rejects with a sentence that says why the message was
+ * not delivered.
  */
 export function createAgentMessenger(
-  canvas: CanvasStore,
+  roster: AgentRosterStore,
   deps: AgentMessengerDeps = {}
 ): AgentMessenger {
   const send = deps.send ?? ((entry, text) => sendToAgent(entry, text, true));
@@ -41,8 +41,8 @@ export function createAgentMessenger(
   return async (conversationId, text, target) => {
     const deadline = now() + waitMs;
     for (;;) {
-      const entry = entryForConversation(canvas, conversationId);
-      if (!entry) throw new Error('The agent is no longer on the canvas.');
+      const entry = entryForConversation(roster, conversationId);
+      if (!entry) throw new Error('The agent is no longer in Maestro.');
       if (
         (target?.taskId !== undefined && entry.taskId !== target.taskId) ||
         (target?.projectId !== undefined && entry.projectId !== target.projectId)

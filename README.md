@@ -1,7 +1,7 @@
 # Chorus
 
 Chorus is a local-first desktop app for running AI coding agents in parallel. Each task can
-run in its own Git worktree; a canvas and voice-driven conductor help coordinate agents.
+run in its own Git worktree; a voice-driven conductor helps coordinate agents.
 It is based on [Emdash](https://github.com/generalaction/emdash) and retains its Apache-2.0
 license and attribution in [NOTICE](NOTICE).
 

@@ -1,14 +1,12 @@
 /**
  * Which agent the developer is looking at: the one "this one" means, and the default for an
- * instruction that names no agent. The canvas, its stage, and a task's own view each track focus
- * their own way, and only the surface on screen counts: an agent focused on the canvas an hour
- * ago is not "this one" while the developer reads another agent's chat in the task view. Pure:
- * the roster gathers the signals.
+ * instruction that names no agent. Only the task view on screen counts: an agent focused an hour
+ * ago is not "this one" while the developer reads another agent's chat. Pure: the roster gathers
+ * the signals.
  */
 
-/** What the workbench shows: the canvas, one task's view, or a view with no agent in it. */
+/** What the workbench shows: one task's view, or a view with no agent in it. */
 export type WorkbenchView =
-  | { readonly kind: 'canvas' }
   | {
       readonly kind: 'task';
       readonly projectId: string;
@@ -22,19 +20,6 @@ export type WorkbenchView =
 
 export type FocusSignals = {
   readonly view: WorkbenchView;
-  /** The agent whose canvas window was focused last (clicked, or "focus Atlas"), if on the board. */
-  readonly canvasAgentId: string | null;
-  /** Agents on the stage when it is open (one when a window is solo), else null. */
-  readonly stageAgentIds: readonly string[] | null;
-  /**
-   * The region the board is zoomed into, and whether the canvas-focused agent is inside it. In
-   * Canvas Pro it is the desk in view (`desk`), which also holds the windows visiting it.
-   */
-  readonly region: {
-    readonly name: string;
-    readonly holdsFocused: boolean;
-    readonly desk?: boolean;
-  } | null;
   /** Agents of the task whose view is open. */
   readonly taskAgentIds: readonly string[];
 };
@@ -44,7 +29,7 @@ export type FocusSignals = {
  * `call` is not a surface on screen: the developer picked up an agent's call, and until that
  * exchange ends "it" is the caller, whatever they are looking at.
  */
-export type FocusSurface = 'canvas' | 'stage' | 'task-view' | 'call' | 'none';
+export type FocusSurface = 'task-view' | 'call' | 'none';
 
 export type Focus = {
   /** Null when no agent is in focus and the developer has to say which one they mean. */
@@ -91,51 +76,8 @@ function taskViewFocus(
   };
 }
 
-function stageFocus(stage: readonly string[], canvasAgentId: string | null, nameOf: NameOf): Focus {
-  const surface = 'stage';
-  const [only] = stage;
-  // The board is hidden under the stage, so a focus on a window that is not staged is stale.
-  if (stage.length === 1 && only) {
-    return { agentId: only, surface, why: 'it is the only agent on the stage, full screen' };
-  }
-  if (canvasAgentId && stage.includes(canvasAgentId)) {
-    return { agentId: canvasAgentId, surface, why: 'its window is the focused one of several' };
-  }
-  return {
-    agentId: null,
-    surface,
-    why:
-      stage.length === 0
-        ? 'no agent window is on the stage'
-        : `several windows are showing and none is focused: ${listed(stage, nameOf)}`,
-  };
-}
-
-function boardFocus(signals: FocusSignals): Focus {
-  const surface = 'canvas';
-  const { canvasAgentId, region } = signals;
-  const place = region ? `${region.desk ? 'desk' : 'region'} ${region.name}` : '';
-  if (!canvasAgentId) {
-    return {
-      agentId: null,
-      surface,
-      why: region
-        ? `${region.desk ? 'on' : 'zoomed into'} ${place}, with no agent window focused`
-        : 'no agent window is focused',
-    };
-  }
-  if (!region) return { agentId: canvasAgentId, surface, why: 'its window is focused' };
-  return {
-    agentId: canvasAgentId,
-    surface,
-    why: region.holdsFocused
-      ? `its window is focused, ${region.desk ? 'on' : 'in'} ${place}`
-      : `its window is focused, but it is outside ${place}, which fills the view`,
-  };
-}
-
 /**
- * The focus while the developer answers a call: the caller. When the caller has left the canvas
+ * The focus while the developer answers a call: the caller. When the caller has left the roster
  * there is no focus at all: the words were for it, so they do not fall to the window in front.
  */
 export function callFocus(agentId: string | null): Focus {
@@ -150,18 +92,11 @@ export function resolveFocus(signals: FocusSignals, nameOf: NameOf): Focus {
   if (view.kind === 'other') {
     return { agentId: null, surface: 'none', why: 'no agent is in front' };
   }
-  if (view.kind === 'task') return taskViewFocus(view, signals.taskAgentIds, nameOf);
-  if (signals.stageAgentIds)
-    return stageFocus(signals.stageAgentIds, signals.canvasAgentId, nameOf);
-  return boardFocus(signals);
+  return taskViewFocus(view, signals.taskAgentIds, nameOf);
 }
 
 function surfaceLabel(focus: Focus, view: WorkbenchView): string {
   switch (focus.surface) {
-    case 'canvas':
-      return 'canvas';
-    case 'stage':
-      return 'canvas stage';
     case 'task-view':
       return 'task view';
     case 'call':

@@ -2,8 +2,9 @@ import { StateGlyph, type StateGlyphState } from '@emdash/ui/react/components';
 import { Button, Spinner } from '@emdash/ui/react/primitives';
 import { AlertTriangle, GitMerge, Play } from 'lucide-react';
 import { observer } from 'mobx-react-lite';
+import { openAgentInTaskView } from '@core/features/agent-roster/api/browser/open-agent';
+import { getAgentRosterStore } from '@core/features/agent-roster/contributions/browser/app-stores';
 import { AgentIcon } from '@core/features/agents/contributions/browser/agent-icon';
-import { getCanvasStore } from '@core/features/canvas/contributions/browser/app-stores';
 import { getConductorStore } from '../../contributions/browser/app-stores';
 import type { PlannedSubtask, SubtaskState } from '../plan-store';
 import { HudCard, HudCardHeader } from './hud-card';
@@ -139,8 +140,8 @@ export const PlanPanel = observer(function PlanPanel() {
 });
 
 const SubtaskRow = observer(function SubtaskRow({ subtask }: { subtask: PlannedSubtask }) {
-  const canvas = getCanvasStore();
-  const name = subtask.conversationId ? canvas.spokenName(subtask.conversationId) : null;
+  const roster = getAgentRosterStore();
+  const name = subtask.conversationId ? roster.spokenName(subtask.conversationId) : null;
   const where =
     subtask.error ??
     (subtask.sequential_after
@@ -155,9 +156,10 @@ const SubtaskRow = observer(function SubtaskRow({ subtask }: { subtask: PlannedS
         <button
           type="button"
           disabled={!subtask.conversationId}
-          onClick={() =>
-            subtask.conversationId && canvas.requestFocus(`agent:${subtask.conversationId}`)
-          }
+          onClick={() => {
+            const entry = subtask.conversationId ? roster.entry(subtask.conversationId) : undefined;
+            if (entry) void openAgentInTaskView(entry);
+          }}
           className="block max-w-full truncate rounded-sm text-left text-sm text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring enabled:hover:underline enabled:hover:decoration-foreground-passive enabled:hover:underline-offset-4"
         >
           {subtask.title}

@@ -4,8 +4,6 @@ import { isMarkdownPath } from '../markdown-paths';
 export type MarkdownLinkSource = {
   readonly projectId: string;
   readonly taskId: string;
-  /** A canvas window opens beside this conversation's agent. */
-  readonly conversationId?: string;
 };
 
 /** Opens a Markdown file in the viewer; false when the viewer may not show it. */

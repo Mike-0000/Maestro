@@ -197,7 +197,7 @@ async function checkLocal(
 
 /**
  * The path as the workspace registry spells it: `real` (symlinks resolved) moved back onto the
- * recorded folder whose real path holds it, so the editor, file tree and canvas key the file the
+ * recorded folder whose real path holds it, so the editor, file tree and viewers key the file the
  * same way they key every other file in the workspace. Null when no allowed folder holds it.
  */
 function inRecordedSpelling(roots: readonly Root[], real: string): string | null {

@@ -1,5 +1,5 @@
 import { comparer, reaction } from 'mobx';
-import type { AgentTileEntry } from '@core/features/canvas/api/browser/stores/canvas-store';
+import type { AgentEntry } from '@core/features/agent-roster/api/browser/stores/agent-roster-store';
 import { conversationRegistry } from '@core/features/conversations/api/browser/stores/conversation-registry';
 import { log } from '@core/primitives/logging/browser/logger';
 import { readTerminalRows, sendToAgent } from './agent-io';
@@ -78,12 +78,12 @@ export function showsRestartStall(screen: readonly string[]): boolean {
 export const RESTART_STALL_CHECKS_MS: readonly number[] = [4_000, 10_000, 20_000, 40_000, 75_000];
 
 type WatchedEntry = Pick<
-  AgentTileEntry,
+  AgentEntry,
   'conversationId' | 'providerId' | 'type' | 'sessionActive' | 'status'
 >;
 
 export interface RestartStallWatcherDeps<Entry extends WatchedEntry> {
-  /** The agents on the canvas now; observable, so the watcher sees sessions start and stop. */
+  /** The agents in the roster now; observable, so the watcher sees sessions start and stop. */
   entries(): readonly Entry[];
   /** The bottom rows of the agent's terminal, or null when it cannot be read. */
   readScreen(entry: Entry): Promise<string[] | null>;
@@ -184,12 +184,12 @@ export function startRestartStallWatcher<Entry extends WatchedEntry>(
   };
 }
 
-/** The watcher over the canvas's agents, typing through the conductor's delivery lane. */
-export function startCanvasRestartStallWatcher(canvas: {
-  readonly agentEntries: readonly AgentTileEntry[];
+/** The watcher over the roster's agents, typing through the conductor's delivery lane. */
+export function startRosterRestartStallWatcher(roster: {
+  readonly entries: readonly AgentEntry[];
 }): () => void {
-  return startRestartStallWatcher<AgentTileEntry>({
-    entries: () => canvas.agentEntries,
+  return startRestartStallWatcher<AgentEntry>({
+    entries: () => roster.entries,
     // Only a resumed session can carry the notices: fresh starts are not read at all.
     readScreen: async (entry) =>
       conversationRegistry.get(entry.taskId)?.isTuiSessionResumed(entry.conversationId)

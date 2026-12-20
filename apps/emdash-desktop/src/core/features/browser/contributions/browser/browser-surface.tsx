@@ -1,7 +1,7 @@
 import { EmptyState } from '@emdash/ui/react/components';
 import { Button } from '@emdash/ui/react/primitives';
 import { observer } from 'mobx-react-lite';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { browserControlsRegistry } from '@core/features/browser/api/browser/browser-controls-registry';
 import { browserSessionStore } from '@core/features/browser/api/browser/browser-session-store';
 import { browserUserOrigins } from '@core/features/browser/api/browser/browser-user-origins';
@@ -38,19 +38,21 @@ export type BrowserSurfaceProps = {
   devServerUrls: string[];
   /** Ctrl+Tab from inside the page; omitted where there are no tabs to cycle. */
   onCycleTab?: (direction: 'next' | 'previous') => void;
-  /** Hides the profile switcher (canvas app browsers stay isolated per task). */
+  /** Hides the profile switcher (background app browsers stay isolated per task). */
   profileLocked?: boolean;
   /**
    * Keeps the webview mounted under the start page and load errors, so models can see and drive
-   * the guest even before it shows a page (canvas app browsers).
+   * the guest even before it shows a page (background app browsers).
    */
   keepPageMounted?: boolean;
+  /** Extra toolbar controls after the address field (a task tab's You/Agents toggle). */
+  toolbarControls?: ReactNode;
 };
 
 /**
  * A browser session's toolbar and webview without workbench context, so both task tabs and the
- * canvas can host it. The webview must never move in the DOM once mounted: Electron reloads a
- * guest whose element is re-parented.
+ * background app browser host can show it. The webview must never move in the DOM once mounted:
+ * Electron reloads a guest whose element is re-parented.
  */
 export const BrowserSurface = observer(function BrowserSurface({
   browserId,
@@ -59,6 +61,7 @@ export const BrowserSurface = observer(function BrowserSurface({
   onCycleTab,
   profileLocked = false,
   keepPageMounted = false,
+  toolbarControls,
 }: BrowserSurfaceProps) {
   const session = browserSessionStore.getSession(browserId);
   const onCycleTabRef = useRef(onCycleTab);
@@ -359,6 +362,7 @@ export const BrowserSurface = observer(function BrowserSurface({
           focusUrlRef.current = focus;
         }}
         profileLocked={profileLocked}
+        controls={toolbarControls}
       />
       {/*
        * The page area. While a page is up it is a framed white canvas (forced light, as web pages

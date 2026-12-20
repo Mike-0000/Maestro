@@ -252,8 +252,8 @@ export class BrowserAutomation {
   }
 
   /**
-   * Types into the focused element. A guest that is not the focused widget (a hidden canvas page)
-   * drops `Input.insertText`, so the result is checked and, when nothing changed, the text is
+   * Types into the focused element. A guest that is not the focused widget (a hidden page) drops
+   * `Input.insertText`, so the result is checked and, when nothing changed, the text is
    * inserted through the element itself with the input events frameworks listen for.
    */
   private async insertText(
@@ -276,22 +276,6 @@ export class BrowserAutomation {
     });
   }
 
-  /** A small JPEG of the page for the canvas tile while it is not shown live. */
-  async preview(webContents: WebContents, maxEdge: number): Promise<BrowserImage | null> {
-    const image = await this.capture(webContents);
-    if (!image) return null;
-    const size = fitWithin(image.getSize(), maxEdge);
-    return {
-      mediaType: 'image/jpeg',
-      data: image
-        .resize({ ...size, quality: 'good' })
-        .toJPEG(60)
-        .toString('base64'),
-      width: size.width,
-      height: size.height,
-    };
-  }
-
   /**
    * Compositor capture, falling back to CDP. Both are bounded: a guest that is not producing
    * frames can leave either call pending forever.
@@ -308,7 +292,7 @@ export class BrowserAutomation {
     return fallback && !fallback.isEmpty() ? fallback : null;
   }
 
-  /** CDP capture works for guests the compositor has stopped painting (hidden tiles). */
+  /** CDP capture works for guests the compositor has stopped painting (hidden pages). */
   private async cdpScreenshot(webContents: WebContents): Promise<NativeImage | null> {
     const cdp = this.cdp(webContents);
     if (!cdp.success) return null;
@@ -585,7 +569,7 @@ export class BrowserAutomation {
     try {
       if (!dbg.isAttached()) {
         dbg.attach(CDP_PROTOCOL_VERSION);
-        // Canvas pages are usually not the focused widget (hidden, or the user is typing
+        // Agent pages are usually not the focused widget (hidden, or the user is typing
         // elsewhere). Without focus emulation, focus() and Input.insertText are dropped.
         void dbg
           .sendCommand('Emulation.setFocusEmulationEnabled', { enabled: true })

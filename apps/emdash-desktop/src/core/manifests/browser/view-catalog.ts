@@ -1,5 +1,4 @@
 import { automationsViewDef } from '@core/features/automations/contributions/views';
-import { canvasViewDef } from '@core/features/canvas/contributions/views';
 import { clientsViewDef } from '@core/features/client-profiles/contributions/views';
 import { projectViewDef } from '@core/features/projects/contributions/views';
 import { settingsViewDef } from '@core/features/settings/contributions/views';
@@ -10,7 +9,6 @@ import { defineViewCatalog } from '@core/primitives/views/api';
 export const viewCatalog = defineViewCatalog([
   homeViewDef,
   automationsViewDef,
-  canvasViewDef,
   clientsViewDef,
   projectViewDef,
   taskViewDef,

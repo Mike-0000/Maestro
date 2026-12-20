@@ -13,8 +13,8 @@ import { isLineInstantTool } from './voice-line';
 
 describe('conductor tools', () => {
   it("appends the conductor's own tools after the others, before the code check", () => {
-    expect(run('canvas_desks', 6)).toEqual([
-      'canvas_desks',
+    expect(run('answer_request', 6)).toEqual([
+      'answer_request',
       'review_instructions',
       'adjust_instructions',
       'change_setting',
@@ -57,12 +57,9 @@ describe('conductor tools', () => {
     ]);
   });
 
-  it('appends the canvas layout, delivery, data, and request tools after them', () => {
-    expect(run('close_app', 21)).toEqual([
+  it('appends the delivery, data, and request tools after them', () => {
+    expect(run('close_app', 17)).toEqual([
       'close_app',
-      'describe_canvas',
-      'arrange_canvas',
-      'canvas_view',
       'delivery_status',
       'enable_delivery',
       'prepare_delivery',
@@ -78,45 +75,24 @@ describe('conductor tools', () => {
       'find_conversations',
       'read_clipboard',
       'rename_agent',
-      'filter_canvas',
       'answer_request',
     ]);
-    expect(
-      conductorToolSchemas.arrange_canvas.safeParse({
-        steps: [{ op: 'group', windows: ['Atlas', 'Bravo'], name: 'Review' }],
-      }).success
-    ).toBe(true);
-    expect(conductorToolSchemas.arrange_canvas.safeParse({ steps: [] }).success).toBe(false);
-    expect(conductorToolSchemas.canvas_view.safeParse({ action: 'zoom' }).success).toBe(false);
   });
 
-  it('appends the Canvas Pro desk tool after the request tool', () => {
-    expect(run('answer_request', 2)).toEqual(['answer_request', 'canvas_desks']);
-    const desks = conductorToolSchemas.canvas_desks;
-    expect(desks.safeParse({ action: 'switch', desk: 'next' }).success).toBe(true);
-    expect(
-      desks.safeParse({ action: 'create', name: 'Triage', gather: 'needs-you', follow: false })
-        .success
-    ).toBe(true);
-    expect(
-      desks.safeParse({ action: 'move_windows', windows: ['Atlas'], desk: 'Review', follow: true })
-        .success
-    ).toBe(true);
-    expect(desks.safeParse({ action: 'set_mode', mode: 'pro' }).success).toBe(true);
-    expect(desks.safeParse({ action: 'overview' }).success).toBe(false);
-    expect(desks.safeParse({ action: 'reorder', position: 'middle' }).success).toBe(false);
-    expect(desks.safeParse({ action: 'create', gather: 'waiting' }).success).toBe(false);
-    expect(desks.safeParse({ action: 'set_mode', mode: 'glass' }).success).toBe(false);
-    // A desk change is layout: it previews like one and needs no confirmation of its own.
-    expect(DIRECT_TOOLS.has('canvas_desks')).toBe(false);
-    expect(CONFIRM_REQUIRED_TOOLS.has('canvas_desks')).toBe(false);
+  it('has no canvas, desk, or region tools, and no tool text that mentions them', () => {
+    for (const name of conductorToolNames) expect(name).not.toMatch(/canvas|desk|region|note/i);
+    for (const tool of conductorToolDefinitions()) {
+      const text = JSON.stringify(tool);
+      expect(text, tool.name).not.toMatch(/canvas|\bdesks?\b|\bregions?\b|\btiles?\b/i);
+    }
+    expect('desk' in conductorToolSchemas.spawn_agent.shape).toBe(false);
   });
 
   it('keeps the code-check and lookup tools last, behind no confirmation', () => {
-    // Last of 49: the tool list without them is then a plain prefix of the list with them. A
+    // Last of 40: the tool list without them is then a plain prefix of the list with them. A
     // tool added later goes just before them, and this moves with it.
     expect(conductorToolNames.slice(-2)).toEqual(['investigate', 'find_in_project']);
-    expect(conductorToolNames).toHaveLength(49);
+    expect(conductorToolNames).toHaveLength(40);
     const lookup = conductorToolSchemas.find_in_project;
     expect(lookup.safeParse({ terms: ['talk line', 'talkLine'], project: 'chorus' }).success).toBe(
       true

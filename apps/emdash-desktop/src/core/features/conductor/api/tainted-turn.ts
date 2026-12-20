@@ -29,7 +29,6 @@ export type TaintClass =
 const VIEW_TOOLS: ReadonlySet<string> = new Set([
   'list_agents',
   'read_agent',
-  'describe_canvas',
   'agent_details',
   'agent_diagnostics',
   'recent_activity',
@@ -39,8 +38,6 @@ const VIEW_TOOLS: ReadonlySet<string> = new Set([
   'look_at_app',
   'show_app',
   'focus_agent',
-  'show_all',
-  'canvas_view',
   'investigate',
   'find_in_project',
   'propose_plan',
@@ -75,24 +72,12 @@ function clip(text: string, max: number): string {
 export function taintedActionLabel(name: string, input: unknown): string {
   const agent = field(input, 'agent');
   switch (name) {
-    case 'add_note':
-      return `Add the note “${clip(field(input, 'text') ?? '', 80)}”`;
     case 'rename_agent':
       return `Rename ${agent ?? 'the agent'} to ${field(input, 'name') ?? 'a new name'}`;
-    case 'close_agent':
-      return `Close ${agent ? `${agent}'s window` : 'the window in front'}`;
-    case 'reopen_agent':
-      return `Reopen ${agent ? `${agent}'s window` : 'the closed windows'}`;
     case 'close_app':
       return `Close the app browser${agent ? ` for ${agent}` : ''}`;
     case 'use_app':
       return `Use the app${agent ? ` for ${agent}` : ''}: ${clip(JSON.stringify(input ?? {}), 100)}`;
-    case 'arrange_canvas':
-      return 'Rearrange the canvas';
-    case 'filter_canvas':
-      return field(input, 'project')
-        ? `Show only ${field(input, 'project')} on the canvas`
-        : 'Show every project on the canvas';
     case 'read_clipboard':
       return 'Read the clipboard';
     case 'adjust_instructions':

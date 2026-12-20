@@ -53,3 +53,52 @@ export const browserPreviewSettingsContribution = defineSettingsContribution<
   schema: z.object({ enabled: z.boolean() }),
   defaults: { enabled: true },
 });
+
+/**
+ * The task app browsers agents and the conductor may use: browser tabs in a task's own view
+ * ("Run app", "Show app", agents' requests). Stored under its old key, `canvasBrowser`, so
+ * choices made before the canvas went away still hold.
+ */
+export type AppBrowserSettings = {
+  /** Let agents and the conductor use the app browser. */
+  enabled: boolean;
+  /** Open the app's browser tab automatically when its dev server becomes ready after "Run app". */
+  autoOpenOnRun: boolean;
+  /** Let the conductor look at and use apps in agent-controllable browsers. */
+  conductorControl: boolean;
+  /**
+   * Let the conductor open public https websites in a task's browser. The user still confirms
+   * each new site; coding agents never get this.
+   */
+  conductorPublicWeb: boolean;
+  /** Let coding agents (ACP sessions) drive their own task's browser through Chorus's MCP server. */
+  agentControl: boolean;
+  /** Send screenshots and page text to the conductor's model provider. */
+  sendPageContentToModel: boolean;
+};
+
+export const DEFAULT_APP_BROWSER_SETTINGS: AppBrowserSettings = {
+  enabled: true,
+  autoOpenOnRun: true,
+  conductorControl: true,
+  conductorPublicWeb: false,
+  agentControl: true,
+  sendPageContentToModel: true,
+};
+
+export const appBrowserSettingsContribution = defineSettingsContribution<
+  'canvasBrowser',
+  AppBrowserSettings
+>({
+  key: 'canvasBrowser',
+  // Unknown stored keys (the canvas's `maxAliveBrowsers`) are stripped on parse.
+  schema: z.object({
+    enabled: z.boolean(),
+    autoOpenOnRun: z.boolean(),
+    conductorControl: z.boolean(),
+    conductorPublicWeb: z.boolean(),
+    agentControl: z.boolean(),
+    sendPageContentToModel: z.boolean(),
+  }),
+  defaults: DEFAULT_APP_BROWSER_SETTINGS,
+});

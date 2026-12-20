@@ -54,8 +54,18 @@ describe('the brain running a view command', () => {
   it('runs words with their sender, how they were said, and the sender’s screen', () => {
     const { conductor, run } = setup();
     const screen = {
-      view: { kind: 'canvas' as const },
-      focus: { agentId: 'conv-atlas', surface: 'canvas' as const, why: 'focused' },
+      view: {
+        kind: 'task' as const,
+        projectId: 'proj',
+        taskId: 'task-atlas',
+        activeChatId: 'conv-atlas',
+        visibleChatIds: ['conv-atlas'],
+      },
+      focus: {
+        agentId: 'conv-atlas',
+        surface: 'task-view' as const,
+        why: 'its chat is the active tab',
+      },
     };
     expect(
       run({

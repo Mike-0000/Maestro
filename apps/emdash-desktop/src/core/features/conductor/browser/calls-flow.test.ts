@@ -2,9 +2,9 @@ import type Anthropic from '@anthropic-ai/sdk';
 import { observable, runInAction } from 'mobx';
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 import type {
-  AgentTileEntry,
-  CanvasStore,
-} from '@core/features/canvas/api/browser/stores/canvas-store';
+  AgentEntry,
+  AgentRosterStore,
+} from '@core/features/agent-roster/api/browser/stores/agent-roster-store';
 import { DEFAULT_CONDUCTOR_SETTINGS, type ConductorStatus } from '../api/contract';
 import { MAESTRO_EVENT_MARK } from '../api/history';
 import type { ConductorTalkLine, LineTurnResult } from '../api/voice-line';
@@ -13,7 +13,7 @@ import {
   type ConductorCaptureEvent,
   type ConductorVoicePort,
 } from './conductor-store';
-import { focusedConversationId, setCallFocus } from './roster';
+import { focusedConversationId, seedWorkbenchView, setCallFocus } from './roster';
 import type * as Roster from './roster';
 
 // Calls end to end inside the conductor store: what agents need arrives one caller at a time,
@@ -28,6 +28,7 @@ const mocks = vi.hoisted(() => ({
   submitAgentInput: vi.fn(async (_entry: unknown) => {}),
   interruptAgent: vi.fn(async (_entry: unknown) => {}),
   stopAgentSession: vi.fn(async (_entry: unknown) => {}),
+  openAgentInTaskView: vi.fn(async (_agent: unknown) => {}),
   // What the main process reports; activating a store refreshes from it.
   status: null as unknown,
 }));
@@ -40,8 +41,11 @@ vi.mock('../api/browser/client', () => ({
     getStatus: vi.fn(async () => mocks.status),
   }),
 }));
-vi.mock('@core/features/canvas/contributions/browser/app-stores', () => ({
-  getCanvasBrowserHost: () => ({}),
+vi.mock('@core/features/agent-roster/api/browser/open-agent', () => ({
+  openAgentInTaskView: mocks.openAgentInTaskView,
+}));
+vi.mock('@core/features/browser/contributions/browser/app-stores', () => ({
+  getTaskAppBrowsers: () => ({}),
 }));
 vi.mock('@core/features/browser/api/browser/client', () => ({ getBrowserClient: vi.fn() }));
 vi.mock('@core/features/agents/api/browser/client', () => ({ getAgentsClient: vi.fn() }));
@@ -96,9 +100,8 @@ function status(overrides: Partial<ConductorStatus['settings']> = {}): Conductor
 
 const NAMES: Record<string, string> = { 'conv-atlas': 'Atlas', 'conv-bravo': 'Bravo' };
 
-function agent(name: 'atlas' | 'bravo', overrides: Partial<AgentTileEntry> = {}): AgentTileEntry {
+function agent(name: 'atlas' | 'bravo', overrides: Partial<AgentEntry> = {}): AgentEntry {
   return {
-    tileId: `tile-${name}`,
     conversationId: `conv-${name}`,
     taskId: `task-${name}`,
     projectId: 'proj',
@@ -120,47 +123,26 @@ function agent(name: 'atlas' | 'bravo', overrides: Partial<AgentTileEntry> = {})
     createdAt: null,
     lastInteractedAt: null,
     ...overrides,
-  } as AgentTileEntry;
+  } as AgentEntry;
 }
 
-function fakeCanvas(entries: AgentTileEntry[]): CanvasStore {
+function fakeRoster(entries: AgentEntry[]): AgentRosterStore {
   const insights = new Map<string, Record<string, unknown>>();
   return {
-    agentEntries: entries,
-    visibleAgentEntries: entries,
+    entries,
+    entry: (conversationId: string) =>
+      entries.find((candidate) => candidate.conversationId === conversationId),
+    nextWaitingAgent: () => entries.find((candidate) => candidate.status === 'awaiting-input'),
     attentionEntries: [],
-    browserEntries: [],
-    visibleBrowserEntries: [],
     projectOptions: [{ id: 'proj', name: 'demo' }],
-    projectFilter: null,
-    layoutSettings: { groupPlanAgents: false, speakLayoutConfirmations: false },
-    regionEntries: [],
-    layoutWindows: [],
-    selection: [],
-    lastChange: null,
-    focusedTileId: null,
-    focusedRegionId: null,
-    multiCanvas: false,
-    stageActive: false,
-    currentRegion: () => null,
-    previousRegionId: null,
-    newestRegionId: null,
-    visibleTileIds: () => entries.map((entry) => entry.tileId),
-    location: { kind: 'board', regionScope: null },
-    noteDrop: null,
     insights,
     spokenName: (conversationId: string) => NAMES[conversationId] ?? conversationId,
     formerNamesOf: () => [],
-    isOffBoard: () => false,
     waitingSince: () => undefined,
-    regionOf: () => null,
-    windowName: (id: string) => id,
-    entryForTile: (tileId: string) => entries.find((entry) => entry.tileId === tileId),
     insight: (conversationId: string) => insights.get(conversationId),
     setInsight: (conversationId: string, insight: Record<string, unknown>) =>
       insights.set(conversationId, { ...insights.get(conversationId), ...insight }),
-    browserForTask: () => undefined,
-  } as unknown as CanvasStore;
+  } as unknown as AgentRosterStore;
 }
 
 type FakeVoice = ConductorVoicePort & {
@@ -226,20 +208,20 @@ function turn(content: unknown[], stopReason: string) {
 }
 
 function setup(
-  entries: AgentTileEntry[] = [agent('atlas'), agent('bravo')],
+  entries: AgentEntry[] = [agent('atlas'), agent('bravo')],
   settings: Partial<ConductorStatus['settings']> = {}
 ) {
   const speech = voice();
-  const canvas = fakeCanvas(entries);
-  const store = new ConductorStore(canvas, speech);
+  const roster = fakeRoster(entries);
+  const store = new ConductorStore(roster, speech);
   mocks.status = status(settings);
   store.status = status(settings);
   store.activate();
   return {
     store,
     speech,
-    canvas,
-    announce: (batch: AgentTileEntry[]) => store['announceBatch'](batch),
+    roster,
+    announce: (batch: AgentEntry[]) => store['announceBatch'](batch),
   };
 }
 
@@ -254,11 +236,23 @@ function lastUserText(call: number): string {
   return typeof content === 'string' ? content : JSON.stringify(content);
 }
 
+/** Puts an agent's chat in front: its task view, with its chat the active tab. */
+function focusChat(name: 'atlas' | 'bravo'): void {
+  seedWorkbenchView(() => ({
+    kind: 'task',
+    projectId: 'proj',
+    taskId: `task-${name}`,
+    activeChatId: `conv-${name}`,
+    visibleChatIds: [`conv-${name}`],
+  }));
+}
+
 beforeEach(() => {
   vi.clearAllMocks();
   vi.useFakeTimers();
   mocks.readAgentOutput.mockResolvedValue('(terminal)');
   setCallFocus(null);
+  seedWorkbenchView(() => ({ kind: 'other', viewId: 'none' }));
 });
 
 afterEach(() => {
@@ -268,7 +262,7 @@ afterEach(() => {
 describe('calls', () => {
   it('delivers each agent as its own call instead of one batched announcement', async () => {
     const [atlas, bravo] = [agent('atlas'), agent('bravo')];
-    const { store, speech, canvas, announce } = setup([atlas, bravo]);
+    const { store, speech, roster, announce } = setup([atlas, bravo]);
 
     await announce([atlas, bravo]);
 
@@ -276,7 +270,7 @@ describe('calls', () => {
     expect(speech.spoken).toHaveLength(1);
     expect(store.calls.current?.call.agentName).toBe('Atlas');
     expect(store.calls.waiting.map((call) => call.agentName)).toEqual(['Bravo']);
-    expect(canvas.insight('conv-atlas')).toMatchObject({ onLine: true });
+    expect(roster.insight('conv-atlas')).toMatchObject({ onLine: true });
     expect(store.reply).toBe(speech.spoken[0]?.text);
     store.dispose();
   });
@@ -300,7 +294,7 @@ describe('calls', () => {
     expect(store.calls.current?.state).toBe('on-line');
 
     // Nothing is focused, so without the call "it" would mean nobody.
-    expect(focusedConversationId(store['canvas'])).toBeNull();
+    expect(focusedConversationId(store['roster'])).toBeNull();
     const id = crypto.randomUUID();
     speech.capture({ type: 'start', interactionId: id, origin: 'user' });
     expect(store.calls.pickedUp?.agentName).toBe('Atlas');
@@ -318,7 +312,7 @@ describe('calls', () => {
     expect(mocks.sendToAgent.mock.calls[0]?.[1]).toBe('fix the lint error too');
     // The exchange is over: the call is released and "it" is the window in front again.
     expect(store.calls.pickedUp).toBeNull();
-    expect(focusedConversationId(store['canvas'])).toBeNull();
+    expect(focusedConversationId(store['roster'])).toBeNull();
     store.dispose();
   });
 
@@ -647,22 +641,22 @@ describe('a yes to something an agent suggested', () => {
   });
 
   it('asks before a tool that would otherwise act without asking', async () => {
-    const { store, canvas } = setup();
-    const addNote = vi.fn();
-    (canvas as unknown as { addNote: typeof addNote }).addNote = addNote;
+    const { store, roster } = setup();
+    const setSpokenName = vi.fn();
+    (roster as unknown as { setSpokenName: typeof setSpokenName }).setSpokenName = setSpokenName;
     store['history'] = [...eventHistory];
     mocks.runTurn
-      .mockResolvedValueOnce(toolUse('add_note', { text: 'merge Atlas' }))
+      .mockResolvedValueOnce(toolUse('rename_agent', { agent: 'Atlas', name: 'Merge' }))
       .mockResolvedValueOnce(text('Okay.'));
 
     const done = store.handleUtterance('yes', 'typed');
     await settle();
     expect(store.pending?.kind).toBe('confirm');
-    expect(store.pending?.label).toContain('merge Atlas');
-    expect(addNote).not.toHaveBeenCalled();
+    expect(store.pending?.label).toContain('Rename Atlas to Merge');
+    expect(setSpokenName).not.toHaveBeenCalled();
     store.cancelPending();
     await done;
-    expect(addNote).not.toHaveBeenCalled();
+    expect(setSpokenName).not.toHaveBeenCalled();
     store.dispose();
   });
 
@@ -1146,8 +1140,8 @@ describe('dictation', () => {
 
   it('goes to the caller after a pick-up even while a turn is running', async () => {
     const [atlas, bravo] = [agent('atlas'), agent('bravo')];
-    const { store, speech, canvas, announce } = setup([atlas, bravo]);
-    (canvas as { focusedTileId: string | null }).focusedTileId = 'tile-bravo';
+    const { store, speech, roster, announce } = setup([atlas, bravo]);
+    focusChat('bravo');
     await announce([atlas]);
     await speech.endSpeech();
     const answer = slowTurn();
@@ -1163,7 +1157,7 @@ describe('dictation', () => {
     expect(mocks.sendToAgent).toHaveBeenCalledTimes(1);
     expect(mocks.sendToAgent.mock.calls[0]?.[0]).toMatchObject({ conversationId: 'conv-atlas' });
     // The running turn still means the window in front by "it".
-    expect(focusedConversationId(canvas)).toBe('conv-bravo');
+    expect(focusedConversationId(roster)).toBe('conv-bravo');
     expect(store.calls.current).toBeNull();
     answer(text('ok'));
     await done;
@@ -1172,8 +1166,8 @@ describe('dictation', () => {
 
   it('is sent with "send it" in the caller it was typed into, not the window in front', async () => {
     const [atlas, bravo] = [agent('atlas'), agent('bravo')];
-    const { store, speech, canvas, announce } = setup([atlas, bravo]);
-    (canvas as { focusedTileId: string | null }).focusedTileId = 'tile-bravo';
+    const { store, speech, announce } = setup([atlas, bravo]);
+    focusChat('bravo');
     await announce([atlas]);
     await speech.endSpeech();
     await store.dictate('yes go ahead and push', capture(speech));
@@ -1198,8 +1192,8 @@ describe('dictation', () => {
       status: 'awaiting-input',
       notificationType: 'permission_prompt',
     });
-    const { store, canvas } = setup([bravo], { calls: 'off' });
-    (canvas as { focusedTileId: string | null }).focusedTileId = 'tile-bravo';
+    const { store } = setup([bravo], { calls: 'off' });
+    focusChat('bravo');
     await store.handleUtterance('send it', 'typed');
     expect(mocks.submitAgentInput).not.toHaveBeenCalled();
     expect(store.reply).toContain('permission prompt');
@@ -1237,8 +1231,8 @@ describe('a pick-up does not outlive its words', () => {
 
   it('hands the call to a second sentence said while the first still waits its turn', async () => {
     const [atlas, bravo] = [agent('atlas'), agent('bravo')];
-    const { store, speech, canvas, announce } = setup([atlas, bravo]);
-    (canvas as { focusedTileId: string | null }).focusedTileId = 'tile-bravo';
+    const { store, speech, announce } = setup([atlas, bravo]);
+    focusChat('bravo');
     await announce([atlas]);
     await speech.endSpeech();
     const answer = slowTurn();
@@ -1265,8 +1259,8 @@ describe('a pick-up does not outlive its words', () => {
 
   it('puts a call picked up for typing back when nothing was typed', async () => {
     const [atlas, bravo] = [agent('atlas'), agent('bravo')];
-    const { store, speech, canvas, announce } = setup([atlas, bravo]);
-    (canvas as { focusedTileId: string | null }).focusedTileId = 'tile-bravo';
+    const { store, speech, announce } = setup([atlas, bravo]);
+    focusChat('bravo');
     await announce([atlas]);
     await speech.endSpeech();
     expect(store.pickUpCall()).toBe(true);
@@ -1285,8 +1279,8 @@ describe('a pick-up does not outlive its words', () => {
 
   it('does not lend its caller to the words that waited behind it', async () => {
     const [atlas, bravo] = [agent('atlas'), agent('bravo')];
-    const { store, speech, canvas, announce } = setup([atlas, bravo]);
-    (canvas as { focusedTileId: string | null }).focusedTileId = 'tile-bravo';
+    const { store, speech, announce } = setup([atlas, bravo]);
+    focusChat('bravo');
     await announce([atlas]);
     await speech.endSpeech();
 
@@ -1573,7 +1567,7 @@ describe('steering calls', () => {
   });
 });
 
-describe('an agent that leaves the canvas', () => {
+describe('an agent that leaves the roster', () => {
   it('takes its calls with it, the one on the line included', async () => {
     const entries = observable.array([agent('atlas'), agent('bravo')], { deep: false });
     const { store, speech, announce } = setup(entries);
@@ -1631,8 +1625,8 @@ describe('stop, the way it is said', () => {
       'hang on',
     ]) {
       vi.clearAllMocks();
-      const { store, canvas } = setup(undefined, { calls: 'off' });
-      (canvas as { focusedTileId: string | null }).focusedTileId = 'tile-bravo';
+      const { store } = setup(undefined, { calls: 'off' });
+      focusChat('bravo');
       stopThenSend();
       const done = store.handleUtterance('stop Atlas and have Bravo take over', 'typed');
       await settle();
@@ -1797,8 +1791,8 @@ describe('a reply to something Maestro only announced', () => {
 describe('words after a pick-up never reach the window in front', () => {
   it('releases the call when the conductor became busy under the words that answered it', async () => {
     const [atlas, bravo] = [agent('atlas'), agent('bravo', { status: 'working' })];
-    const { store, speech, canvas, announce } = setup([atlas, bravo]);
-    (canvas as { focusedTileId: string | null }).focusedTileId = 'tile-bravo';
+    const { store, speech, roster, announce } = setup([atlas, bravo]);
+    focusChat('bravo');
     await announce([atlas]);
     await speech.endSpeech();
 
@@ -1822,7 +1816,7 @@ describe('words after a pick-up never reach the window in front', () => {
     // The words wait their turn and keep their call; "it" is not Atlas for anyone else.
     expect(store['queued']?.text).toBe('fix the lint error too');
     expect(store['pickup']?.call.agentName).toBe('Atlas');
-    expect(focusedConversationId(canvas)).toBe('conv-bravo');
+    expect(focusedConversationId(roster)).toBe('conv-bravo');
 
     mocks.runTurn.mockResolvedValue(text('ok'));
     answer(text('I will ask the developer.'));
@@ -1833,14 +1827,14 @@ describe('words after a pick-up never reach the window in front', () => {
     await vi.advanceTimersByTimeAsync(60 * 60_000);
     await settle();
     expect(store.calls.pickedUp).toBeNull();
-    expect(focusedConversationId(canvas)).toBe('conv-bravo');
+    expect(focusedConversationId(roster)).toBe('conv-bravo');
     store.dispose();
   });
 
   it('types dictation into the window in front while a turn answers a call', async () => {
     const [atlas, bravo] = [agent('atlas'), agent('bravo')];
-    const { store, speech, canvas, announce } = setup([atlas, bravo]);
-    (canvas as { focusedTileId: string | null }).focusedTileId = 'tile-bravo';
+    const { store, speech, roster, announce } = setup([atlas, bravo]);
+    focusChat('bravo');
     await announce([atlas]);
     await speech.endSpeech();
     const answer = slowTurn();
@@ -1850,7 +1844,7 @@ describe('words after a pick-up never reach the window in front', () => {
       capture(speech)
     );
     await settle();
-    expect(focusedConversationId(canvas)).toBe('conv-atlas');
+    expect(focusedConversationId(roster)).toBe('conv-atlas');
 
     // This dictation picked up no call: it is for what the developer is looking at.
     await store.dictate('note for later', capture(speech));
@@ -1862,8 +1856,8 @@ describe('words after a pick-up never reach the window in front', () => {
 
   it('sends nothing to the window in front when the caller left mid-sentence', async () => {
     const entries = observable.array([agent('atlas'), agent('bravo')], { deep: false });
-    const { store, speech, canvas, announce } = setup(entries);
-    (canvas as { focusedTileId: string | null }).focusedTileId = 'tile-bravo';
+    const { store, speech, announce } = setup(entries);
+    focusChat('bravo');
     await announce([entries[0]!]);
     await speech.endSpeech();
     const id = crypto.randomUUID();
@@ -1882,8 +1876,8 @@ describe('words after a pick-up never reach the window in front', () => {
 
   it('keeps a call picked up for typing when a sound opens the microphone by itself', async () => {
     const [atlas, bravo] = [agent('atlas'), agent('bravo')];
-    const { store, speech, canvas, announce } = setup([atlas, bravo]);
-    (canvas as { focusedTileId: string | null }).focusedTileId = 'tile-bravo';
+    const { store, speech, announce } = setup([atlas, bravo]);
+    focusChat('bravo');
     await announce([atlas]);
     await speech.endSpeech();
     expect(store.pickUpCall()).toBe(true);
@@ -1916,14 +1910,14 @@ describe('words after a pick-up never reach the window in front', () => {
 
   it('sends dictation with "send it" in the window in front once the developer moved there', async () => {
     const [atlas, bravo] = [agent('atlas'), agent('bravo')];
-    const { store, speech, canvas, announce } = setup([atlas, bravo]);
+    const { store, speech, announce } = setup([atlas, bravo]);
     await announce([atlas]);
     await speech.endSpeech();
     await store.dictate('yes go ahead and push', capture(speech));
     expect(mocks.sendToAgent.mock.calls[0]?.[0]).toMatchObject({ conversationId: 'conv-atlas' });
 
     // They click Bravo's window and go on there.
-    (canvas as { focusedTileId: string | null }).focusedTileId = 'tile-bravo';
+    focusChat('bravo');
     await store.handleUtterance('send it', 'voice', capture(speech));
     expect(mocks.submitAgentInput.mock.calls[0]?.[0]).toMatchObject({
       conversationId: 'conv-bravo',
@@ -1961,8 +1955,8 @@ describe('calls that waited', () => {
 
   it('come through when the dictation they waited behind ends', async () => {
     const [atlas, bravo] = [agent('atlas'), agent('bravo', { status: 'working' })];
-    const { store, speech, canvas, announce } = setup([atlas, bravo]);
-    (canvas as { focusedTileId: string | null }).focusedTileId = 'tile-bravo';
+    const { store, speech, announce } = setup([atlas, bravo]);
+    focusChat('bravo');
     const id = crypto.randomUUID();
     speech.capture({ type: 'start', interactionId: id, origin: 'user' });
     await announce([atlas]);
@@ -1995,5 +1989,53 @@ describe('calls that waited', () => {
     await settle();
     expect(store.calls.current?.call.agentName).toBe('Atlas');
     store.dispose();
+  });
+});
+
+describe('taking the developer to an agent', () => {
+  it('opens the agent named in "focus" in its task view', async () => {
+    const { store } = setup([agent('atlas'), agent('bravo')], { calls: 'off' });
+    await store.handleUtterance('focus Bravo', 'typed');
+    await settle();
+    expect(mocks.openAgentInTaskView).toHaveBeenCalledTimes(1);
+    expect(mocks.openAgentInTaskView).toHaveBeenCalledWith(
+      expect.objectContaining({ conversationId: 'conv-bravo', taskId: 'task-bravo' })
+    );
+    expect(mocks.runTurn).not.toHaveBeenCalled();
+    store.dispose();
+  });
+
+  it('opens the agent focus_agent names in its task view', async () => {
+    const { store } = setup([agent('atlas'), agent('bravo')], { calls: 'off' });
+    mocks.runTurn
+      .mockResolvedValueOnce(toolUse('focus_agent', { agent: 'Atlas' }))
+      .mockResolvedValueOnce(text('There it is.'));
+    await store.handleUtterance('I want to watch the one fixing the tests', 'typed');
+    await settle();
+    expect(mocks.openAgentInTaskView).toHaveBeenCalledTimes(1);
+    expect(mocks.openAgentInTaskView).toHaveBeenCalledWith(
+      expect.objectContaining({ conversationId: 'conv-atlas', taskId: 'task-atlas' })
+    );
+    store.dispose();
+  });
+
+  it('opens the agent that waits on the developer for "next", and says so when nobody does', async () => {
+    const waiting = agent('bravo', { status: 'awaiting-input' });
+    const { store } = setup([agent('atlas'), waiting], { calls: 'off' });
+    await store.handleUtterance('next', 'typed');
+    await settle();
+    expect(mocks.openAgentInTaskView).toHaveBeenCalledWith(
+      expect.objectContaining({ conversationId: 'conv-bravo' })
+    );
+    expect(store.reply).toContain('Bravo');
+    store.dispose();
+
+    mocks.openAgentInTaskView.mockClear();
+    const idle = setup([agent('atlas')], { calls: 'off' });
+    await idle.store.handleUtterance('next', 'typed');
+    await settle();
+    expect(mocks.openAgentInTaskView).not.toHaveBeenCalled();
+    expect(idle.store.reply).toBe('Nobody needs you right now.');
+    idle.store.dispose();
   });
 });

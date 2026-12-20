@@ -626,17 +626,6 @@ function createTuiAgentsConnector(
         logBinding = null;
       };
     },
-    async mirror(terminal: Terminal) {
-      const runtime = await client();
-      // Its own replica of the output log: the retained snapshot replays, then it follows live.
-      const binding = new ReplicaLog(runtime.tui.output.handle({ conversationId }), {
-        store: createXtermLogSink(terminal, { label: `conversation ${conversationId} (mirror)` }),
-      });
-      await binding.ready;
-      return () => {
-        void binding.dispose();
-      };
-    },
     sendInput(data: string) {
       const sentGeneration = generation();
       const owner = clientConnectionGeneration();
@@ -850,7 +839,7 @@ export class ConversationStore {
 /**
  * Brings an observable set to `next` without touching unchanged members. Session lists republish on
  * every activity tick (e.g. each keystroke's `lastInputAt`); clearing and refilling would notify
- * every observer — canvas tiles, panels, terminals — even though membership rarely changes.
+ * every observer — panels, terminals, the agent roster — even though membership rarely changes.
  */
 function reconcileSet(target: Set<string>, next: ReadonlySet<string>): void {
   for (const id of [...target]) {

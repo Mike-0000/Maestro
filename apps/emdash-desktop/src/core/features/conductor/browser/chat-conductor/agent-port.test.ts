@@ -1,8 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type {
-  AgentTileEntry,
-  CanvasStore,
-} from '@core/features/canvas/api/browser/stores/canvas-store';
+  AgentEntry,
+  AgentRosterStore,
+} from '@core/features/agent-roster/api/browser/stores/agent-roster-store';
 import type {
   OmpSessionTranscript,
   OmpTranscriptMessage,
@@ -35,8 +35,8 @@ vi.mock('@core/features/tasks/api/browser/task-state/task-selectors', () => ({
   getTaskManagerStore: () => undefined,
 }));
 vi.mock('../roster', () => ({
-  entryForConversation: (canvas: CanvasStore, chatId: string) =>
-    canvas.agentEntries.find((entry) => entry.conversationId === chatId),
+  entryForConversation: (roster: AgentRosterStore, chatId: string) =>
+    roster.entries.find((entry) => entry.conversationId === chatId),
   installedProviders: async () => [],
 }));
 vi.mock('../agent-io', () => ({
@@ -61,9 +61,8 @@ const reply = (id: string, text: string, at: number): OmpTranscriptMessage => ({
   id,
 });
 
-function entryFor(overrides: Partial<AgentTileEntry> = {}): AgentTileEntry {
+function entryFor(overrides: Partial<AgentEntry> = {}): AgentEntry {
   return {
-    tileId: 't',
     conversationId: 'sparrow',
     taskId: 'task',
     projectId: 'project',
@@ -85,11 +84,17 @@ function entryFor(overrides: Partial<AgentTileEntry> = {}): AgentTileEntry {
     createdAt: '2026-12-14T00:00:00.000Z',
     lastInteractedAt: null,
     ...overrides,
-  } as AgentTileEntry;
+  } as AgentEntry;
 }
 
-function portFor(entry: AgentTileEntry) {
-  return createTaskAgentPort({ agentEntries: [entry] } as unknown as CanvasStore, entry.taskId);
+function portFor(entry: AgentEntry) {
+  return createTaskAgentPort(
+    {
+      entries: [entry],
+      entry: (id: string) => (id === entry.conversationId ? entry : undefined),
+    } as unknown as AgentRosterStore,
+    entry.taskId
+  );
 }
 
 function transcript(messages: OmpTranscriptMessage[], truncated = false): OmpSessionTranscript {

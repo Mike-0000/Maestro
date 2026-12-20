@@ -1,5 +1,5 @@
 import { toast } from '@emdash/ui/react/primitives';
-import { getCanvasStore } from '@core/features/canvas/contributions/browser/app-stores';
+import { getAgentRosterStore } from '@core/features/agent-roster/contributions/browser/app-stores';
 import { log } from '@core/primitives/logging/browser/logger';
 import type { MarkdownShowAck, MarkdownShowRequest } from '../contract';
 import { placementMessage } from '../placement';
@@ -52,20 +52,12 @@ export class MarkdownShowBridge {
 export async function handleShowRequest(request: MarkdownShowRequest): Promise<MarkdownShowAck> {
   const { doc, conversationId } = request;
   try {
-    if (request.present) return await present(request);
-    toast(`${getCanvasStore().spokenName(conversationId)} has a file for you`, {
-      id: `markdown-offer:${doc.workspaceId}:${doc.path}`,
-      description: doc.title,
-      duration: OFFER_TOAST_MS,
-      action: {
-        label: 'Open',
-        onClick: () => {
-          void present(request).then((ack) => {
-            if (ack.outcome === 'failed') toast.error(`Could not open ${doc.title}`);
-          });
-        },
-      },
-    });
+    if (request.present) return await present(request, false);
+    offer(
+      request,
+      `${getAgentRosterStore().spokenName(conversationId)} has a file for you`,
+      'Open'
+    );
     return {
       outcome: 'offered',
       message: `${doc.title} is offered to the developer in Maestro; they have not opened it. Call again with present: true only if they asked to see it now.`,
@@ -76,9 +68,35 @@ export async function handleShowRequest(request: MarkdownShowRequest): Promise<M
   }
 }
 
-async function present(request: MarkdownShowRequest): Promise<MarkdownShowAck> {
+/** A toast whose button brings the file, and its task view, in front of the developer. */
+function offer(request: MarkdownShowRequest, title: string, label: string): void {
+  const { doc } = request;
+  toast(title, {
+    id: `markdown-offer:${doc.workspaceId}:${doc.path}`,
+    description: doc.title,
+    duration: OFFER_TOAST_MS,
+    action: {
+      label,
+      onClick: () => {
+        void present(request, true).then((ack) => {
+          if (ack.outcome === 'failed') toast.error(`Could not open ${doc.title}`);
+        });
+      },
+    },
+  });
+}
+
+/**
+ * Opens the file in its own agent's window. `reveal` is whether the developer asked for it: an
+ * agent presenting a file while the developer watches another task leaves it waiting in its own
+ * task view and says so in a toast, rather than taking the developer there.
+ */
+async function present(request: MarkdownShowRequest, reveal: boolean): Promise<MarkdownShowAck> {
   const { doc, conversationId } = request;
-  const result = await openMarkdownDoc(doc, { conversationId });
+  const result = await openMarkdownDoc(doc, { reveal });
+  if (result.opened && result.placement.elsewhere) {
+    offer(request, `${getAgentRosterStore().spokenName(conversationId)} presented a file`, 'Show');
+  }
   return result.opened
     ? { outcome: 'opened', message: placementMessage(doc.title, result.placement) }
     : {

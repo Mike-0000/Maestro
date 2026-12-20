@@ -21,6 +21,15 @@ vi.mock('@core/primitives/workbench-shell/browser/tabs/pane-context', () => ({
   }),
 }));
 
+vi.mock('@core/features/browser/contributions/browser/app-stores', () => ({
+  getTaskAppBrowsers: () => ({
+    leases: new Map(),
+    activity: new Map(),
+    isLeased: () => false,
+    stopLease: vi.fn(),
+  }),
+}));
+
 vi.mock('@core/features/browser/api/browser/client', () => ({
   getBrowserClient: async () => browserRpc,
 }));

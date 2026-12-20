@@ -11,6 +11,12 @@ this text, and what is unverified. Nothing here has been run against the Realtim
 This is the second version. An independent review of the first found five blocking safety defects;
 the last section lists what it changed.
 
+> **The canvas was removed (2026-12).** Each agent now lives in its own task view; there are no
+> tiles, regions, desks, stages or sticky notes, and the conductor tools `show_all`, `add_note`,
+> `close_agent`, `reopen_agent`, `describe_canvas`, `arrange_canvas`, `canvas_view`,
+> `filter_canvas` and `canvas_desks` (and `spawn_agent`'s `desk`) are gone. Where this text
+> says "tile" or "window", read "agent" or "the agent's task view".
+
 > **Superseded on 2026-10-10.** The developer's intent was the opposite of this note's
 > recommendation: while the realtime line is on, its model is the conductor and calls the
 > conductor's tools itself (shape A below), with the text model only as the fallback. The gates
@@ -68,7 +74,7 @@ Measures, computable from the existing trace plus two new events:
 | Announcement to the start of your next spoken command | 6 to 104 s, median about 32 s (6 cases within two minutes) |
 | That command: speaking, then until the action starts | median 21 s, then median 6.1 s |
 | Completions with no spoken follow-up for 30 minutes or more | 4 of 11 (keyboard follow-ups are not in the trace) |
-| Agent wait time (stopped, waiting for you) | Tracked per agent in the canvas today; not logged |
+| Agent wait time (stopped, waiting for you) | Tracked per agent in the agent roster today; not logged |
 | Spoken exchanges per hour; cancelled countdowns; dollars per hour | New |
 
 The baseline is one afternoon. It shows the size of the gap; it does not prove the gap will close,
@@ -80,8 +86,8 @@ Timings are targets, not measurements. *(tap)* is one press of the talk key.
 
 **A. Answering a call.**
 
-> **Maestro:** "Atlas finished. Tests pass, but it skipped the lint error in the canvas store."
-> *(Atlas's tile is highlighted; the HUD shows "Atlas is on the line")*
+> **Maestro:** "Atlas finished. Tests pass, but it skipped the lint error in the conductor store."
+> *(the HUD shows "Atlas is on the line")*
 > **You:** *(tap)* "Fix the lint error too, and leave the tests alone."
 > **System voice:** "To Atlas, eleven words: fix the lint error too…" *(countdown)* "Sent."
 
@@ -225,7 +231,7 @@ become one value computed once.
   source is `named`, `call`, or `visual`. Precedence: a name you said, then the call you picked
   up, then what is on screen (today's rules).
 - **It is threaded through** `parseCommand`, `runGrammar`, `resolveEntry`, `routerInput` and
-  `runTool`. Nothing reads focus from the canvas mid-turn.
+  `runTool`. Nothing reads focus from the screen mid-turn.
 - **Only code and you can set it.** The queue chooses the caller; you choose by name or by click.
   The Voice has no tool that moves focus, the camera, or Jev's memory of who was last addressed.
 - **Jev learns a `replying_to` field**, with new eval cases, so its "it" and the grammar's agree.
@@ -268,8 +274,8 @@ Two speed-ups, to be decided by measurement:
   `gateCompletions`). The queue delivers them one at a time, most urgent first by Jev's triage, so
   a pick-up is never ambiguous. Completions, agent requests, permission prompts and attention
   notices all enter it.
-- **A highlight, not focus.** Code highlights the caller's tile. The highlight is new and does not
-  change `focusedConversationId`.
+- **Not focus.** A call does not change `focusedConversationId` and never opens the caller's task
+  view by itself.
 - **On the line for a few seconds.** A call can be picked up from when it starts until about 6 s
   after Maestro stops speaking, or until you dismiss it. After that the key means what it means
   today, and the read-back always names the target.
@@ -338,7 +344,7 @@ Echo:
   `spawn_agent` `tool-start` carries `askedWords` and `writtenWords`: a message much longer than
   what was said holds things the developer did not say.
 - **Tools**, read-only: `read_agent`, `agent_details`, `recent_activity`, `find_conversations`,
-  `describe_canvas`, and later `investigate`. They run in a separate read executor, not
+  and later `investigate`. They run in a separate read executor, not
   `executeTool`, which records who was last addressed.
 - **`hand_off`**, with no content. Code takes your latest turn only, sends it back through the
   arbiter as a command, and marks the conductor turn tainted, so its actions ask for a yes.

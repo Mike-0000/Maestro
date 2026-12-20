@@ -58,7 +58,7 @@ them**:
 - how the brief is organized, which terms it treats as the subject, and what it calls the task;
 - whether to ask the developer a question first.
 
-A misread term ("the desk", "Jev", "the mirror", "Chorus") makes each of those wrong in a way the
+A misread term ("the HUD", "Jev", "the mirror", "Chorus") makes each of those wrong in a way the
 verbatim attachment cannot fix. That is the gap this note is about.
 
 ### The scout is already built
@@ -140,7 +140,7 @@ idea, and it is the one part of option 1 this note recommends against for the vo
 
 The developer's underlying want, an agent that can look anywhere on the computer, is real and
 already served by the normal path: "start a Claude Code agent and have it find out where my old
-deploy scripts are" spawns a visible tile, under the permission mode the developer chose for
+deploy scripts are" spawns a visible agent, under the permission mode the developer chose for
 Claude Code agents (`autoApprove`, or bypass if they set it), in a terminal they can watch and
 interrupt. Its answer comes back through the completion report. That is the right home for
 full-permission exploration; the voice turn's inline lookup is not.
@@ -182,7 +182,7 @@ The text loop allows 8 round trips per utterance (`MAX_TOOL_ITERATIONS`, `conduc
 so a three-step exploration uses almost half of them before the conductor does anything.
 
 **Reliability.** Exact for facts ("this word appears in these 6 files"), weak for judgement
-("what does the developer mean by the desk"). A voice model reading raw code is worse at that than
+("what does the developer mean by the HUD"). A voice model reading raw code is worse at that than
 a coding agent built for it, and the realtime models are tuned for speech, not code reading.
 
 **Security.** Strong containment, because Maestro writes the tools: one root, read-only, deny
@@ -200,11 +200,11 @@ cover exactly as it covers scout answers.
 | --- | --- | --- |
 | **Facts tool plus scout** (recommended) | A fast native `find_in_project` for "where does this term live", and the scout for "what does it mean / how does it work" | Each does what it is best at; the conductor picks by the question |
 | **Lean on the receiving agent** | Already true: the brief carries the verbatim words. Add one line to the brief: "terms you do not recognise are this project's own; find them in the code first" | Free and worth doing anyway, but it does not fix the conductor's own routing and splitting decisions |
-| **A project glossary in context** | Give the conductor a short term list per project: names from the project's `AGENTS.md`/`CLAUDE.md` headings, top-level folder and package names, and the developer's own definitions saved through standing instructions ("when I say the desk I mean Canvas Pro desks") | Cheap, instant, no lookup at all for terms it knows. Must be small (it is in every turn's prefix) and is only as good as its source |
+| **A project glossary in context** | Give the conductor a short term list per project: names from the project's `AGENTS.md`/`CLAUDE.md` headings, top-level folder and package names, and the developer's own definitions saved through standing instructions ("when I say the HUD I mean the conductor's floating panel") | Cheap, instant, no lookup at all for terms it knows. Must be small (it is in every turn's prefix) and is only as good as its source |
 | **Headless ACP session** | Run the scout as a chat session through the ACP runtime instead of `claude -p` | The earlier study's stage 2: needed for long or visible investigations and remote hosts. More plumbing, no better for a 10-second lookup |
 | **Claude Agent SDK in process** | The same agent loop as a library | Adds a dependency for what `claude -p` already gives; no gain |
 | **Our own agent loop on a small model** | The native tools from option 2, driven by Haiku instead of the conductor model | Keeps the conductor's context small and works on every host, but rebuilds an agent harness. Worth it only if the CLI path proves unreliable |
-| **Ask the developer** | When a term is unknown and no lookup helps, ask "by the desk, do you mean Canvas Pro desks?" | Always the fallback; the model already may ask |
+| **Ask the developer** | When a term is unknown and no lookup helps, ask "by the HUD, do you mean the conductor's floating panel?" | Always the fallback; the model already may ask |
 
 ## 3. Side by side
 

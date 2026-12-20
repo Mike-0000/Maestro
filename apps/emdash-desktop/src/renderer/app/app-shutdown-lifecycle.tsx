@@ -1,6 +1,6 @@
 import { Spinner, toast } from '@emdash/ui/react/primitives';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { getCanvasStore } from '@core/features/canvas/contributions/browser/app-stores';
+import { getAgentRosterStore } from '@core/features/agent-roster/contributions/browser/app-stores';
 import { openFileStore } from '@core/features/editor/api/browser/open-file-store/open-file-store';
 import { useOpenModal } from '@core/manifests/browser/modal-api';
 import type { ActiveSessionSummary } from '@core/primitives/desktop-host/api/host-contract';
@@ -163,14 +163,14 @@ function ShutdownOverlay() {
 
 /** Names the running agents so the user knows exactly what quitting interrupts. */
 function describeRunningAgents(): string {
-  const canvas = getCanvasStore();
-  const running = canvas.agentEntries.filter((entry) => entry.sessionActive);
+  const roster = getAgentRosterStore();
+  const running = roster.entries.filter((entry) => entry.sessionActive);
   if (running.length === 0) return '';
   const names = running
     .slice(0, 6)
-    .map((entry) => `${canvas.spokenName(entry.conversationId)} (${entry.taskName})`);
+    .map((entry) => `${roster.spokenName(entry.conversationId)} (${entry.taskName})`);
   const more = running.length > 6 ? ` and ${running.length - 6} more` : '';
-  return ` Running: ${names.join(', ')}${more}. You can resume them from the canvas after restarting.`;
+  return ` Running: ${names.join(', ')}${more}. You can resume them from their tasks after restarting.`;
 }
 
 function describeShutdownImpact(summary: ActiveSessionSummary): string {

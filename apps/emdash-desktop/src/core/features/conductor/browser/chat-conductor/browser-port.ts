@@ -1,6 +1,6 @@
+import type { AgentRosterStore } from '@core/features/agent-roster/api/browser/stores/agent-roster-store';
 import { browserSessionStore } from '@core/features/browser/api/browser/browser-session-store';
-import type { CanvasStore } from '@core/features/canvas/api/browser/stores/canvas-store';
-import { getCanvasBrowserHost } from '@core/features/canvas/contributions/browser/app-stores';
+import { getTaskAppBrowsers } from '@core/features/browser/contributions/browser/app-stores';
 import { getTaskComposition } from '@core/features/workbench/api/browser/task-composition-selectors';
 import type { TaskBrowser, TaskBrowserPort } from './session';
 
@@ -14,9 +14,9 @@ type BrowserTab = { browserId: string; tabId: string; paneId: string };
  * from the task, in the developer's own browser profile. Where a URL may go is decided before any
  * of this is called (see `decideBrowserUrl`).
  */
-export function createTaskBrowserPort(canvas: CanvasStore, taskId: string): TaskBrowserPort {
+export function createTaskBrowserPort(roster: AgentRosterStore, taskId: string): TaskBrowserPort {
   const identity = () => {
-    const entry = canvas.agentEntries.find((candidate) => candidate.taskId === taskId);
+    const entry = roster.entries.find((candidate) => candidate.taskId === taskId);
     return entry ? { projectId: entry.projectId, workspaceId: entry.workspaceId, taskId } : null;
   };
   /** The task with its workspace, for its dev servers; null while it has none. */
@@ -87,7 +87,7 @@ export function createTaskBrowserPort(canvas: CanvasStore, taskId: string): Task
     devServerOrigins() {
       const task = workspace();
       if (!task) return [];
-      return getCanvasBrowserHost()
+      return getTaskAppBrowsers()
         .devServerUrls(task)
         .flatMap((url) => {
           try {
@@ -98,6 +98,6 @@ export function createTaskBrowserPort(canvas: CanvasStore, taskId: string): Task
         });
     },
 
-    publicWebEnabled: () => getCanvasBrowserHost().conductorPublicWebEnabled(),
+    publicWebEnabled: () => getTaskAppBrowsers().conductorPublicWebEnabled(),
   };
 }

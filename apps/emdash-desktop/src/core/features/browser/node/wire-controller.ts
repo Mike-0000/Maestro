@@ -6,7 +6,7 @@ import type {
   BrowserAutomationError,
   BrowserConsoleEntry,
   BrowserDataClearKind,
-  BrowserImage,
+  BrowserSurfaceKind,
   BrowserObservation,
   BrowserObserveInput,
   BrowsingDataKind,
@@ -42,7 +42,7 @@ export type BrowserOperations = {
     control: 'user' | 'agents';
     origins?: string[];
     publicOrigins?: string[];
-    surface?: 'canvas' | 'task-view';
+    surface?: BrowserSurfaceKind;
   }): Result<void, BrowserAutomationError>;
   stopLease(browserId: string): BrowserActionResult;
   forgetControl(browserId: string): BrowserActionResult;
@@ -51,7 +51,6 @@ export type BrowserOperations = {
     browserId: string | null;
     denial?: 'disabled' | 'declined' | 'consent-pending';
   }): BrowserActionResult;
-  capturePreview(input: { browserId: string; maxEdge: number }): Promise<BrowserImage | null>;
 };
 
 type BrowserActionResult = { success: boolean; error?: string };
@@ -75,7 +74,6 @@ export function createBrowserWireController(browserOperations: BrowserOperations
     stopLease: ({ browserId }) => browserOperations.stopLease(browserId),
     forgetControl: ({ browserId }) => browserOperations.forgetControl(browserId),
     ackOpenRequest: (input) => browserOperations.ackOpenRequest(input),
-    capturePreview: (input) => browserOperations.capturePreview(input),
     events: browserEvents,
   });
 }

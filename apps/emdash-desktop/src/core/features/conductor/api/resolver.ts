@@ -17,8 +17,6 @@ export type RosterAgent = {
   readonly name: string;
   readonly providerLabel: string;
   readonly taskName: string;
-  /** Closed (hidden from the canvas) or filtered out: still addressable, but visible agents win. */
-  readonly hidden?: boolean;
   /** The agent's project, for "Atlas in Chorus" and "the latest agent in Chorus". */
   readonly projectName?: string;
   /** The conversation's own title when it differs from the spoken name (a second name it goes by). */
@@ -398,7 +396,7 @@ function resolveProjectAgent(reference: string, roster: readonly RosterAgent[]):
 
 /**
  * Another name one agent alone goes by, when nobody has it as a name: the conversation's own
- * title ("Vesper 3" for the agent the canvas calls Jasper 3), a name it was renamed from, or a
+ * title ("Vesper 3" for the agent Maestro calls Jasper 3), a name it was renamed from, or a
  * task named like an agent. Titles default per task, so one that several agents share names
  * none of them.
  */
@@ -450,10 +448,8 @@ function describedText(reference: string): string {
 }
 
 /**
- * Resolves a spoken reference. An agent's own name always wins, whether its window is open or
- * closed. For everything else visible agents are tried first; closed or filtered-out agents are
- * only considered when no visible agent matches, so "open Bravo" can bring a closed window back
- * without making "codex" ambiguous against agents the user put away. With `mode` "name" only the
+ * Resolves a spoken reference. An agent's own name always wins; then a description, another name
+ * it goes by, or a near miss. With `mode` "name" only the
  * agent's own names count, never its task or a description: for places where any leading words
  * could be taken for a reference ("Sure, please provide…").
  */
@@ -484,8 +480,7 @@ function resolveReference(reference: string, roster: Roster, mode: 'full' | 'nam
   const spoken = normalizeSpoken(reference);
   if (!spoken) return { kind: 'none' };
 
-  // "Atlas 3" is the closed Atlas 3: never the open Atlas, and never an agent whose task or
-  // title mentions it.
+  // "Atlas 3" is Atlas 3: never Atlas, and never an agent whose task or title mentions it.
   const own = resolveOwnName(spoken, roster);
   if (own.kind !== 'none') return own;
 
@@ -495,30 +490,19 @@ function resolveReference(reference: string, roster: Roster, mode: 'full' | 'nam
     return { kind: 'none' };
   }
 
-  const visible = roster.filter((agent) => !agent.hidden);
-  const hidden = roster.filter((agent) => agent.hidden);
-  const tiers = [visible, hidden];
-
   // "Atlas in ACE COMBAT 8" must not become the Atlas of another project, so a reference scoped
   // to a project is read before the bare name.
   if (mode === 'full') {
-    let scoped = resolveScoped(reference, roster, visible);
-    if (scoped?.kind === 'none' && hidden.length > 0) {
-      scoped = resolveScoped(reference, roster, hidden);
-    }
+    const scoped = resolveScoped(reference, roster, roster);
     if (scoped) return scoped;
   }
 
-  for (const pool of tiers) {
-    const described = resolveDescribed(spoken, pool, mode);
-    if (described.kind !== 'none') return described;
-  }
+  const described = resolveDescribed(spoken, roster, mode);
+  if (described.kind !== 'none') return described;
   const alias = resolveAlias(spoken, roster, mode);
   if (alias.kind !== 'none') return alias;
-  for (const pool of tiers) {
-    const near = resolveNear(spoken, pool);
-    if (near.kind !== 'none') return near;
-  }
+  const near = resolveNear(spoken, roster);
+  if (near.kind !== 'none') return near;
   return mode === 'name' ? { kind: 'none' } : resolveProjectAgent(reference, roster);
 }
 
@@ -536,8 +520,8 @@ function resolveIn(
 }
 
 /**
- * An agent's own name ("claude 2"). Two agents can only share one after a rename; then the one
- * whose window is open wins, and two of a kind is a question.
+ * An agent's own name ("claude 2"). Two agents can only share one after a rename; then it is a
+ * question.
  */
 function resolveOwnName(spoken: string, roster: readonly RosterAgent[]): Resolution {
   let exact = roster.filter((agent) => normalizeSpoken(agent.name) === spoken);
@@ -546,8 +530,7 @@ function resolveOwnName(spoken: string, roster: readonly RosterAgent[]): Resolut
     const plain = spoken.replace(/ 1$/, '');
     exact = roster.filter((agent) => normalizeSpoken(agent.name) === plain);
   }
-  const open = exact.filter((agent) => !agent.hidden);
-  return oneOf(open.length > 0 ? open : exact);
+  return oneOf(exact);
 }
 
 /** What an agent is, short of its full name: its name without the number, provider, or task. */

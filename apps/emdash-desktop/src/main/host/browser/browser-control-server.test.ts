@@ -18,7 +18,7 @@ const scope: AgentBrowserScope = {
 const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() } as never;
 
 /**
- * t1's tile is b1. `state.control` says who drives it: an agent may watch it either way (observe)
+ * t1's browser is b1. `state.control` says who drives it: an agent may watch it either way (observe)
  * but only act once it is handed to agents. requestOpen stands in for the user allowing it.
  */
 function fakeControl() {
@@ -172,6 +172,7 @@ describe('BrowserControlServer', () => {
     });
     expect(initResult.instructions).toMatch(/app_screenshot, then use_app with x\/y/);
     expect(initResult.instructions).toMatch(/look_at_app mode outline, then use_app with ref/);
+    expect(initResult.instructions).not.toMatch(/canvas|tile/i);
     const notification = await post(
       port,
       { jsonrpc: '2.0', method: 'notifications/initialized' },
@@ -196,7 +197,12 @@ describe('BrowserControlServer', () => {
     }
     expect(byName.use_app.annotations).toMatchObject({ readOnlyHint: false });
     expect(byName.app_screenshot.description).toMatch(/Read-only/);
-    for (const tool of tools) expect(tool.description).not.toMatch(/canvas browser/);
+    for (const tool of tools) expect(tool.description).not.toMatch(/canvas|tile/i);
+    for (const shared of ['app_screenshot', 'look_at_app', 'use_app']) {
+      expect(byName[shared].description).toContain(
+        "the task's app browser (a browser tab in the task's own view)"
+      );
+    }
   });
 
   describe('read-only screenshot', () => {
@@ -216,7 +222,7 @@ describe('BrowserControlServer', () => {
       expect(control.requestOpen).not.toHaveBeenCalled();
     });
 
-    it('works while the user drives the tile and leaves it with them', async () => {
+    it('works while the user drives the browser and leaves it with them', async () => {
       control.state.control = 'user';
       const result = await server.callTool(scope, 'app_screenshot', { max_edge: 640 });
       expect(result.isError).toBeUndefined();
@@ -293,7 +299,7 @@ describe('BrowserControlServer', () => {
     expect(bad.isError).toBe(true);
   });
 
-  it('asks the user for control before acting on a tile they drive', async () => {
+  it('asks the user for control before acting on a browser they drive', async () => {
     control.state.control = 'user';
     const result = await server.callTool(scope, 'use_app', { action: 'click', ref: 'e7' });
     expect(result.isError).toBeUndefined();
@@ -326,7 +332,7 @@ describe('BrowserControlServer', () => {
     expect(control.act).not.toHaveBeenCalled();
   });
 
-  it('open_app relays a tile that never came up instead of claiming agents can drive it', async () => {
+  it('open_app relays a browser that never came up instead of claiming agents can drive it', async () => {
     control.requestOpen.mockResolvedValueOnce(
       err({ type: 'not-bound', message: 'its page did not come up' }) as never
     );
@@ -336,7 +342,7 @@ describe('BrowserControlServer', () => {
     expect(JSON.stringify(result.content)).not.toContain('agents may drive it');
   });
 
-  it('open_app on an empty tile says it shows no page and asks for the dev server', async () => {
+  it('open_app on an empty browser says it shows no page and asks for the dev server', async () => {
     control.describeBrowser.mockReturnValue({
       browserId: 'b1',
       url: 'about:blank',

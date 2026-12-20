@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { decideBrowserSurfaceContent } from './browser-surface-content';
 
 describe('decideBrowserSurfaceContent', () => {
-  it('keeps an empty canvas app browser webview mounted under the start page', () => {
+  it('keeps an empty background app browser webview mounted under the start page', () => {
     expect(
       decideBrowserSurfaceContent({
         canMountWebview: true,
@@ -13,7 +13,7 @@ describe('decideBrowserSurfaceContent', () => {
     ).toEqual({ mountWebview: true, overlay: 'start-page' });
   });
 
-  it('keeps a canvas app browser webview mounted under a load error', () => {
+  it('keeps a background app browser webview mounted under a load error', () => {
     expect(
       decideBrowserSurfaceContent({
         canMountWebview: true,

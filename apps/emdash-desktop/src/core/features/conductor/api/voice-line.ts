@@ -22,7 +22,6 @@ const LINE_INSTANT_TOOLS: ReadonlySet<string> = new Set([
   'agent_diagnostics',
   'recent_activity',
   'find_conversations',
-  'describe_canvas',
   'delivery_status',
   'check_conflicts',
   'look_at_app',
@@ -56,7 +55,7 @@ function clip(text: string, max: number): string {
 }
 
 /**
- * True when a turn changed something: an agent was started or told something, the canvas moved.
+ * True when a turn changed something: an agent was started or told something, a view or app changed.
  * The exchange that led to it is then over. A turn that only read or answered leaves it open:
  * the developer may still be answering a question, or adding to what they said.
  */

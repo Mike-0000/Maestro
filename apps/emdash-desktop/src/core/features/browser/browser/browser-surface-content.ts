@@ -3,7 +3,7 @@ export type BrowserSurfaceOverlay = 'load-error' | 'start-page' | null;
 
 /**
  * What a browser surface's page area shows. The start page and load errors are drawn by the app,
- * not by the guest page. In a task tab they replace the webview. Canvas app browsers pass
+ * not by the guest page. In a task tab they replace the webview. Hidden agent pages pass
  * `keepPageMounted`, which keeps the webview mounted under them instead: main can only see and
  * drive a guest whose webview is attached, and an agent's app browser often opens empty, before
  * its dev server runs.

@@ -43,11 +43,9 @@ describe('taint classes', () => {
 
 describe('taintedActionLabel', () => {
   it('names the action in the words a developer would check', () => {
-    expect(taintedActionLabel('add_note', { text: 'ship it' })).toBe('Add the note “ship it”');
     expect(taintedActionLabel('rename_agent', { agent: 'Atlas', name: 'Backend' })).toBe(
       'Rename Atlas to Backend'
     );
-    expect(taintedActionLabel('close_agent', { agent: 'Atlas' })).toBe("Close Atlas's window");
     expect(taintedActionLabel('enable_delivery', { project: 'chorus' })).toBe(
       'enable delivery: {"project":"chorus"}'
     );

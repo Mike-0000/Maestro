@@ -1,11 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import {
-  answersDetail,
-  layoutBypass,
-  lookupBypass,
-  looksLikeSttArtifact,
-  normalizedEntropy,
-} from './trace';
+import { answersDetail, lookupBypass, looksLikeSttArtifact, normalizedEntropy } from './trace';
 
 describe('answersDetail', () => {
   it('flattens answers and collapses meta nouls', () => {
@@ -33,15 +27,6 @@ describe('normalizedEntropy', () => {
   it('is 0 for a sure answer and 1 for a uniform one', () => {
     expect(normalizedEntropy({ a: 1 })).toBe(0);
     expect(normalizedEntropy({ a: 0.5, b: 0.5 })).toBe(1);
-  });
-});
-
-describe('layoutBypass', () => {
-  it('bypasses short layout talk but not spawns or sends', () => {
-    expect(layoutBypass('make the left region bigger', true)).toBe(true);
-    expect(layoutBypass('spin up an agent to split the panel layout', true)).toBe(false);
-    expect(layoutBypass('tell Maple to resize the panel', true)).toBe(false);
-    expect(layoutBypass('make the left region bigger', false)).toBe(false);
   });
 });
 

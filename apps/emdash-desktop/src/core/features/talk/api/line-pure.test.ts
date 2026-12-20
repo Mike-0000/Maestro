@@ -285,7 +285,7 @@ describe('the record of a finished turn', () => {
   const spawn = {
     tool: 'spawn_agent',
     input: { prompt: 'Add a dictation button that uses Parakeet.' },
-    outcome: 'Created task "Dictation button". It will appear on the canvas as Echo.',
+    outcome: 'Created task "Dictation button". The agent is starting and is named Echo.',
   };
 
   it('says what was asked, what was done and what was answered, and marks it over', () => {
@@ -296,7 +296,7 @@ describe('the record of a finished turn', () => {
     });
     expect(record).toBe(
       '[Conductor] Earlier, and over: the developer said “start an agent on the dictation button”. ' +
-        'Done: spawn_agent: Created task "Dictation button". It will appear on the canvas as Echo.. ' +
+        'Done: spawn_agent: Created task "Dictation button". The agent is starting and is named Echo.. ' +
         'You answered: “Started Echo.”'
     );
     expect(lineInstructions('brief')).toContain('"[Conductor] Earlier, and over"');

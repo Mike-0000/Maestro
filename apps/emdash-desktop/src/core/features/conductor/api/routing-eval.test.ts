@@ -1,7 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import type { CanvasRefContext } from './canvas-refs';
 import { parseCommand, type GrammarCommand } from './grammar';
 import type { RosterAgent } from './resolver';
 
@@ -17,12 +16,8 @@ type Expect =
   | { kind: 'clarify' }
   | { kind: 'focus' | 'status' | 'interrupt'; agent: string }
   | { kind: 'send'; agent: string; text: string }
-  | { kind: 'note'; text: string }
   | {
-      kind: Exclude<
-        GrammarCommand['kind'],
-        'focus' | 'status' | 'interrupt' | 'send' | 'note' | 'clarify'
-      >;
+      kind: Exclude<GrammarCommand['kind'], 'focus' | 'status' | 'interrupt' | 'send' | 'clarify'>;
     };
 
 type Row = { utterance: string; focused: string | null; expect: Expect; tag: string };
@@ -86,78 +81,6 @@ describe('routing eval (grammar fast path)', () => {
 
   it('never executes an utterance that belongs to the model', () => {
     expect(grabbedModelRows).toBe(0);
-  });
-});
-
-describe('routing eval with a canvas (layout grammar enabled)', () => {
-  // The same roster as canvas windows, plus two regions and an app browser.
-  const canvas: CanvasRefContext = {
-    entities: [
-      ...roster.map((agent) => ({
-        id: agent.id,
-        kind: 'agent' as const,
-        name: agent.name,
-        providerLabel: agent.providerLabel,
-        taskName: agent.taskName,
-        ...(agent.hidden ? { hidden: true } : {}),
-      })),
-      { id: 'region:review', kind: 'region', name: 'Review' },
-      { id: 'region:backend', kind: 'region', name: 'Backend' },
-      { id: 'browser:1', kind: 'browser', name: 'checkout app', taskName: 'checkout' },
-    ],
-    selection: [],
-    focusedId: null,
-    recent: [],
-    currentRegion: null,
-    onStage: false,
-  };
-  const grabbed: string[] = [];
-  let correct = 0;
-  for (const row of rows) {
-    const command = parseCommand(row.utterance, roster, row.focused, {
-      ...canvas,
-      focusedId: row.focused,
-    });
-    // Layout undo stands in for "reopen last" when a canvas is present (it falls back to reopen).
-    const undo = command?.kind === 'canvas' && command.action.type === 'undo';
-    if (matches(command, row.expect) || (undo && row.expect.kind === 'reopen')) correct++;
-    else if (row.expect.kind === 'model' && command) {
-      grabbed.push(`"${row.utterance}" -> ${JSON.stringify(command)}`);
-    }
-  }
-
-  it('keeps the M3 bar', () => {
-    expect(correct / rows.length).toBeGreaterThanOrEqual(0.95);
-  });
-
-  it('never grabs an utterance that belongs to the model', () => {
-    expect(grabbed).toEqual([]);
-  });
-
-  // Canvas Pro adds desk commands. None of the eval's utterances is one, so with the same regions
-  // as desks (and a window visiting, which arms "send it back") every row must route as before.
-  it('routes every row the same way in Canvas Pro', () => {
-    const pro: CanvasRefContext = {
-      ...canvas,
-      currentRegion: 'region:review',
-      desks: {
-        order: ['region:review', 'region:backend'],
-        active: 'region:review',
-        newest: 'region:backend',
-        visitors: ['browser:1'],
-      },
-    };
-    const classic: CanvasRefContext = { ...canvas, currentRegion: 'region:review' };
-    const changed = rows
-      .filter((row) => {
-        const on = (context: CanvasRefContext) =>
-          JSON.stringify(
-            parseCommand(row.utterance, roster, row.focused, { ...context, focusedId: row.focused })
-          );
-        return on(pro) !== on(classic);
-      })
-      .map((row) => row.utterance);
-    expect(changed).toEqual([]);
   });
 });
 

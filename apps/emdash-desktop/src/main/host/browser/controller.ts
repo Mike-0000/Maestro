@@ -6,7 +6,6 @@ import {
   isBrowsingDataKind,
   type BrowserAction,
   type BrowserDataClearKind,
-  type BrowserImage,
   type BrowserObserveInput,
   type BrowserOpenDenial,
 } from '@core/primitives/browser/api';
@@ -109,15 +108,7 @@ export const browserOperations = {
     browserControlService.ackOpenRequest(input.requestId, input.browserId, input.denial);
     return { success: true as const };
   },
-
-  capturePreview: (input: { browserId: string; maxEdge: number }) =>
-    capturePreview(input.browserId, input.maxEdge),
 };
-
-async function capturePreview(browserId: string, maxEdge: number): Promise<BrowserImage | null> {
-  const target = browserWebContentsRegistry.getBoundWebContents(browserId);
-  return target ? browserAutomation.preview(target, maxEdge) : null;
-}
 
 // Every persistent profile partition (default + named) plus any partitions with
 // live sessions, so clearing browsing data covers isolated-per-task tabs too.

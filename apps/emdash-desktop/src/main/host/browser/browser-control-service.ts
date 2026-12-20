@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { err, ok, type Result } from '@emdash/shared';
 import type { WebContents } from 'electron';
-import type { CanvasBrowserSettings } from '@core/features/canvas/contributions/settings';
+import type { AppBrowserSettings } from '@core/features/browser/contributions/settings';
 import {
   describeNavigationDenial,
   evaluateNavigation,
@@ -28,17 +28,17 @@ import type { BrowserWebContentsRegistry } from './browser-webcontents-registry'
 
 /**
  * Policy gate for model-driven browsing. Every conductor and agent call passes through here:
- * the browser must be an isolated-per-task tile, the actor must be allowed (conductor setting, or
- * an agent scoped to that same task), navigation stays on the task's dev-server origins, and calls
- * are rate limited. The conductor alone may also load public https origins, when the setting is on
- * and the user approved that origin for the tile. Acting needs the tile handed to agents; an agent may also watch (screenshot,
- * outline, text, console) its own task's tile while the user drives it, since watching changes
- * nothing. While a model holds the control lease, navigations the page starts on its own are held
- * to the same origin policy.
+ * the browser must be on an isolated-per-task profile, the actor must be allowed (conductor
+ * setting, or an agent scoped to that same task), navigation stays on the task's dev-server
+ * origins, and calls are rate limited. The conductor alone may also load public https origins,
+ * when the setting is on and the user approved that origin for the browser. Acting needs the
+ * browser handed to agents; an agent may also watch (screenshot, outline, text, console) its own
+ * task's browser while the user drives it, since watching changes nothing. While a model holds the
+ * control lease, navigations the page starts on its own are held to the same origin policy.
  *
- * A task can have several browsers: its canvas tile and browser tabs in its own view. Agents use
- * the one the developer looked at last that still has a page (see `primaryEntry`), so they drive
- * what the developer sees, never a copy hidden elsewhere. A browser on the developer's own profile
+ * A task can have several browsers: browser tabs in its own view. Agents use the one the developer
+ * looked at last that still has a page (see `primaryEntry`), so they drive what the developer
+ * sees, never a copy hidden elsewhere. A browser on the developer's own profile
  * is registered too, only so that agents are told it is the one in use; it is never read or driven.
  */
 
@@ -54,11 +54,11 @@ export type BrowserActorScope =
 export type SetBrowserControlInput = BrowserTaskIdentity & {
   browserId: string;
   control: BrowserControl;
-  /** Origins the user opened in this tile, admitted alongside dev-server origins. */
+  /** Origins the user opened in this browser, admitted alongside dev-server origins. */
   origins?: string[];
-  /** Public origins the user approved for the conductor in this tile. */
+  /** Public origins the user approved for the conductor in this browser. */
   publicOrigins?: string[];
-  /** Where the browser is shown (default: a canvas tile). */
+  /** Where the browser is shown (default: a tab in the task's own view). */
   surface?: BrowserSurfaceKind;
 };
 
@@ -108,7 +108,7 @@ export type BrowserControlDeps = {
     'tail' | 'attach' | 'detachWebContents' | 'forget' | 'push'
   >;
   emit: (event: BrowserEvent) => void;
-  getSettings: () => Promise<CanvasBrowserSettings>;
+  getSettings: () => Promise<AppBrowserSettings>;
   /** Dev-server URLs detected for a workspace. */
   listDevServerUrls: (identity: { projectId: string; workspaceId: string }) => string[];
   reservedPorts: () => readonly number[];
@@ -116,7 +116,7 @@ export type BrowserControlDeps = {
 };
 
 export const CONTROL_LEASE_MS = 60_000;
-/** Covers the renderer asking the user to hand a tile to agents (it answers within 25 s). */
+/** Covers the renderer asking the user to hand a browser to agents (it answers within 25 s). */
 const OPEN_REQUEST_TIMEOUT_MS = 30_000;
 const BIND_TIMEOUT_MS = 10_000;
 const ACT_LIMIT = { count: 30, windowMs: 10_000 };
@@ -180,7 +180,7 @@ export class BrowserControlService {
         .map((origin) => evaluatePublicUrl(origin))
         .flatMap((decision) => (decision.ok ? [decision.origin] : []))
         .slice(0, 16),
-      surface: input.surface ?? 'canvas',
+      surface: input.surface ?? 'task-view',
       lease: input.control === 'agents' ? (previous?.lease ?? null) : null,
     };
     this.entries.set(input.browserId, entry);
@@ -211,17 +211,13 @@ export class BrowserControlService {
 
   /**
    * The task's browser agents use: the one the developer looked at last among those with a live
-   * page. Without a live one, a canvas tile comes first, since it can be brought back (a
-   * task-view tab only has a page while its view is open), then the one looked at last. Ties keep
-   * registration order, so a task with only its canvas tile behaves as before.
+   * page (shown in the task view, or kept as a hidden page for agents), else the one looked at
+   * last. Ties keep registration order.
    */
   private primaryEntry(taskId: string): ControlEntry | null {
-    const rank = (entry: ControlEntry) => {
-      const live = this.deps.registry.getBoundWebContents(entry.browserId) !== null;
-      return [live ? 1 : 0, live || entry.surface === 'canvas' ? 1 : 0] as const;
-    };
-    let best: { entry: ControlEntry; rank: readonly [number, number]; shownAt: number } | null =
-      null;
+    const rank = (entry: ControlEntry) =>
+      this.deps.registry.getBoundWebContents(entry.browserId) !== null ? 1 : 0;
+    let best: { entry: ControlEntry; rank: number; shownAt: number } | null = null;
     for (const entry of this.entries.values()) {
       if (entry.taskId !== taskId) continue;
       const candidate = {
@@ -277,8 +273,9 @@ export class BrowserControlService {
   }
 
   /**
-   * Asks the renderer to open (or resume) the task's controllable canvas browser and resolves
-   * with its id once the renderer answers. Used by agents, which cannot mount webviews.
+   * Asks the renderer to open (or resume) the task's controllable app browser (a tab in the
+   * task's own view) and resolves with its id once the renderer answers. Used by agents, which
+   * cannot mount webviews.
    */
   async requestOpen(
     scope: BrowserActorScope & { kind: 'agent' },
@@ -324,7 +321,7 @@ export class BrowserControlService {
       });
     });
     if (!answer.browserId) return err(openDenied(answer.denial));
-    // The ack only says a tile exists; agents can use it once its webview has attached.
+    // The ack only says a tab exists; agents can use it once its webview has attached.
     const opened = await this.waitForBinding(answer.browserId);
     if (opened && !this.deps.registry.isIsolatedGuest(answer.browserId, opened)) {
       return err(ownProfileError());
@@ -333,7 +330,7 @@ export class BrowserControlService {
       return err({
         type: 'not-bound',
         message:
-          "Maestro put the app browser on the canvas, but its page did not come up, so agents cannot see or use it yet. Check that the Maestro window is open, start the task's dev server if it is not running, then call open_app again.",
+          "Maestro opened the app browser in the task's view, but its page did not come up, so agents cannot see or use it yet. Check that the Maestro window is open, start the task's dev server if it is not running, then call open_app again.",
       });
     }
     return ok(answer.browserId);
@@ -439,7 +436,7 @@ export class BrowserControlService {
     options: { requireLive?: boolean } = {}
   ): Promise<
     Result<
-      { entry: ControlEntry; webContents: WebContents; settings: CanvasBrowserSettings },
+      { entry: ControlEntry; webContents: WebContents; settings: AppBrowserSettings },
       BrowserAutomationError
     >
   > {
@@ -447,14 +444,14 @@ export class BrowserControlService {
     const denied = this.actorDenied(scope, settings);
     if (denied) return err(denied);
     const entry = this.entries.get(browserId);
-    // Agents may watch their own task's isolated tile while the user drives it; acting (and the
-    // conductor, which is not task-scoped) needs the tile handed to agents.
+    // Agents may watch their own task's isolated browser while the user drives it; acting (and the
+    // conductor, which is not task-scoped) needs the browser handed to agents.
     const watchOnly = kind === 'observe' && scope.kind === 'agent';
     if (!entry || !this.isIsolated(browserId) || (entry.control !== 'agents' && !watchOnly)) {
       return err({
         type: 'not-controllable',
         message:
-          'The user is driving this browser (its tile is set to "You"). Call open_app to ask them to hand it to agents; look_at_app and app_screenshot still work meanwhile.',
+          'The user is driving this browser (it is set to "You"). Call open_app to ask them to hand it to agents; look_at_app and app_screenshot still work meanwhile.',
       });
     }
     if (scope.kind === 'agent' && scope.taskId !== entry.taskId) {
@@ -502,7 +499,7 @@ export class BrowserControlService {
     return ok({ entry, webContents, settings });
   }
 
-  /** A bound webContents, asking the renderer to resume a suspended tile if needed. */
+  /** A bound webContents, asking the renderer to bring the page back if needed. */
   private async liveWebContents(
     entry: ControlEntry,
     scope: BrowserActorScope,
@@ -556,9 +553,11 @@ export class BrowserControlService {
 
   private actorDenied(
     scope: BrowserActorScope,
-    settings: CanvasBrowserSettings
+    settings: AppBrowserSettings
   ): BrowserAutomationError | null {
-    if (!settings.enabled) return { type: 'disabled', message: 'Canvas browsers are turned off.' };
+    if (!settings.enabled) {
+      return { type: 'disabled', message: 'The app browser is turned off for agents.' };
+    }
     if (scope.kind === 'conductor' && !settings.conductorControl) {
       return { type: 'disabled', message: 'Conductor browser control is turned off in settings.' };
     }
@@ -680,11 +679,11 @@ export class BrowserControlService {
   }
 }
 
-type Candidate = { rank: readonly [number, number]; shownAt: number };
+type Candidate = { rank: number; shownAt: number };
 
 /** Positive when `a` should be preferred over `b` (see `primaryEntry`). */
 function compareCandidates(a: Candidate, b: Candidate): number {
-  return a.rank[0] - b.rank[0] || a.rank[1] - b.rank[1] || a.shownAt - b.shownAt;
+  return a.rank - b.rank || a.shownAt - b.shownAt;
 }
 
 function ownProfileError(): BrowserAutomationError {
@@ -698,7 +697,10 @@ function ownProfileError(): BrowserAutomationError {
 function openDenied(denial: BrowserOpenDenial | undefined): BrowserAutomationError {
   switch (denial) {
     case 'disabled':
-      return { type: 'disabled', message: 'Canvas browsers are turned off in Maestro settings.' };
+      return {
+        type: 'disabled',
+        message: 'The app browser is turned off for agents in Maestro settings.',
+      };
     case 'declined':
       return {
         type: 'not-controllable',

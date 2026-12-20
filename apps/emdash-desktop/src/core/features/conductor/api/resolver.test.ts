@@ -79,7 +79,7 @@ describe('roster names', () => {
   const named: RosterAgent[] = [
     { id: 'a', name: 'Atlas', providerLabel: 'Claude', taskName: 'auth' },
     { id: 'b', name: 'Bravo', providerLabel: 'Codex', taskName: 'api-tests' },
-    { id: 'c', name: 'Cedar', providerLabel: 'Codex', taskName: 'docs', hidden: true },
+    { id: 'c', name: 'Cedar', providerLabel: 'Codex', taskName: 'docs' },
   ];
 
   it('matches misheard names by sound', () => {
@@ -93,9 +93,8 @@ describe('roster names', () => {
     expect(resolveAgent('the bravo terminal', named, null)).toMatchObject({ agent: { id: 'b' } });
   });
 
-  it('prefers visible agents but still finds closed ones', () => {
-    // "codex" would be ambiguous if the closed Cedar counted.
-    expect(resolveAgent('codex', named, null)).toMatchObject({ agent: { id: 'b' } });
+  it('asks when a provider name fits two agents', () => {
+    expect(resolveAgent('codex', named, null).kind).toBe('ambiguous');
     expect(resolveAgent('cedar', named, null)).toMatchObject({ agent: { id: 'c' } });
   });
 
@@ -223,34 +222,17 @@ describe('resolveAgent descriptions', () => {
   });
 
   it('never lets a title outrank a name or split between two agents', () => {
-    // Titles default per task: Bravo can be titled "Atlas" while a closed Atlas exists.
+    // Titles default per task: Bravo can be titled "Atlas" while another agent is named Atlas.
     const titled: RosterAgent[] = [
-      { id: 'a', name: 'Atlas', providerLabel: 'Claude', taskName: 'one', hidden: true },
+      { id: 'a', name: 'Atlas', providerLabel: 'Claude', taskName: 'one' },
       { id: 'b', name: 'Bravo', providerLabel: 'Claude', taskName: 'two', title: 'Atlas' },
       { id: 'c', name: 'Cedar', providerLabel: 'Codex', taskName: 'three', title: 'Claude' },
     ];
     expect(resolveAgent('Atlas', titled, null)).toMatchObject({ agent: { id: 'a' } });
-    // The one visible Claude agent, not the Codex agent titled "Claude".
-    expect(resolveAgent('claude', titled, null)).toMatchObject({ agent: { id: 'b' } });
+    // Two Claude agents: the Codex agent titled "Claude" never makes it a third.
+    expect(resolveAgent('claude', titled, null).kind).toBe('ambiguous');
     const shared = titled.slice(1).map((agent) => ({ ...agent, title: 'Vesper' }));
     expect(resolveAgent('Vesper', shared, null).kind).toBe('none');
-  });
-
-  it('prefers visible agents for recency and project scopes', () => {
-    const closed: RosterAgent = {
-      id: 'closed',
-      name: 'Zulu 3',
-      providerLabel: 'Claude',
-      taskName: 'put away',
-      projectName: 'chorus',
-      createdAt: 9 * HOUR,
-      hidden: true,
-    };
-    const roster = [...projects, closed];
-    expect(resolveAgent('the latest agent in chorus', roster, null)).toMatchObject({
-      agent: { id: 'umber' },
-    });
-    expect(resolveAgent('Zulu in chorus', roster, null)).toMatchObject({ agent: { id: 'closed' } });
   });
 
   it('counts an agent that is still being created as the newest', () => {

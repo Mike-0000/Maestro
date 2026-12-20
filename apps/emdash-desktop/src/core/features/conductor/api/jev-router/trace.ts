@@ -44,20 +44,6 @@ export function normalizedEntropy(probabilities: Readonly<Record<string, number>
 }
 
 /**
- * Layout talk that goes to Claude's canvas tools without asking Jev. Long utterances and ones
- * that start by starting or messaging an agent still go through Jev ("spin up an agent to split
- * the panel layout" is a spawn, not a layout command).
- */
-export function layoutBypass(text: string, layoutCue: boolean): boolean {
-  if (!layoutCue) return false;
-  const words = text.trim().split(/\s+/).length;
-  if (words > 25) return false;
-  return !/^(?:please\s+)?(?:spin up|start|create|launch|open (?:a|an|another) (?:new )?\w+ agent|tell|ask|send|message)\b/i.test(
-    text.trim()
-  );
-}
-
-/**
  * The developer asked the conductor to look something up before it acts ("check the code
  * first", "look it up before you write the prompt"). Jev would bind the action and run it at
  * once, so such an utterance goes to the model, which can look first. Only an explicit ask

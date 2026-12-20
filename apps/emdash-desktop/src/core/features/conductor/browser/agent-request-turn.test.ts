@@ -1,10 +1,10 @@
 import type Anthropic from '@anthropic-ai/sdk';
 import { beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 import type {
-  AgentTileEntry,
-  CanvasStore,
-} from '@core/features/canvas/api/browser/stores/canvas-store';
-import { getCanvasBrowserHost } from '@core/features/canvas/contributions/browser/app-stores';
+  AgentEntry,
+  AgentRosterStore,
+} from '@core/features/agent-roster/api/browser/stores/agent-roster-store';
+import { getTaskAppBrowsers } from '@core/features/browser/contributions/browser/app-stores';
 import type { AgentRequest, AgentRequestAck } from '../api/agent-requests';
 import { DEFAULT_CONDUCTOR_SETTINGS, type ConductorStatus } from '../api/contract';
 import { HEARD_MS } from './agent-requests';
@@ -13,13 +13,13 @@ import { ConductorStore, type ConductorVoicePort } from './conductor-store';
 import type * as Roster from './roster';
 import type { AddChatRequest, SpawnRequest } from './spawn';
 
-// Agent requests inside the conductor store, end to end: a request from an agent on the canvas
+// Agent requests inside the conductor store, end to end: a request from an agent in the roster
 // reaches the model as fenced agent output, the model can only read and settle it, an approved
 // request runs exactly what the agent asked, and the answer is typed into the asking agent.
 
 const mocks = vi.hoisted(() => ({
   runTurn: vi.fn(),
-  sendToAgent: vi.fn(async (_entry: AgentTileEntry, _text: string, _submit?: boolean) => {}),
+  sendToAgent: vi.fn(async (_entry: AgentEntry, _text: string, _submit?: boolean) => {}),
   stopAgentSession: vi.fn(async () => {}),
   spawnAgentTask: vi.fn(async (_request: SpawnRequest) => ({
     taskId: 'task-new',
@@ -36,7 +36,6 @@ const mocks = vi.hoisted(() => ({
   })),
   addChatTab: vi.fn(),
   startAgentSession: vi.fn(async () => false),
-  focusSpawnedAgent: vi.fn(() => () => {}),
 }));
 
 vi.mock('../api/browser/client', () => ({
@@ -47,8 +46,8 @@ vi.mock('../api/browser/client', () => ({
     getStatus: vi.fn(async () => status()),
   }),
 }));
-vi.mock('@core/features/canvas/contributions/browser/app-stores', () => ({
-  getCanvasBrowserHost: vi.fn(),
+vi.mock('@core/features/browser/contributions/browser/app-stores', () => ({
+  getTaskAppBrowsers: vi.fn(),
 }));
 vi.mock('@core/features/browser/api/browser/client', () => ({ getBrowserClient: vi.fn() }));
 vi.mock('@core/features/agents/api/browser/client', () => ({ getAgentsClient: vi.fn() }));
@@ -76,7 +75,6 @@ vi.mock('./spawn', () => ({
   spawnAgentTask: mocks.spawnAgentTask,
   startAgentSession: mocks.startAgentSession,
 }));
-vi.mock('./focus-spawned-agent', () => ({ focusSpawnedAgent: mocks.focusSpawnedAgent }));
 vi.mock('./agent-io', () => ({
   CodexNotStartedError: class extends Error {},
   DeliveryLeftUnsentError: class extends Error {},
@@ -111,9 +109,8 @@ function status(overrides: Partial<ConductorStatus['settings']> = {}): Conductor
   } as unknown as ConductorStatus;
 }
 
-function agent(overrides: Partial<AgentTileEntry> = {}): AgentTileEntry {
+function agent(overrides: Partial<AgentEntry> = {}): AgentEntry {
   return {
-    tileId: 'tile-z',
     conversationId: 'conv-z',
     taskId: 'task-z',
     projectId: 'proj',
@@ -135,46 +132,25 @@ function agent(overrides: Partial<AgentTileEntry> = {}): AgentTileEntry {
     createdAt: null,
     lastInteractedAt: null,
     ...overrides,
-  } as AgentTileEntry;
+  } as AgentEntry;
 }
 
-function fakeCanvas(entries: AgentTileEntry[]): CanvasStore {
+function fakeRoster(entries: AgentEntry[]): AgentRosterStore {
   return {
-    agentEntries: entries,
-    visibleAgentEntries: entries,
+    entries,
+    entry: (conversationId: string) =>
+      entries.find((candidate) => candidate.conversationId === conversationId),
     attentionEntries: [],
-    browserEntries: [],
-    visibleBrowserEntries: [],
     projectOptions: [{ id: 'proj', name: 'demo' }],
-    projectFilter: null,
-    regionEntries: [],
-    layoutWindows: [],
-    selection: [],
-    lastChange: null,
-    focusedTileId: null,
-    focusedRegionId: null,
-    multiCanvas: false,
-    stageActive: false,
-    currentRegion: () => null,
-    previousRegionId: null,
-    newestRegionId: null,
-    visibleTileIds: () => entries.map((entry) => entry.tileId),
-    location: { kind: 'board', regionScope: null },
-    noteDrop: null,
     insights: new Map(),
     spokenName: () => 'Zulu',
     formerNamesOf: () => [],
     departedNames: [],
     claimSpokenName: () => 'Echo',
     releaseSpokenName: vi.fn(),
-    isOffBoard: () => false,
     waitingSince: () => undefined,
-    regionOf: () => null,
-    windowName: (id: string) => id,
-    entryForTile: () => undefined,
     insight: () => undefined,
-    browserForTask: () => undefined,
-  } as unknown as CanvasStore;
+  } as unknown as AgentRosterStore;
 }
 
 function voice(): ConductorVoicePort & { announce: Mock<(text: string) => void> } {
@@ -230,10 +206,10 @@ const spawnRequest = () =>
 
 function setup(
   settings: Partial<ConductorStatus['settings']> = {},
-  canvas: CanvasStore = fakeCanvas([agent()])
+  roster: AgentRosterStore = fakeRoster([agent()])
 ) {
   const speech = voice();
-  const store = new ConductorStore(canvas, speech);
+  const store = new ConductorStore(roster, speech);
   store.status = status(settings);
   store['requestPending'] = vi.fn(async () => true);
   const acks: AgentRequestAck[] = [];
@@ -340,8 +316,6 @@ describe('agent requests in the conductor', () => {
       title: 'Echo',
     });
     expect(mocks.addChatTab).toHaveBeenCalledWith('proj', 'task-z', spawned.conversationId);
-    // The developer did not ask for this agent: it does not take the focus.
-    expect(mocks.focusSpawnedAgent).not.toHaveBeenCalled();
     expect(spawned.prompt).toContain(BRIEF);
     expect(spawned.prompt).toContain(
       'Handed to you by agent Zulu (Claude, task "PCB order review")'
@@ -355,7 +329,7 @@ describe('agent requests in the conductor', () => {
     expect(reply).toContain(
       `[Maestro reply ${asked.id} to your spawn_agent request] Approved by the conductor.`
     );
-    expect(reply).toContain('It will appear on the canvas as Echo.');
+    expect(reply).toContain('the agent is starting and is named Echo.');
     expect(reply).toContain("That agent's final reply will be passed back to you");
 
     expect(mocks.runTurn).toHaveBeenCalledTimes(1);
@@ -394,15 +368,17 @@ describe('agent requests in the conductor', () => {
   });
 
   it("can open the asking agent's app while deciding, but never a public website", async () => {
-    const host = {
+    const browsers = {
+      agentBrowserForTask: vi.fn((_projectId: string, _taskId: string): string | null => null),
       devServerUrls: vi.fn(() => ['http://localhost:4100/']),
-      openForTask: vi.fn(() => 'b1'),
+      showApp: vi.fn(async () => 'b1'),
       appRunning: vi.fn(() => true),
       approvePublicOrigin: vi.fn(async () => {}),
       conductorPublicWebEnabled: vi.fn(async () => true),
       publicOriginApproved: vi.fn(() => false),
+      background: { keep: vi.fn() },
     };
-    vi.mocked(getCanvasBrowserHost).mockReturnValue(host as never);
+    vi.mocked(getTaskAppBrowsers).mockReturnValue(browsers as never);
     const { speech, receive } = setup();
     mocks.runTurn
       .mockResolvedValueOnce(
@@ -420,32 +396,36 @@ describe('agent requests in the conductor', () => {
     expect(results.map((result) => result.is_error ?? false)).toEqual([false, true]);
     expect(String(results[0]!.content)).toContain("Showing Zulu's app");
     expect(String(results[1]!.content)).toContain("opens only Zulu's detected dev servers");
-    expect(host.openForTask).toHaveBeenCalledTimes(1);
-    expect(host.openForTask).toHaveBeenCalledWith(expect.objectContaining({ taskId: 'task-z' }));
-    expect(host.approvePublicOrigin).not.toHaveBeenCalled();
+    expect(browsers.showApp).toHaveBeenCalledTimes(1);
+    expect(browsers.showApp).toHaveBeenCalledWith(expect.objectContaining({ taskId: 'task-z' }));
+    expect(browsers.approvePublicOrigin).not.toHaveBeenCalled();
   });
 
   it("limits show_app while deciding to the asking agent's own app on its dev servers", async () => {
-    const host = {
+    const browsers = {
+      agentBrowserForTask: vi.fn((_projectId: string, _taskId: string): string | null => null),
       devServerUrls: vi.fn(() => ['http://localhost:4100/']),
-      openForTask: vi.fn(() => 'b1'),
+      showApp: vi.fn(async () => 'b1'),
       appRunning: vi.fn(() => true),
       approvePublicOrigin: vi.fn(async () => {}),
       conductorPublicWebEnabled: vi.fn(async () => true),
       publicOriginApproved: vi.fn(() => false),
+      background: { keep: vi.fn() },
     };
-    vi.mocked(getCanvasBrowserHost).mockReturnValue(host as never);
-    const canvas = fakeCanvas([
+    vi.mocked(getTaskAppBrowsers).mockReturnValue(browsers as never);
+    const roster = fakeRoster([
       agent(),
-      agent({ tileId: 'tile-y', conversationId: 'conv-y', taskId: 'task-y', workspaceId: 'ws-y' }),
+      agent({ conversationId: 'conv-y', taskId: 'task-y', workspaceId: 'ws-y' }),
     ]);
     const names: Record<string, string> = { 'conv-z': 'Zulu', 'conv-y': 'Yankee' };
-    Object.assign(canvas, {
+    Object.assign(roster, {
       spokenName: (conversationId: string) => names[conversationId] ?? 'Agent',
-      browserForTask: (taskId: string) =>
-        taskId === 'task-y' ? { browserId: 'by', url: 'http://localhost:7000/secret' } : undefined,
     });
-    const { speech, receive } = setup({}, canvas);
+    // Yankee's task has an app browser of its own, which a decision turn must leave alone.
+    browsers.agentBrowserForTask.mockImplementation((_projectId: string, taskId: string) =>
+      taskId === 'task-y' ? 'by' : null
+    );
+    const { speech, receive } = setup({}, roster);
     mocks.runTurn
       .mockResolvedValueOnce(
         toolUses(
@@ -462,8 +442,8 @@ describe('agent requests in the conductor', () => {
     const results = toolResults(1);
     expect(results.map((result) => result.is_error ?? false)).toEqual([true, true, false]);
     expect(String(results[0]!.content)).not.toContain('localhost:7000');
-    expect(host.openForTask).toHaveBeenCalledTimes(1);
-    expect(host.openForTask).toHaveBeenCalledWith(
+    expect(browsers.showApp).toHaveBeenCalledTimes(1);
+    expect(browsers.showApp).toHaveBeenCalledWith(
       expect.objectContaining({ taskId: 'task-z', url: 'http://localhost:4100/cart' })
     );
   });
@@ -581,7 +561,7 @@ describe('agent requests in the conductor', () => {
     try {
       const entry = agent({ status: 'awaiting-input', notificationType: 'permission_prompt' });
       const entries = [entry];
-      const store = new ConductorStore(fakeCanvas(entries), voice());
+      const store = new ConductorStore(fakeRoster(entries), voice());
       store.status = status();
       const sending = store['sendWhenSafe']('conv-z', '[Maestro reply r-1] hello');
       await vi.advanceTimersByTimeAsync(2_500);
@@ -597,11 +577,11 @@ describe('agent requests in the conductor', () => {
   });
 
   it('types its own messages plain, and never starts a stopped agent to deliver one', async () => {
-    const running = new ConductorStore(fakeCanvas([agent()]), voice());
+    const running = new ConductorStore(fakeRoster([agent()]), voice());
     await running['sendWhenSafe']('conv-z', 'done\u001b[201~\r\u001b[Z');
     expect(mocks.sendToAgent.mock.calls[0]![1]).toBe('done[201~\n[Z');
 
-    const stopped = new ConductorStore(fakeCanvas([agent({ sessionActive: false })]), voice());
+    const stopped = new ConductorStore(fakeRoster([agent({ sessionActive: false })]), voice());
     await expect(stopped['sendWhenSafe']('conv-z', 'hello')).rejects.toThrow('it is not running.');
     expect(mocks.startAgentSession).not.toHaveBeenCalled();
     expect(mocks.sendToAgent).toHaveBeenCalledTimes(1);

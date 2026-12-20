@@ -226,7 +226,7 @@ export async function spawnAgentTask(request: SpawnRequest): Promise<SpawnResult
       throw new Error(PROJECT_RECONNECTING_MESSAGE, { cause: error });
     }
     // A timed-out createTask call can still have created the task in the main process. Starting
-    // that task beats reporting a failure and leaving it idle on the canvas, where a retry would
+    // that task beats reporting a failure and leaving it idle in its task, where a retry would
     // add a second one.
     if (!(await taskWasCreated(request.projectId, taskId))) throw error;
   }

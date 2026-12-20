@@ -5,7 +5,7 @@ import { openModal } from '@core/manifests/browser/modal-api';
 
 /**
  * Closing an agent's tab closes the agent: its session is stopped (the process and its memory
- * are released), and the chat leaves Maestro (the tab bar, the canvas, the task's Board and every
+ * are released), and the chat leaves Maestro (the tab bar, the task's Board and every
  * conductor's list of chats it can address). It is the conversation's Delete. What the agent's
  * provider wrote to disk itself (its own transcript files) stays there.
  */

@@ -131,7 +131,7 @@ function describeAction(action: LedgerAction, textChars: number): string {
     case 'send_to_agent':
       return `${failed ? 'tried to send' : 'sent'} to ${action.agent ?? 'an agent'}${failed}${text}`;
     case 'spawn_agent': {
-      const named = /appear on the canvas as ([^.]+)\./.exec(action.outcome)?.[1];
+      const named = /is named ([^.]+)\./.exec(action.outcome)?.[1];
       const where = action.project ? ` in ${action.project}` : '';
       return `${failed ? 'tried to start' : 'started'} ${named ?? 'a new agent'}${where}${failed}${text}`;
     }

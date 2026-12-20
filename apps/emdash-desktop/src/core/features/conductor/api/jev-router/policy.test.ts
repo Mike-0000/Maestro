@@ -390,7 +390,7 @@ describe('decideRoute', () => {
   it('leaves a half-sure command to Claude while its own question is open', () => {
     // "Set that to Maple 2" after "did you mean Maple 2?": Jev read it as focus at 0.75.
     const context = new ConversationContext(() => 1_000);
-    context.noteReply("I don't have a Vesper on the canvas — did you mean Maple 2?");
+    context.noteReply("I don't have a Vesper here — did you mean Maple 2?");
     const slots = {
       intent: choice('focus', 0.76),
       target: choice('Maple 2', 0.9),
@@ -407,12 +407,12 @@ describe('decideRoute', () => {
   });
 
   it('never acts when destructive intents carry real mass', () => {
-    const request = buildRouterRequest(input('close Tango'));
+    const request = buildRouterRequest(input('stop Tango'));
     const decision = decideRoute(
       answers({
-        intent: choice('close', 0.8, { kill: 0.18 }),
+        intent: choice('interrupt', 0.8, { kill: 0.18 }),
         target: choice('Tango'),
-        action: choice(catalogKey.agent('close', 'Tango')),
+        action: choice(catalogKey.agent('interrupt', 'Tango')),
       }),
       request.plan,
       options

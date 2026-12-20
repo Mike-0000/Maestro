@@ -1,6 +1,4 @@
 import type { CallSteer } from './calls';
-import type { CanvasRefContext } from './canvas-refs';
-import { parseCanvasCommand, type CanvasAction } from './grammar-canvas';
 import {
   candidateLabels,
   isDeictic,
@@ -19,20 +17,13 @@ export type GrammarCommand =
   | { kind: 'confirm' }
   | { kind: 'reject' }
   | { kind: 'next' }
-  | { kind: 'overview' }
   | { kind: 'submit' }
   | { kind: 'mute' }
   | { kind: 'unmute' }
-  | { kind: 'note'; text: string }
   | { kind: 'focus'; agent: RosterAgent }
   | { kind: 'interrupt'; agent: RosterAgent }
   | { kind: 'status'; agent: RosterAgent }
   | { kind: 'send'; agent: RosterAgent; text: string }
-  /** Hide an agent's window; the agent keeps running. `null` means "whatever is in front of me". */
-  | { kind: 'close'; agent: RosterAgent | null }
-  | { kind: 'closeMany'; scope: CloseScope }
-  /** Bring closed windows back: one agent, the most recently closed, or all of them. */
-  | { kind: 'reopen'; target: RosterAgent | 'last' | 'all' }
   /** Stop an agent's session entirely (needs confirmation). */
   | { kind: 'kill'; agent: RosterAgent }
   /** Archive an agent's conversation (needs confirmation). */
@@ -44,12 +35,7 @@ export type GrammarCommand =
   | { kind: 'simplifyNames' }
   /** Steering the calls from agents: skip one, put it off, hold them all, stay with one agent. */
   | { kind: 'calls'; steer: CallSteer; agent?: RosterAgent }
-  /** Canvas layout: regions, moves, sizes, the stage, and layout undo. */
-  | { kind: 'canvas'; action: CanvasAction }
   | { kind: 'clarify'; question: string };
-
-/** "close all", "close the others", "close the finished ones". */
-export type CloseScope = 'all' | 'others' | 'done';
 
 const LEADING_FILLER =
   /^(?:(?:uh+|um+|er+|ok(?:ay)?|so|hey|hi|chorus|please|alright|all right)[,.!]?\s+)+/i;
@@ -60,12 +46,9 @@ const CONFIRM =
 const REJECT =
   /^(?:no|nope|deny|cancel|never ?mind|reject|don'?t|stop|stop that|abort|wait|hold on|hold it|scratch that|forget it|forget that)$/;
 const NEXT = /^(?:next|next one|next agent|what'?s next|who needs me|who'?s waiting)$/;
-const OVERVIEW =
-  /^(?:show (?:me )?(?:all|everything|everyone|all agents|the whole board)|overview|zoom out|fit(?: all)?|show all agents)$/;
 const SUBMIT = /^(?:send it|submit|submit it|enter|hit enter|press enter)$/;
 const MUTE = /^(?:mute|be quiet|quiet|stop talking|shut up)$/;
 const UNMUTE = /^(?:unmute|talk to me|speak)$/;
-const NOTE = /^(?:take a note|add a note|note)[:,]?\s+(.+)$/i;
 // Calls from agents. None of these phrases is a command anywhere else in the grammar.
 const CALL_SKIP = /^(?:skip|skip (?:it|this|that|this one|that one)|not now)$/;
 const CALL_NEXT = /^(?:next call|next caller|who(?:'s| is) calling)$/;
@@ -81,7 +64,7 @@ const STATUS =
   /^(?:what(?:'?s| is)\s+(.+?)\s+doing|how(?:'?s| is)\s+(.+?)\s+doing|status (?:of|for)\s+(.+)|is\s+(.+?)\s+(?:done|finished))$/i;
 const TELL = /^(?:tell|ask)\s+(.+)$/i;
 
-// Window and agent management. These run on the utterance with a polite lead-in removed
+// Agent management. These run on the utterance with a polite lead-in removed
 // ("can you close Atlas"), which the older commands never needed.
 const POLITE = /^(?:(?:can|could|would) you|i want to|i'd like to|let'?s|go ahead and|just)\s+/i;
 const HELP =
@@ -93,26 +76,6 @@ const SIMPLIFY_NAMES = new RegExp(
   String.raw`^(?:simplify ${AGENT_NAMES}` +
     String.raw`|(?:drop|remove|strip|take) (?:all )?the numbers (?:from|off|off of|out of) (?:${AGENT_NAMES}|(?:the |all (?:of )?the )?names))$`
 );
-const CLOSE_VERB = '(?:close|hide|dismiss|remove|minimi[sz]e|put away|get rid of|close out)';
-const CLOSE = new RegExp(`^${CLOSE_VERB}(?:\\s+(.+?))?$`, 'i');
-const CLOSE_ALL = new RegExp(
-  `^${CLOSE_VERB}\\s+(?:all|everything|everyone|every (?:agent|window)|all (?:of )?(?:them|the agents|the windows|agents|windows))$`,
-  'i'
-);
-const CLOSE_OTHERS = new RegExp(
-  `^${CLOSE_VERB}\\s+(?:(?:all )?(?:the )?others|everything else|every other (?:agent|window)|all (?:the )?other (?:agents|windows|ones)|the rest|all but (?:this|this one|the focused one|the current one))$`,
-  'i'
-);
-const CLOSE_DONE = new RegExp(
-  `^${CLOSE_VERB}\\s+(?:all )?(?:the )?(?:finished|done|completed|idle|stopped)(?: (?:ones|agents|windows))?$`,
-  'i'
-);
-const REOPEN_ALL =
-  /^(?:(?:reopen|re open|restore|unhide|bring back) (?:all|everything|everyone|all (?:of )?(?:them|the agents|the windows|agents|windows))|bring (?:them|everything|everyone|all of them) back|show (?:the )?(?:hidden|closed)(?: (?:ones|agents|windows))?)$/i;
-const REOPEN_LAST =
-  /^(?:reopen|re open|restore|unhide|undo|undo (?:that|close|the close)|bring (?:it|that) back|reopen (?:it|that|the last one|last))$/i;
-const REOPEN = /^(?:reopen|re open|restore|unhide|bring back|un ?close)\s+(.+)$/i;
-const REOPEN_BACK = /^bring\s+(.+?)\s+back$/i;
 const KILL = /^(?:kill|terminate|shut down|force quit)\s+(.+?)(?:'s session| session)?$/i;
 const KILL_DOWN = /^shut\s+(.+?)\s+down$/i;
 const ARCHIVE = /^archive\s+(.+)$/i;
@@ -178,7 +141,7 @@ function target(
   return null;
 }
 
-type Targeted = 'reopen' | 'kill' | 'archive';
+type Targeted = 'kill' | 'archive';
 
 function targeted(
   kind: Targeted,
@@ -189,35 +152,18 @@ function targeted(
   const agent = target(reference, roster, focusedId);
   if (!agent) return null;
   if ('question' in agent) return { kind: 'clarify', question: agent.question };
-  return kind === 'reopen' ? { kind, target: agent } : { kind, agent };
+  return { kind, agent };
 }
 
-/** Window and agent management: close, reopen, stop, archive, allow/deny, help. */
-function parseWindowCommand(
+/** Agent management: stop, archive, allow/deny, help, names. */
+function parseAgentCommand(
   text: string,
   roster: readonly RosterAgent[],
   focusedId: string | null
 ): GrammarCommand | null {
   if (HELP.test(key(text))) return { kind: 'help' };
-  // Before "remove …" and "get rid of …" are read as closing a window.
   if (SIMPLIFY_NAMES.test(key(text))) return { kind: 'simplifyNames' };
-  if (CLOSE_ALL.test(text)) return { kind: 'closeMany', scope: 'all' };
-  if (CLOSE_OTHERS.test(text)) return { kind: 'closeMany', scope: 'others' };
-  if (CLOSE_DONE.test(text)) return { kind: 'closeMany', scope: 'done' };
-  if (REOPEN_ALL.test(text)) return { kind: 'reopen', target: 'all' };
-  if (REOPEN_LAST.test(text)) return { kind: 'reopen', target: 'last' };
 
-  const close = CLOSE.exec(text);
-  if (close) {
-    const reference = close[1]?.trim() ?? '';
-    if (!reference || isDeictic(reference)) return { kind: 'close', agent: null };
-    const agent = resolveOrClarify(reference, roster, focusedId);
-    if (agent && 'question' in agent) return { kind: 'clarify', question: agent.question };
-    return agent ? { kind: 'close', agent } : null;
-  }
-
-  const reopen = REOPEN.exec(text) ?? REOPEN_BACK.exec(text);
-  if (reopen?.[1]) return targeted('reopen', reopen[1], roster, focusedId);
   const kill = KILL.exec(text) ?? KILL_DOWN.exec(text);
   if (kill?.[1]) return targeted('kill', kill[1], roster, focusedId);
   const archive = ARCHIVE.exec(text);
@@ -231,8 +177,8 @@ function parseWindowCommand(
     return {
       kind: 'clarify',
       question:
-        `Say "close ${agent.name}" to hide its window and keep it running, ` +
-        `or "archive ${agent.name}" to put it away for good.`,
+        `Say "archive ${agent.name}" to put it away for good, ` +
+        `or "kill ${agent.name}" to stop its session.`,
     };
   }
 
@@ -326,8 +272,7 @@ function splitAddressed(
 export function parseCommand(
   utterance: string,
   roster: readonly RosterAgent[],
-  focusedId: string | null,
-  canvas?: CanvasRefContext
+  focusedId: string | null
 ): GrammarCommand | null {
   const text = clean(utterance);
   if (!text) return null;
@@ -336,7 +281,6 @@ export function parseCommand(
   if (CONFIRM.test(normalized)) return { kind: 'confirm' };
   if (REJECT.test(normalized)) return { kind: 'reject' };
   if (NEXT.test(normalized)) return { kind: 'next' };
-  if (OVERVIEW.test(normalized)) return { kind: 'overview' };
   if (SUBMIT.test(normalized)) return { kind: 'submit' };
   if (MUTE.test(normalized)) return { kind: 'mute' };
   if (UNMUTE.test(normalized)) return { kind: 'unmute' };
@@ -354,16 +298,8 @@ export function parseCommand(
     return null;
   }
 
-  const note = NOTE.exec(text);
-  if (note?.[1]) return { kind: 'note', text: note[1].trim() };
-
-  if (canvas) {
-    const layout = parseCanvasCommand(text.replace(POLITE, ''), canvas);
-    if (layout) return layout;
-  }
-
-  const windowCommand = parseWindowCommand(text.replace(POLITE, ''), roster, focusedId);
-  if (windowCommand) return windowCommand;
+  const agentCommand = parseAgentCommand(text.replace(POLITE, ''), roster, focusedId);
+  if (agentCommand) return agentCommand;
 
   const status = STATUS.exec(text);
   if (status) {

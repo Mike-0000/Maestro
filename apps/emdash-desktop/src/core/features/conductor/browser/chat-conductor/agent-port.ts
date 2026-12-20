@@ -1,9 +1,9 @@
 import { reaction } from 'mobx';
 import type {
-  AgentTileEntry,
-  CanvasStore,
-} from '@core/features/canvas/api/browser/stores/canvas-store';
-import { spokenProviderLabel } from '@core/features/canvas/api/provider-names';
+  AgentEntry,
+  AgentRosterStore,
+} from '@core/features/agent-roster/api/browser/stores/agent-roster-store';
+import { spokenProviderLabel } from '@core/features/agent-roster/api/provider-names';
 import { getOmpAccountsClient } from '@core/features/claude-accounts/api/browser/omp-client';
 import type {
   OmpSessionTranscript,
@@ -265,7 +265,7 @@ export function formatOmpTranscript(transcript: OmpSessionTranscript): string {
 }
 
 /** Whether a chat is an Oh My Pi terminal agent whose session file is on this computer. */
-function readsOmpSessionFile(entry: AgentTileEntry): boolean {
+function readsOmpSessionFile(entry: AgentEntry): boolean {
   return (
     entry.providerId === OMP_PROVIDER_ID &&
     entry.type !== 'acp' &&
@@ -279,7 +279,7 @@ function readsOmpSessionFile(entry: AgentTileEntry): boolean {
  * finding the session by folder and start time never takes another chat's.
  */
 async function readOmpSession(
-  entry: AgentTileEntry,
+  entry: AgentEntry,
   options: { since?: number; limit: number }
 ): Promise<OmpSessionTranscript | null> {
   if (!readsOmpSessionFile(entry)) return null;
@@ -313,7 +313,7 @@ async function readOmpSession(
   }
 }
 
-function snapshotOf(entry: AgentTileEntry): AgentSnapshot {
+function snapshotOf(entry: AgentEntry): AgentSnapshot {
   return {
     status: entry.status,
     report: entry.completionReport,
@@ -341,7 +341,7 @@ function heldWhile(hold: DeliveryHold): string {
 }
 
 /** The name a chat goes by: its window title, as the task view shows it. */
-export function chatName(entry: AgentTileEntry): string {
+export function chatName(entry: AgentEntry): string {
   return formatConversationTitleForDisplay(entry.providerId, entry.conversationTitle);
 }
 
@@ -363,15 +363,15 @@ export function addChatTab(projectId: string, taskId: string, conversationId: st
  * session start and spawn path Maestro's conductor uses, so a prompt typed for the developer
  * behaves the same whoever sends it. Every action names its chat by conversation id.
  */
-export function createTaskAgentPort(canvas: CanvasStore, taskId: string): TaskAgentPort {
-  const entries = () => canvas.agentEntries.filter((entry) => entry.taskId === taskId);
+export function createTaskAgentPort(roster: AgentRosterStore, taskId: string): TaskAgentPort {
+  const entries = () => roster.entries.filter((entry) => entry.taskId === taskId);
   const find = (chatId: string) => {
-    const entry = entryForConversation(canvas, chatId);
+    const entry = entryForConversation(roster, chatId);
     return entry?.taskId === taskId ? entry : undefined;
   };
   /** Per Oh My Pi chat, what its prompt reads remembered. */
   const ompPrompts = new Map<string, OmpPromptMemory>();
-  const need = (chatId: string): AgentTileEntry => {
+  const need = (chatId: string): AgentEntry => {
     const entry = find(chatId);
     if (!entry) throw new Error('This chat is not loaded, so its agent cannot be reached.');
     return entry;
@@ -380,7 +380,7 @@ export function createTaskAgentPort(canvas: CanvasStore, taskId: string): TaskAg
   /**
    * The conversation's provider, recorded accounts and session, as the accounts slice reads them.
    */
-  const conversationOf = (entry: AgentTileEntry) => {
+  const conversationOf = (entry: AgentEntry) => {
     const data = conversationRegistry
       .get(entry.taskId)
       ?.conversations.get(entry.conversationId)?.data;
@@ -394,7 +394,7 @@ export function createTaskAgentPort(canvas: CanvasStore, taskId: string): TaskAg
       ...(data?.model ? { model: data.model } : {}),
     };
   };
-  const control = (entry: AgentTileEntry): SessionControlDeps => {
+  const control = (entry: AgentEntry): SessionControlDeps => {
     const chatId = entry.conversationId;
     return {
       kind: entry.type,
@@ -412,7 +412,7 @@ export function createTaskAgentPort(canvas: CanvasStore, taskId: string): TaskAg
       },
       start: () => startAgentSession(entry.projectId, entry.taskId, chatId),
       deliver: async (prompt) => {
-        if (entry.type !== 'acp') return deliverPromptWhenReady(canvas, chatId, prompt);
+        if (entry.type !== 'acp') return deliverPromptWhenReady(roster, chatId, prompt);
         await sendToAgent(find(chatId) ?? entry, prompt, true);
         return true;
       },
@@ -458,7 +458,7 @@ export function createTaskAgentPort(canvas: CanvasStore, taskId: string): TaskAg
     },
 
     watch(onChange) {
-      // The canvas entries follow the live conversation stores, and survive a task being reloaded.
+      // The roster entries follow the live conversation stores, and survive a task being reloaded.
       let previous = new Map(entries().map((entry) => [entry.conversationId, snapshotOf(entry)]));
       return reaction(
         () => new Map(entries().map((entry) => [entry.conversationId, snapshotOf(entry)])),
@@ -561,7 +561,7 @@ export function createTaskAgentPort(canvas: CanvasStore, taskId: string): TaskAg
       const started = await startAgentSession(entry.projectId, entry.taskId, chatId);
       if (!started) throw new Error('The agent was not running and could not be started.');
       const delivered = await deliverPromptWhenReady(
-        canvas,
+        roster,
         chatId,
         message,
         true,
@@ -648,7 +648,7 @@ export function createTaskAgentPort(canvas: CanvasStore, taskId: string): TaskAg
           .then(async (started) => {
             if (!started) return failed('did not start. Open its tab to see why.');
             const delivered = await deliverPromptWhenReady(
-              canvas,
+              roster,
               result.conversationId,
               input.prompt
             );

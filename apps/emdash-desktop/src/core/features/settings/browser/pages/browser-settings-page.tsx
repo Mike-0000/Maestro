@@ -1,6 +1,6 @@
 import { PageLayout } from '@emdash/ui/react/patterns';
+import { AppBrowserSettingsCard } from '../components/AppBrowserSettingsCard';
 import { BrowserSettingsCard } from '../components/BrowserSettingsCard';
-import { CanvasBrowserSettingsCard } from '../components/CanvasBrowserSettingsCard';
 
 export function BrowserSettingsPage() {
   return (
@@ -12,7 +12,7 @@ export function BrowserSettingsPage() {
       />
       <div className="flex flex-col gap-10">
         <BrowserSettingsCard />
-        <CanvasBrowserSettingsCard />
+        <AppBrowserSettingsCard />
       </div>
     </div>
   );

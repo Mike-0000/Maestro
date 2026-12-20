@@ -176,7 +176,7 @@ function harness(
   const files = {
     open: vi.fn(
       async (request: TaskFileRequest) =>
-        `Opened ${request.path} for the developer in an editor window on the canvas.`
+        `Opened ${request.path} for the developer in an editor pane in the agent's task view.`
     ),
   };
   const ports: ChatConductorPorts = {

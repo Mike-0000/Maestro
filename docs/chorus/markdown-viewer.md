@@ -2,7 +2,7 @@
 
 A read-only viewer for Markdown files that agents produce. An agent hands a file to the app
 through an MCP tool, or the developer clicks the file's path in the agent's terminal or chat. The
-viewer opens in a window that fits the view on screen and reloads when the file changes on disk.
+viewer opens as a tab in the agent's own task view and reloads when the file changes on disk.
 
 Claude Code is the target for now. Any agent that gets the session's `maestro` MCP server (see
 [agent-requests.md](agent-requests.md)) has the tool: today that is Claude and Codex in a
@@ -17,7 +17,7 @@ as `mcp__maestro__show_markdown`.
 | --------- | ------- | ---------------------------------------------------------------------------- |
 | `path`    | string  | Required. Absolute, or relative to the agent's working directory.            |
 | `present` | boolean | `true` opens the viewer now. Left out, the file is only offered.             |
-| `title`   | string  | Optional window title. Defaults to the file name.                            |
+| `title`   | string  | Optional tab title. Defaults to the file name.                               |
 
 ```json
 { "path": "docs/plan.md", "present": true }
@@ -36,31 +36,23 @@ tool reports that nothing was shown.
 
 ## Where the viewer opens
 
-`placeMarkdown` (`api/placement.ts`) decides from the view on screen. Each answer is a window in a
-system the app already had.
+`placeMarkdown` (`api/placement.ts`) decides from the view on screen. The viewer is always a
+`markdown` tab in the agent's **own** task view, in the pane to the right of the chat (split if
+there is none); it never opens beside another task that happens to be on screen.
 
-| View on screen                    | Window                                                             |
+| View on screen                    | What happens                                                       |
 | --------------------------------- | ------------------------------------------------------------------ |
-| Canvas                            | A document window (`doc:<id>`), a canvas window kind like a note   |
-| Task view (the agent, directly)   | A `markdown` tab in the pane to the right, split if there is none   |
+| The agent's own task view         | The tab opens there                                                |
+| Another task's view               | The tab opens in the agent's task view, which stays off screen; the developer gets a toast, "Nova presented a file", whose Show button takes them there |
 | Home, settings and other views    | The agent's task view is opened, then the tab as above             |
 
-On the canvas (`CanvasStore.openDoc`) the window joins the region the developer is in: the
-sub-canvas or desk in view, the staged region, or the one a stage of picked windows was opened
-from. On the main canvas it is placed beside the agent that sent it and joins a region like any
-new window, which by default is the project's sub-canvas. In a tiled region it takes a share of
-the space beside the agents, and gives it back when closed. On a stage of picked windows it joins
-the picked set in place. It moves, resizes, closes by voice and persists like other windows.
+An agent never pulls the developer away from the task they are watching. Only something the
+developer does (a link they click, the Open or Show button of a toast) brings the task view on
+screen. The agent is told where the file opened and, when it waits in its own task view, that the
+developer was told it is ready.
 
-Presenting also makes the window visible: a project filter that excludes it is cleared, a
-collapsed sub-canvas that holds it is expanded, and a window closed by a layout command reopens.
-
-In a task view the tab opens beside whichever task the developer is looking at, even when another
-task's agent sent the file: the tab keeps the workspace the file was checked against. The first
-file splits a pane to the right; later files open as tabs in that same pane.
-
-One file has one window: showing it again brings that window forward. A file whose task is not on
-the canvas (an automation run) opens in its task view instead.
+The first file splits a pane to the right; later files open as tabs in that same pane. One file
+has one tab: showing it again brings that tab forward.
 
 ## Links
 
@@ -104,11 +96,10 @@ All under `apps/emdash-desktop/src/`.
 | Access check                      | `node/markdown-access.ts`                                         |
 | Tool handler, request hub         | `node/show-markdown-handler.ts`, `node/show-markdown-hub.ts`      |
 | MCP registration                  | `main/host/agent-requests/show-markdown-tool.ts`                  |
-| Window choice and opening         | `api/placement.ts`, `api/browser/open-markdown-doc.ts`            |
+| Placement and opening             | `api/placement.ts`, `api/browser/open-markdown-doc.ts`            |
 | Requests from agents, in the window | `api/browser/show-request-bridge.ts`                            |
 | Viewer component                  | `contributions/browser/markdown-doc-view.tsx`                     |
 | Task tab                          | `browser/markdown-tab-provider.tsx`                               |
-| Canvas window                     | `core/features/canvas/browser/tiles/doc-tile.tsx`, `CanvasStore.openDoc` |
 
 Another tool can share the `maestro` server the same way: pass an `AgentSessionTool` to
 `AgentRequestServer` in `agent-session-mcp.ts`.
@@ -120,7 +111,6 @@ Another tool can share the `maestro` server the same way: pass an `AgentSessionT
   terminal. The agent can still show the file with the tool.
 - A file over 200 KB reloads only when its size changes: the files runtime that reports changes
   stops reading content above that size.
-- ACP chat tiles on the canvas have no clickable file links, as before this feature. Paths written
-  as plain text or inline code in ACP chat are not links; only Markdown links, file rows and
-  mentions are.
+- Paths written as plain text or inline code in ACP chat are not links; only Markdown links, file
+  rows and mentions are.
 - Headings have no anchors, so `#section` links do nothing.

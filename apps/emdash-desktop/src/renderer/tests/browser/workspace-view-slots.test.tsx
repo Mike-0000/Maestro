@@ -6,11 +6,14 @@ const navigationMocks = vi.hoisted(() => ({
   useWorkspaceSlots: vi.fn(),
 }));
 
-vi.mock('@core/features/canvas/browser/browser-surface-host', () => ({
-  BrowserSurfaceHost: () => null,
+vi.mock('@core/features/browser/contributions/browser/background-app-browser-host', () => ({
+  BackgroundAppBrowserHost: () => null,
 }));
 vi.mock('@core/features/conductor/browser/hud/conductor-hud', () => ({
   ConductorHud: () => null,
+}));
+vi.mock('@core/features/tasks/contributions/browser/task-windows-host', () => ({
+  TaskWindowsHost: () => null,
 }));
 vi.mock('@core/features/workbench/browser/sidebar/left-sidebar', () => ({
   LeftSidebar: () => null,
@@ -21,6 +24,7 @@ vi.mock('@core/features/workbench/browser/window-scope', () => ({
 vi.mock('@core/primitives/navigation/browser/navigation-hooks', () => ({
   useWorkspaceSlots: navigationMocks.useWorkspaceSlots,
   useWorkspaceViewParams: () => ({ params: {} }),
+  useViewParams: () => undefined,
 }));
 vi.mock('@core/primitives/theme/browser', () => ({ useTheme: () => undefined }));
 vi.mock('@renderer/lib/keybindings', () => ({

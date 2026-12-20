@@ -7,8 +7,8 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock('@emdash/ui/react/primitives', () => ({ toast: mocks.toast }));
-vi.mock('@core/features/canvas/contributions/browser/app-stores', () => ({
-  getCanvasStore: () => ({ spokenName: () => 'Nova' }),
+vi.mock('@core/features/agent-roster/contributions/browser/app-stores', () => ({
+  getAgentRosterStore: () => ({ spokenName: () => 'Nova' }),
 }));
 vi.mock('@core/primitives/logging/browser/logger', () => ({ log: { warn: vi.fn() } }));
 vi.mock('./client', () => ({ getMarkdownViewerClient: vi.fn() }));
@@ -28,25 +28,55 @@ function request(present: boolean): MarkdownShowRequest {
   return { id: 'm-1', at: '2026-10-10T00:00:00.000Z', conversationId: 'c1', doc, present };
 }
 
+const beside = { surface: 'task', projectId: 'p1', taskId: 't1', navigate: false } as const;
+
 beforeEach(() => {
   vi.clearAllMocks();
-  mocks.openMarkdownDoc.mockResolvedValue({ placement: { surface: 'canvas' }, opened: true });
+  mocks.openMarkdownDoc.mockResolvedValue({ placement: beside, opened: true });
 });
 
 describe('handleShowRequest', () => {
   it('opens a presented file at once and tells the agent where', async () => {
     const ack = await handleShowRequest(request(true));
 
-    expect(mocks.openMarkdownDoc).toHaveBeenCalledWith(doc, { conversationId: 'c1' });
+    expect(mocks.openMarkdownDoc).toHaveBeenCalledWith(doc, { reveal: false });
     expect(ack).toEqual({
       outcome: 'opened',
-      message: 'Opened plan.md for the developer in a window on the canvas.',
+      message: 'Opened plan.md for the developer in a pane beside the agent.',
     });
     expect(mocks.toast).not.toHaveBeenCalled();
   });
 
+  it("leaves a file presented while the developer watches another task in its own task's view, and tells them", async () => {
+    mocks.openMarkdownDoc.mockResolvedValue({
+      placement: {
+        surface: 'task',
+        projectId: 'p1',
+        taskId: 't1',
+        navigate: false,
+        elsewhere: true,
+      },
+      opened: true,
+    });
+    const ack = await handleShowRequest(request(true));
+
+    expect(ack.outcome).toBe('opened');
+    expect(ack.message).toMatch(/in its own task view/);
+    const [title, options] = mocks.toast.mock.calls[0] as [
+      string,
+      { action: { label: string; onClick: () => void } },
+    ];
+    expect(title).toBe('Nova presented a file');
+    expect(options.action.label).toBe('Show');
+
+    options.action.onClick();
+    await vi.waitFor(() =>
+      expect(mocks.openMarkdownDoc).toHaveBeenLastCalledWith(doc, { reveal: true })
+    );
+  });
+
   it('tells the agent the truth when the window did not come up', async () => {
-    mocks.openMarkdownDoc.mockResolvedValue({ placement: { surface: 'canvas' }, opened: false });
+    mocks.openMarkdownDoc.mockResolvedValue({ placement: beside, opened: false });
     expect((await handleShowRequest(request(true))).outcome).toBe('failed');
 
     mocks.openMarkdownDoc.mockRejectedValue(new Error('store gone'));
@@ -72,7 +102,7 @@ describe('handleShowRequest', () => {
 
     options.action.onClick();
     await vi.waitFor(() =>
-      expect(mocks.openMarkdownDoc).toHaveBeenCalledWith(doc, { conversationId: 'c1' })
+      expect(mocks.openMarkdownDoc).toHaveBeenCalledWith(doc, { reveal: true })
     );
   });
 });

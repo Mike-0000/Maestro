@@ -1,5 +1,5 @@
-import type { CanvasStore } from '@core/features/canvas/api/browser/stores/canvas-store';
-import { spokenProviderLabel } from '@core/features/canvas/api/provider-names';
+import type { AgentRosterStore } from '@core/features/agent-roster/api/browser/stores/agent-roster-store';
+import { spokenProviderLabel } from '@core/features/agent-roster/api/provider-names';
 import {
   asAvailableProject,
   getProjectManagerStore,
@@ -38,16 +38,16 @@ async function routerProviders(): Promise<ProviderOption[]> {
 
 /** The router's view of the app right now: roster, projects, providers, and conversation. */
 export async function routerInput(
-  canvas: CanvasStore,
+  agents: AgentRosterStore,
   utterance: string,
   context: ConversationSnapshot
 ): Promise<RouterInput> {
-  const roster = buildRoster(canvas);
-  const focusedId = focusedConversationId(canvas);
+  const roster = buildRoster(agents);
+  const focusedId = focusedConversationId(agents);
   const focused = roster.find((agent) => agent.id === focusedId) ?? null;
   const projects = availableProjects();
   // "Here" is the project on screen; with none on screen it is nothing, never the first project.
-  const here = currentProject(canvas)?.name;
+  const here = currentProject(agents)?.name;
   return {
     utterance,
     roster,

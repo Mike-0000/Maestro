@@ -27,16 +27,14 @@ const ATLAS_2: RosterAgent = {
   taskName: 'Billing export',
   projectName: 'chorus',
 };
-/** Its window is closed: still addressable, like a finished agent that was put away. */
 const ATLAS_3: RosterAgent = {
   id: 'atlas3',
   name: 'Atlas 3',
   providerLabel: 'Claude',
   taskName: 'Docs site',
   projectName: 'website',
-  hidden: true,
 };
-/** Named Kilo 3 on the canvas, titled "Vesper 3" where it was started, on a task "Vesper 2". */
+/** Named Kilo 3 in the roster, titled "Vesper 3" where it was started, on a task "Vesper 2". */
 const KILO_3: RosterAgent = {
   id: 'kilo3',
   name: 'Kilo 3',
@@ -111,15 +109,13 @@ describe('numbers', () => {
   });
 
   it('asks when the name without a number could be two agents', () => {
-    const open = [ATLAS_2, { ...ATLAS_3, hidden: undefined }];
+    const open = [ATLAS_2, ATLAS_3];
     const resolution = resolveAgent('Atlas', open, null);
     expect(resolution.kind).toBe('ambiguous');
     expect(resolution.kind === 'ambiguous' && resolution.candidates.map((a) => a.id)).toEqual([
       'atlas2',
       'atlas3',
     ]);
-    // A closed one does not make the open one ambiguous.
-    expect(idOf('Atlas', [ATLAS_2, ATLAS_3])).toBe('atlas2');
   });
 });
 
@@ -133,13 +129,13 @@ describe('words that sound like numbers', () => {
 
   it('reads them as the number when only that names an agent', () => {
     expect(idOf('Atlas too', [ATLAS_2, JASPER_3])).toBe('atlas2');
-    expect(idOf('Atlas to', [ATLAS_2, { ...ATLAS_3, hidden: undefined }])).toBe('atlas2');
+    expect(idOf('Atlas to', [ATLAS_2, { ...ATLAS_3 }])).toBe('atlas2');
   });
 
   it('asks when both readings name an agent, open or closed', () => {
     const atlas4: RosterAgent = { ...ATLAS_3, id: 'atlas4', name: 'Atlas 4' };
     for (const [said, roster] of [
-      ['Atlas too', [ATLAS, { ...ATLAS_2, hidden: true }]],
+      ['Atlas too', [ATLAS, { ...ATLAS_2 }]],
       ['Atlas for', [ATLAS, atlas4]],
     ] as const) {
       const resolution = resolveAgent(said, roster, null);
@@ -176,7 +172,7 @@ describe('names the developer chose', () => {
 
 describe('a name inside a project', () => {
   it("reaches a closed agent by its own name before an open one's name without the number", () => {
-    const closedAtlas: RosterAgent = { ...ATLAS, hidden: true };
+    const closedAtlas: RosterAgent = { ...ATLAS };
     expect(idOf('Atlas in chorus', [closedAtlas, ATLAS_2])).toBe('atlas');
     expect(idOf('Atlas 2 in chorus', [closedAtlas, ATLAS_2])).toBe('atlas2');
     expect(idOf('Atlas in website', [closedAtlas, ATLAS_2])).toBe('none');
@@ -236,8 +232,8 @@ describe('duplicate names', () => {
     ]);
   });
 
-  it('prefers the one whose window is open', () => {
-    expect(idOf('Atlas', [{ ...websiteAtlas, hidden: true }, chorusAtlas])).toBe('atlas');
+  it('asks between two of the same name in different projects', () => {
+    expect(idOf('Atlas', [websiteAtlas, chorusAtlas])).toBe('ambiguous');
   });
 });
 
@@ -255,7 +251,6 @@ describe('alternate titles', () => {
       providerLabel: 'Codex',
       taskName: 'Deploy',
       projectName: 'website',
-      hidden: true,
     };
     const vesper2: RosterAgent = { ...vesper3, id: 'vesper2', name: 'Vesper 2' };
     // Kilo 3 is open and titled "Vesper 3" on a task "Vesper 2"; the real ones are closed.
@@ -434,7 +429,7 @@ describe('names an agent had until a rename', () => {
   });
 
   it('lose to an agent that has the name now', () => {
-    const newAtlas3: RosterAgent = { ...ATLAS_3, id: 'new', hidden: true };
+    const newAtlas3: RosterAgent = { ...ATLAS_3, id: 'new' };
     expect(idOf('Atlas 3', [backend, newAtlas3])).toBe('new');
   });
 });

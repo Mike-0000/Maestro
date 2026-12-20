@@ -1,5 +1,5 @@
 import type { ConductorMode } from '../contract';
-import { isSingleAgentWithSubagents, type CloseScope } from '../grammar';
+import { isSingleAgentWithSubagents } from '../grammar';
 import { choiceOf, noulOf, type JevAnswer, type JevAnswers } from '../jev';
 import { unknownSpokenNames, type RosterAgent } from '../resolver';
 import {
@@ -30,7 +30,7 @@ export type RouterThresholds = { navigate: number; guarded: number; write: numbe
 
 /**
  * Per-class thresholds from the one user setting: navigation is visible and undoable (−0.10),
- * close/interrupt are harder to take back (the setting), and sends and spawns type into
+ * interrupting is harder to take back (the setting), and sends and spawns type into
  * agents or create tasks (+0.05).
  */
 export function thresholdsFrom(base: number): RouterThresholds {
@@ -48,11 +48,8 @@ export const ARTIFACT_THRESHOLD = 0.85;
 export const PENDING_QUESTION_CONFIDENCE = 0.9;
 
 export type RouterAction =
-  | { verb: 'focus' | 'status' | 'interrupt' | 'close' | 'reopen'; agent: RosterAgent }
-  | { verb: 'overview' }
+  | { verb: 'focus' | 'status' | 'interrupt'; agent: RosterAgent }
   | { verb: 'next' }
-  | { verb: 'close_many'; scope: CloseScope }
-  | { verb: 'reopen_all' }
   | { verb: 'send'; agent: RosterAgent; text: string; submit: boolean; rebind: boolean }
   | {
       verb: 'spawn';
@@ -447,13 +444,8 @@ function spawnAction(
 /** The catalog key the separate slot answers compose to, for the self-agreement check. */
 function composedKey(action: RouterAction): string {
   switch (action.verb) {
-    case 'overview':
     case 'next':
       return action.verb;
-    case 'close_many':
-      return catalogKey.closeMany(action.scope);
-    case 'reopen_all':
-      return catalogKey.reopenAll;
     case 'send':
       return catalogKey.agent('send_verbatim', action.agent.name);
     case 'spawn':
@@ -476,8 +468,6 @@ function agentAction(
     case 'focus':
     case 'status':
     case 'interrupt':
-    case 'close':
-    case 'reopen':
       return { ok: true, value: { verb: intent, agent }, confidence: 1 };
     case 'send_verbatim':
       return sendAction(answers, plan, agent);
@@ -630,14 +620,8 @@ export function decideRoute(
       : llm(joint ? 'catalog-disagrees' : 'no-catalog-answer');
 
   switch (name) {
-    case 'overview':
     case 'next':
       return act({ verb: name }, 1, 'direct');
-    case 'close_many': {
-      const bound = joint ? plan.catalog.actions.get(joint.choice) : undefined;
-      if (bound?.intent !== 'close_many' || !('scope' in bound)) return llm('no-close-scope');
-      return act({ verb: 'close_many', scope: bound.scope }, joint?.confidence ?? 0, 'direct');
-    }
     case 'spawn_blank':
     case 'spawn_with_brief': {
       const spawn = spawnAction(answers, plan, name, threshold);
@@ -650,9 +634,6 @@ export function decideRoute(
 
   // Agent-directed intents.
   const target = choiceOf(answers, 'target');
-  if (name === 'reopen' && target?.choice === SENTINEL.all) {
-    return act({ verb: 'reopen_all' }, target.confidence, 'direct');
-  }
   const split = target ? confusableSplit(target.probabilities, plan.confusable) : null;
   if (split) {
     const choices: { agent: RosterAgent; action: RouterAction }[] = [];

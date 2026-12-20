@@ -69,7 +69,7 @@ export type RouterRequest = {
 };
 
 function agentRubric(agent: RosterAgent, confusable: readonly string[] | undefined) {
-  const what = `${agent.providerLabel} agent working on "${agent.taskName}"${agent.hidden ? ' (window closed)' : ''}`;
+  const what = `${agent.providerLabel} agent working on "${agent.taskName}"`;
   return confusable?.length
     ? { what, not_for: `${confusable.join(' or ')}: a different agent with a similar name` }
     : what;
@@ -133,11 +133,8 @@ export function buildRouterRequest(input: RouterInput): RouterRequest {
   const holders = new Map<string, number>();
   const keyed = input.roster.map((agent) => ({ agent, key: normalizeSpoken(agent.name) }));
   for (const { key } of keyed) holders.set(key, (holders.get(key) ?? 0) + 1);
-  const visibleFirst = keyed
-    .filter(({ key }) => holders.get(key) === 1)
-    .map(({ agent }) => agent)
-    .sort((a, b) => Number(a.hidden ?? false) - Number(b.hidden ?? false));
-  for (const agent of visibleFirst.slice(0, JEV_MAX_CHOICE_OPTIONS - sentinels.length)) {
+  const named = keyed.filter(({ key }) => holders.get(key) === 1).map(({ agent }) => agent);
+  for (const agent of named.slice(0, JEV_MAX_CHOICE_OPTIONS - sentinels.length)) {
     targets.set(agent.name, agent);
     targetCriteria[agent.name] = agentRubric(agent, confusable.get(agent.name));
   }
@@ -172,7 +169,7 @@ export function buildRouterRequest(input: RouterInput): RouterRequest {
       instructions:
         'The `utterance` is a speech transcript from a developer who controls coding agents through Chorus, a voice assistant. What is it?',
       criteria: {
-        [ADDRESSEE.command]: 'A new command for Chorus about agents, projects, or the canvas',
+        [ADDRESSEE.command]: 'A new command for Chorus about agents, projects, or apps',
         [ADDRESSEE.answer]:
           'An answer to the question in `conversation.last_conductor_reply` (only when it asked one)',
         [ADDRESSEE.conversation]: 'A question, idea, or remark for Chorus itself; not a command',

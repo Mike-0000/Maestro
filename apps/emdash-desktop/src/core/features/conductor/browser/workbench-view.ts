@@ -1,4 +1,3 @@
-import { canvasViewDef } from '@core/features/canvas/contributions/views';
 import { taskViewDef } from '@core/features/tasks/contributions/views';
 import { getTaskComposition } from '@core/features/workbench/api/browser/task-composition-selectors';
 import { getNavigation } from '@core/primitives/navigation/browser/navigation-selectors';
@@ -14,13 +13,12 @@ function activeChat(pane: Pane): string | null {
 }
 
 /**
- * What the workbench shows right now, for the conductor's focus: the canvas, a task's view with
- * the chat in front, or another view. Read on every turn, so a change of view or tab is in the
+ * What the workbench shows right now, for the conductor's focus: a task's view with the chat in
+ * front, or another view. Read on every turn, so a change of view or tab is in the
  * next context.
  */
 export function readWorkbenchView(): WorkbenchView {
   const ref = getNavigation().currentRef;
-  if (ref.viewId === canvasViewDef.id) return { kind: 'canvas' };
   const params = ref.params as { projectId?: string; taskId?: string };
   if (ref.viewId !== taskViewDef.id || !params.projectId || !params.taskId) {
     return {

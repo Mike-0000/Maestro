@@ -1,6 +1,6 @@
 import { observable, runInAction } from 'mobx';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { AgentTileEntry } from '@core/features/canvas/api/browser/stores/canvas-store';
+import type { AgentEntry } from '@core/features/agent-roster/api/browser/stores/agent-roster-store';
 import {
   developerSubmissionsSince,
   noteDeveloperInput,
@@ -44,14 +44,14 @@ vi.mock('@core/features/conversations/api/browser/client', () => ({
 vi.mock('@core/features/conversations/api/browser/stores/conversation-registry', () => ({
   conversationRegistry: { get: mocks.registryGet },
 }));
-vi.mock('@core/features/canvas/api/browser/terminal-tail', () => ({
+vi.mock('@core/features/terminals/api/browser/terminal-tail', () => ({
   readTerminalTail: mocks.readTerminalTail,
 }));
 
 const ok = { success: true as const, data: undefined };
 const refused = (type: string) => ({ success: false as const, error: { type } });
 
-function entry(overrides: Partial<AgentTileEntry> = {}): AgentTileEntry {
+function entry(overrides: Partial<AgentEntry> = {}): AgentEntry {
   return {
     taskId: 'task-1',
     conversationId: 'conv-1',
@@ -60,7 +60,7 @@ function entry(overrides: Partial<AgentTileEntry> = {}): AgentTileEntry {
     type: 'pty',
     sessionActive: false,
     ...overrides,
-  } as AgentTileEntry;
+  } as AgentEntry;
 }
 
 /** The live conversation store the agent's hooks update. */
@@ -490,7 +490,7 @@ describe("passing the developer's images on to the agent", () => {
 // typing into Zulu's terminal, and Zulu got both as one prompt.
 describe('holding a message while the developer types in that terminal', () => {
   const SESSION = 'proj:task-1:conv-1';
-  const running = (overrides: Partial<AgentTileEntry> = {}) =>
+  const running = (overrides: Partial<AgentEntry> = {}) =>
     entry({ sessionActive: true, ...overrides });
   const pastes = () =>
     mocks.sendInput.mock.calls.map(([input]) => input.data as string).filter((d) => d !== '\r');

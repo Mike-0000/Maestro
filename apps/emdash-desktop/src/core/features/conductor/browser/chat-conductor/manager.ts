@@ -1,5 +1,5 @@
 import { comparer, observable, reaction, runInAction } from 'mobx';
-import type { CanvasStore } from '@core/features/canvas/api/browser/stores/canvas-store';
+import type { AgentRosterStore } from '@core/features/agent-roster/api/browser/stores/agent-roster-store';
 import {
   getTaskManagerStore,
   getTaskStore,
@@ -87,7 +87,7 @@ export class ChatConductorManager implements FrontConductorSource {
    * and claims no decisions, until `activateBrain()` runs on this page.
    */
   constructor(
-    private readonly canvas: CanvasStore,
+    private readonly roster: AgentRosterStore,
     private readonly conductor: ChatConductorStatusSource,
     private readonly link?: ConductorViewLink
   ) {}
@@ -112,7 +112,7 @@ export class ChatConductorManager implements FrontConductorSource {
   /**
    * The conductor the developer is looking at, whose thread the HUD's typed box and voice
    * commands reach: its task's session, named for the task, with the chat whose tab shows it.
-   * Null when no Conductor view is on screen (the canvas, a Raw view, another view) or
+   * Null when no Conductor view is on screen (a Raw view, another view) or
    * conductors cannot run.
    */
   get front(): FrontChatConductor | null {
@@ -120,12 +120,12 @@ export class ChatConductorManager implements FrontConductorSource {
     const best = frontmost([...this.screens.values()].filter((screen) => screen.conductor));
     const session = best ? this.sessions.get(best.taskId) : undefined;
     if (!best || !session) return null;
-    const entry = this.canvas.agentEntries.find(
+    const entry = this.roster.entries.find(
       (candidate) => candidate.conversationId === best.conversationId
     );
     return {
       session,
-      name: entry?.taskName ?? this.canvas.spokenName(best.conversationId),
+      name: entry?.taskName ?? this.roster.spokenName(best.conversationId),
       chatId: best.conversationId,
     };
   }
@@ -190,12 +190,12 @@ export class ChatConductorManager implements FrontConductorSource {
 
   /**
    * The conductor a view's command is for (brain only): the existing one, or a new one for a task
-   * on the canvas; undefined for a task this page does not know.
+   * in the roster; undefined for a task this page does not know.
    */
   sessionForCommand(taskId: string): ChatConductorSession | undefined {
     const existing = this.sessions.get(taskId);
     if (existing) return existing;
-    if (!this.canvas.agentEntries.some((entry) => entry.taskId === taskId)) return undefined;
+    if (!this.roster.entries.some((entry) => entry.taskId === taskId)) return undefined;
     return this.session(taskId);
   }
 
@@ -328,7 +328,7 @@ export class ChatConductorManager implements FrontConductorSource {
 
   /** The task's project is loaded and the task is gone from it: deleted, not unloaded. */
   private taskDeleted(taskId: string): boolean {
-    const entry = this.canvas.agentEntries.find((candidate) => candidate.taskId === taskId);
+    const entry = this.roster.entries.find((candidate) => candidate.taskId === taskId);
     if (entry) {
       this.taskProjects.set(taskId, entry.projectId);
       return false;
@@ -365,7 +365,7 @@ export class ChatConductorManager implements FrontConductorSource {
 
   actsFor(conversationId: string): boolean {
     if (!this.ready) return false;
-    const entry = this.canvas.agentEntries.find(
+    const entry = this.roster.entries.find(
       (candidate) => candidate.conversationId === conversationId
     );
     const session = entry ? this.sessions.get(entry.taskId) : undefined;
@@ -382,7 +382,7 @@ export class ChatConductorManager implements FrontConductorSource {
   private readonly decisions = new DecisionDesk({
     claimable: () => this.decidingChats,
     sessionFor: (conversationId) => {
-      const entry = this.canvas.agentEntries.find(
+      const entry = this.roster.entries.find(
         (candidate) => candidate.conversationId === conversationId
       );
       return entry ? (this.sessions.get(entry.taskId) ?? null) : null;
@@ -433,7 +433,7 @@ export class ChatConductorManager implements FrontConductorSource {
     const dispose = reaction(
       () => {
         if (this.waitingTasks.size === 0 && this.legacy.size === 0) return [];
-        return this.canvas.agentEntries
+        return this.roster.entries
           .filter(
             (entry) => this.waitingTasks.has(entry.taskId) || this.legacy.has(entry.conversationId)
           )
@@ -459,7 +459,7 @@ export class ChatConductorManager implements FrontConductorSource {
 
   /** The own threads of the task's loaded chats, except those already adopted. */
   private async readLegacy(taskId: string, adopted: readonly string[]): Promise<LegacyThread[]> {
-    const chats = this.canvas.agentEntries.filter(
+    const chats = this.roster.entries.filter(
       (entry) => entry.taskId === taskId && !adopted.includes(entry.conversationId)
     );
     if (chats.length === 0) return [];
@@ -491,9 +491,9 @@ export class ChatConductorManager implements FrontConductorSource {
           conversationIds.map((conversationId) => client.deleteChatThread({ conversationId }))
         );
       },
-      agent: createTaskAgentPort(this.canvas, taskId),
-      browsers: createTaskBrowserPort(this.canvas, taskId),
-      files: createTaskFilePort(this.canvas, taskId),
+      agent: createTaskAgentPort(this.roster, taskId),
+      browsers: createTaskBrowserPort(this.roster, taskId),
+      files: createTaskFilePort(this.roster, taskId),
       chatOnScreen: () => this.chatOnScreen(taskId),
       ready: () => this.ready,
       defaultAutonomy: () =>

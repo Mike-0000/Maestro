@@ -10,13 +10,12 @@ describe('answersMaestro', () => {
     expect(answersMaestro('tell it to run the tests', idle)).toBe(false);
   });
 
-  it('gives a yes, a no and a bare close to the confirmation on screen', () => {
+  it('gives a yes and a no to the confirmation on screen', () => {
     const pending = { ...idle, pending: true, busy: true };
     expect(answersMaestro('yes', pending)).toBe(true);
     expect(answersMaestro('go ahead', pending)).toBe(true);
     expect(answersMaestro('no', pending)).toBe(true);
     expect(answersMaestro('No, stop!', pending)).toBe(true);
-    expect(answersMaestro('close it', pending)).toBe(true);
     expect(answersMaestro('ask it why the build failed', pending)).toBe(false);
   });
 

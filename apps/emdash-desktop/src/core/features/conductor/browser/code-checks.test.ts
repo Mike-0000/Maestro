@@ -1,9 +1,9 @@
 import type Anthropic from '@anthropic-ai/sdk';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type {
-  AgentTileEntry,
-  CanvasStore,
-} from '@core/features/canvas/api/browser/stores/canvas-store';
+  AgentEntry,
+  AgentRosterStore,
+} from '@core/features/agent-roster/api/browser/stores/agent-roster-store';
 import {
   DEFAULT_CONDUCTOR_SETTINGS,
   type ConductorStatus,
@@ -13,6 +13,7 @@ import type { ConductorTalkLine, LineTurnResult } from '../api/voice-line';
 import { ConductorStore, type ConductorVoicePort } from './conductor-store';
 import type { InvestigationRun } from './investigation-client';
 import type * as Roster from './roster';
+import { seedWorkbenchView } from './roster';
 
 // Code checks inside the conductor store: the scout's answer reaches the model as fenced data,
 // and from then on the model's actions ask the developer first.
@@ -37,8 +38,8 @@ vi.mock('./investigation-client', () => ({
   runInvestigation: mocks.runInvestigation,
   runProjectLookup: mocks.runProjectLookup,
 }));
-vi.mock('@core/features/canvas/contributions/browser/app-stores', () => ({
-  getCanvasBrowserHost: () => ({}),
+vi.mock('@core/features/browser/contributions/browser/app-stores', () => ({
+  getTaskAppBrowsers: () => ({}),
 }));
 vi.mock('@core/features/browser/api/browser/client', () => ({ getBrowserClient: vi.fn() }));
 vi.mock('@core/features/agents/api/browser/client', () => ({ getAgentsClient: vi.fn() }));
@@ -93,9 +94,8 @@ function status(investigator: ConductorStatus['investigator']['state'] = 'ready'
   } as unknown as ConductorStatus;
 }
 
-function agent(): AgentTileEntry {
+function agent(): AgentEntry {
   return {
-    tileId: 'tile-atlas',
     conversationId: 'conv-atlas',
     taskId: 'task-atlas',
     projectId: 'proj',
@@ -116,48 +116,32 @@ function agent(): AgentTileEntry {
     linesDeleted: 0,
     createdAt: null,
     lastInteractedAt: null,
-  } as unknown as AgentTileEntry;
+  } as unknown as AgentEntry;
 }
 
-function fakeCanvas(entries: AgentTileEntry[], projectFilter: string | null): CanvasStore {
+function fakeRoster(entries: AgentEntry[], projectOnScreen: string | null): AgentRosterStore {
+  // The project on screen is the view's: a project page shows it with no agent in front.
+  seedWorkbenchView(() =>
+    projectOnScreen
+      ? { kind: 'other', viewId: 'project', projectId: projectOnScreen }
+      : { kind: 'other', viewId: 'none' }
+  );
   return {
-    agentEntries: entries,
-    visibleAgentEntries: entries,
+    entries,
+    entry: (conversationId: string) =>
+      entries.find((candidate) => candidate.conversationId === conversationId),
     attentionEntries: [],
-    browserEntries: [],
-    visibleBrowserEntries: [],
     projectOptions: [
       { id: 'proj', name: 'demo' },
       { id: 'other', name: 'website' },
     ],
-    projectFilter,
-    regionEntries: [],
-    layoutWindows: [],
-    selection: [],
-    lastChange: null,
-    focusedTileId: null,
-    focusedRegionId: null,
-    multiCanvas: false,
-    stageActive: false,
-    currentRegion: () => null,
-    previousRegionId: null,
-    newestRegionId: null,
-    visibleTileIds: () => entries.map((entry) => entry.tileId),
-    location: { kind: 'board', regionScope: null },
-    noteDrop: null,
     insights: new Map(),
     spokenName: () => 'Atlas',
     formerNamesOf: () => [],
-    isOffBoard: () => false,
     waitingSince: () => undefined,
-    regionOf: () => null,
-    windowName: (id: string) => id,
-    entryForTile: () => undefined,
     insight: () => undefined,
     setInsight: vi.fn(),
-    addNote: vi.fn(),
-    browserForTask: () => undefined,
-  } as unknown as CanvasStore;
+  } as unknown as AgentRosterStore;
 }
 
 function voice(): ConductorVoicePort {
@@ -219,7 +203,7 @@ function turn(content: unknown[], stopReason: string) {
 function setup(options: { investigator?: 'ready' | 'unavailable'; filter?: string | null } = {}) {
   mocks.status = status(options.investigator ?? 'ready');
   const filter = options.filter === undefined ? 'proj' : options.filter;
-  const store = new ConductorStore(fakeCanvas([agent()], filter), voice());
+  const store = new ConductorStore(fakeRoster([agent()], filter), voice());
   store.status = mocks.status as ConductorStatus;
   return store;
 }
@@ -421,17 +405,6 @@ describe('after a check, the model asks before it acts', () => {
     expect(await sendTurn('and have Atlas add a test for it')).toBe(true);
     // Two requests later the answer is gone from the context, and so is the reason to ask.
     expect(await sendTurn('now have Atlas run the linter')).toBe(false);
-    store.dispose();
-  });
-
-  it('sends a note the developer drops by hand at once, whatever the turn has read', async () => {
-    const store = setup();
-    store['turnTainted'] = true;
-    const sent = store['sendNote']('conv-atlas', 'remember the changelog');
-    await settle();
-    expect(store.pending).toBeNull();
-    await sent;
-    expect(mocks.sendToAgent).toHaveBeenCalledTimes(1);
     store.dispose();
   });
 });
