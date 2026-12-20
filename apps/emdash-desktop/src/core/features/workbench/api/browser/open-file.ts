@@ -13,8 +13,8 @@ export interface OpenFileContext {
 export interface OpenFileOptions {
   /** Task whose composition hosts the tab. Defaults to the focused task view. */
   context?: OpenFileContext;
-  /** Pane placement: the focused pane, or the pane to its right (split if needed). */
-  target?: 'active' | 'right';
+  /** Pane placement: the focused pane, the pane to its right (split if needed), or a given pane. */
+  target?: 'active' | 'right' | { paneId: string };
   /** Open as a preview (italic, replaced-by-next-preview) tab. Defaults to pinned. */
   preview?: boolean;
   /**
