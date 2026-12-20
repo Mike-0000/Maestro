@@ -69,6 +69,7 @@ describe('openWorkspaceFile', () => {
     });
     expect(mocks.openFileInTaskEditor).toHaveBeenCalledWith('p1', 't1', '/repo/.env.local', {
       target: 'right',
+      showInSidebar: false,
       line: 2,
     });
     expect(result).toEqual({
@@ -84,6 +85,7 @@ describe('openWorkspaceFile', () => {
     expect(mocks.navigate).not.toHaveBeenCalled();
     expect(mocks.openFileInTaskEditor).toHaveBeenCalledWith('p1', 't1', '/repo/.env.local', {
       target: 'right',
+      showInSidebar: false,
     });
     expect(result.opened).toBe(true);
   });
@@ -95,6 +97,7 @@ describe('openWorkspaceFile', () => {
     expect(mocks.navigate).not.toHaveBeenCalled();
     expect(mocks.openFileInTaskEditor).toHaveBeenCalledWith('p1', 't1', '/repo/.env.local', {
       target: 'right',
+      showInSidebar: false,
     });
     // Opened in its own task's view, though that view is not on screen.
     expect(result).toEqual({

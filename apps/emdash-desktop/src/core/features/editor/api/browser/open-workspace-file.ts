@@ -62,6 +62,8 @@ export async function openWorkspaceFile(
     const opened = await openFileInTaskEditor(projectId, taskId, file.path, {
       // One side pane for everything agents show, not a new split per file.
       target: layout ? besidePaneTarget(layout, 'file') : 'right',
+      // An agent showing a file leaves the Files sidebar closed if the developer closed it.
+      showInSidebar: false,
       ...(line ? { line } : {}),
     });
     // A file left waiting in another task's view is opened there; otherwise, opened in a view

@@ -49,7 +49,12 @@ export async function openFileInTaskEditor(
   projectId: string,
   taskId: string,
   filePath: string,
-  options: { target?: 'active' | 'right' | { paneId: string }; line?: number } = {}
+  options: {
+    target?: 'active' | 'right' | { paneId: string };
+    line?: number;
+    /** False leaves the Files sidebar as it is (files an agent opens). Defaults to true. */
+    showInSidebar?: boolean;
+  } = {}
 ): Promise<boolean> {
   const provisioned = asProvisioned(getTaskStore(projectId, taskId));
   if (!provisioned) return false;
@@ -65,6 +70,7 @@ export async function openFileInTaskEditor(
     context: { projectId, taskId },
     target: options.target ?? 'active',
     reveal: true,
+    ...(options.showInSidebar === false ? { showInSidebar: false } : {}),
   });
   if (!opened) return false;
   if (options.line === undefined) return true;

@@ -23,6 +23,11 @@ export interface OpenFileOptions {
    * clicks leave this off: the tree already shows the file and keeps focus.
    */
   reveal?: boolean;
+  /**
+   * With `reveal`, also open the Files sidebar on the file. Defaults to true. Files an agent opens
+   * pass false: the sidebar stays as the developer left it.
+   */
+  showInSidebar?: boolean;
 }
 
 /**
@@ -50,7 +55,7 @@ export function openFile(ref: HostFileRef, options: OpenFileOptions = {}): boole
   if (options.reveal) {
     focusTracker.transition({ mainPanel: 'editor' }, 'panel_switch');
     composition.setFocusedRegion('main');
-    composition.revealWorkspaceFile(path);
+    if (options.showInSidebar !== false) composition.revealWorkspaceFile(path);
   }
   return true;
 }
