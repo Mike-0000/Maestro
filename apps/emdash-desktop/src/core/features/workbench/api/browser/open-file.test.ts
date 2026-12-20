@@ -86,6 +86,20 @@ describe('openFile placement policy', () => {
     expect(composition.revealWorkspaceFile).toHaveBeenCalledWith('/repo/src/a.ts');
   });
 
+  it('reveal with showInSidebar false focuses the editor but leaves the sidebar alone', () => {
+    const composition = fakeComposition();
+    mocks.getTaskComposition.mockReturnValue(composition);
+
+    openFile(hostFileRefFromNativePath('/repo/src/a.ts'), {
+      context: CONTEXT,
+      reveal: true,
+      showInSidebar: false,
+    });
+
+    expect(composition.setFocusedRegion).toHaveBeenCalledWith('main');
+    expect(composition.revealWorkspaceFile).not.toHaveBeenCalled();
+  });
+
   it('defaults the context to the focused task view', () => {
     const composition = fakeComposition();
     mocks.getTaskComposition.mockReturnValue(composition);
