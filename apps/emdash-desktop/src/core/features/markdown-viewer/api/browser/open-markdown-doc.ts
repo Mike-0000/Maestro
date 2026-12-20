@@ -1,5 +1,3 @@
-import { getCanvasStore } from '@core/features/canvas/contributions/browser/app-stores';
-import { canvasViewDef } from '@core/features/canvas/contributions/views';
 import {
   asProvisioned,
   getTaskStore,
@@ -10,7 +8,12 @@ import { log } from '@core/primitives/logging/browser/logger';
 import { getNavigation } from '@core/primitives/navigation/browser/navigation-selectors';
 import type { MarkdownDoc } from '../contract';
 import { isMarkdownPath } from '../markdown-paths';
-import { placeMarkdown, type MarkdownPlacement, type ViewOnScreen } from '../placement';
+import {
+  placeMarkdown,
+  type MarkdownPlacement,
+  type MarkdownPlacementOptions,
+  type ViewOnScreen,
+} from '../placement';
 import { getMarkdownViewerClient } from './client';
 import type { MarkdownLinkOpener } from './markdown-link-seam';
 
@@ -24,10 +27,7 @@ export const MARKDOWN_TAB_KIND = 'markdown';
  */
 const TASK_TAB_TIMEOUT_MS = 6_000;
 
-export type MarkdownOpenOptions = {
-  /** The conversation whose agent the file came from; a canvas window opens beside it. */
-  readonly conversationId?: string;
-};
+export type MarkdownOpenOptions = MarkdownPlacementOptions;
 
 export type MarkdownOpenResult = {
   readonly placement: MarkdownPlacement;
@@ -38,7 +38,6 @@ export type MarkdownOpenResult = {
 /** The view the developer is looking at, as the placement rules see it. */
 export function viewOnScreen(): ViewOnScreen {
   const ref = getNavigation().currentRef;
-  if (ref.viewId === canvasViewDef.id) return { kind: 'canvas' };
   const { projectId, taskId } = ref.params as { projectId?: string; taskId?: string };
   return ref.viewId === taskViewDef.id && projectId && taskId
     ? { kind: 'task', projectId, taskId }
@@ -46,35 +45,15 @@ export function viewOnScreen(): ViewOnScreen {
 }
 
 /**
- * Opens a checked Markdown file in the window that fits the view on screen (see
- * `placeMarkdown`), and says where it went and whether it is showing. The same file opens once:
- * a second call brings its window forward.
+ * Opens a checked Markdown file in a tab beside its own task's agent (see `placeMarkdown`), and
+ * says where it went and whether it came up. The same file opens once: a second call brings its
+ * tab forward.
  */
 export async function openMarkdownDoc(
   doc: MarkdownDoc,
   options: MarkdownOpenOptions = {}
 ): Promise<MarkdownOpenResult> {
-  const placement = placeMarkdown(viewOnScreen(), doc);
-  if (placement.surface === 'canvas') {
-    const canvas = getCanvasStore();
-    const tileId = canvas.openDoc({
-      ...doc,
-      ...(options.conversationId ? { conversationId: options.conversationId } : {}),
-    });
-    if (tileId) return { placement, opened: canvas.isDocOnScreen(tileId) };
-    // The file's task has no place on the canvas (an automation run): its own view takes it.
-    return openInTaskView(
-      { surface: 'task', projectId: doc.projectId, taskId: doc.taskId, navigate: true },
-      doc
-    );
-  }
-  return openInTaskView(placement, doc);
-}
-
-async function openInTaskView(
-  placement: Extract<MarkdownPlacement, { surface: 'task' }>,
-  doc: MarkdownDoc
-): Promise<MarkdownOpenResult> {
+  const placement = placeMarkdown(viewOnScreen(), doc, options);
   if (placement.navigate) {
     getNavigation().navigate(
       taskViewDef({ projectId: placement.projectId, taskId: placement.taskId })
@@ -141,7 +120,6 @@ export const openAgentMarkdownLink: MarkdownLinkOpener = async (source, path) =>
   if (!provisioned) return false;
   return openMarkdownPath(
     { projectId: source.projectId, workspaceId: provisioned.workspaceId, taskId: source.taskId },
-    path,
-    source.conversationId ? { conversationId: source.conversationId } : {}
+    path
   );
 };

@@ -9,7 +9,7 @@ import { MarkdownShowBridge } from '../../api/browser/show-request-bridge';
 
 const markdownShowBridgeToken = scopedStoreToken<MarkdownShowBridge>('markdownViewer.showBridge');
 
-// The bridge reaches the canvas and navigation stores when a request arrives; register after both.
+// The bridge reaches the agent roster and navigation stores when a request arrives; register after both.
 export const markdownViewerAppStoreContributions: readonly AppScopedStoreContribution[] = [
   contributeScopedStore({
     token: markdownShowBridgeToken,

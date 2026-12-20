@@ -1,6 +1,6 @@
 import { computed, type IComputedValue } from 'mobx';
 import { observer } from 'mobx-react-lite';
-import { getCanvasStore } from '@core/features/canvas/contributions/browser/app-stores';
+import { getAgentRosterStore } from '@core/features/agent-roster/contributions/browser/app-stores';
 import { cn } from '@core/primitives/styling/browser/cn';
 import { ownershipCounts, ownershipLine } from '../../api/ownership-line';
 
@@ -25,17 +25,17 @@ export const ConductorOwnershipLine = observer(function ConductorOwnershipLine({
   );
 });
 
-type CanvasStore = ReturnType<typeof getCanvasStore>;
+type RosterStore = ReturnType<typeof getAgentRosterStore>;
 
-/** One line per canvas store, recounted when its agent entries change. */
-const lines = new WeakMap<CanvasStore, IComputedValue<string>>();
+/** One line per roster store, recounted when its agent entries change. */
+const lines = new WeakMap<RosterStore, IComputedValue<string>>();
 
 function ownershipText(): string {
-  const canvas = getCanvasStore();
-  let line = lines.get(canvas);
+  const roster = getAgentRosterStore();
+  let line = lines.get(roster);
   if (!line) {
-    line = computed(() => ownershipLine(ownershipCounts(canvas.agentEntries)));
-    lines.set(canvas, line);
+    line = computed(() => ownershipLine(ownershipCounts(roster.entries)));
+    lines.set(roster, line);
   }
   return line.get();
 }

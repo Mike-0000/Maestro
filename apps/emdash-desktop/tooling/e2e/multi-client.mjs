@@ -624,7 +624,6 @@ async function runScenario({ one, two }) {
 
   await conductorStep({ one, two });
   await terminalStep({ one, two });
-  await canvasStep({ one, two });
   await brainCreateStep({ one, two });
   await noReloadStep({ one, two });
   await closeStep({ one, two });
@@ -1065,93 +1064,25 @@ async function terminalStep({ one, two }) {
   }
 }
 
-/** The React Flow viewport transform of the canvas, or null when the canvas is not shown. */
-async function canvasTransform(client) {
-  return client.page.evaluate(
-    () => document.querySelector('.react-flow__viewport')?.style.transform ?? null
-  );
-}
-
-async function openCanvas(client) {
-  await client.page
-    .getByRole('button', { name: /^Canvas/ })
-    .first()
-    .click()
-    .catch(async () => {
-      await client.page.getByText('Canvas', { exact: true }).first().click();
-    });
-  await client.page.locator('.react-flow__pane').first().waitFor({ timeout: 30_000 });
-  await sleep(2000);
-}
-
-async function canvasStep({ one, two }) {
-  try {
-    await openCanvas(one);
-    await openCanvas(two);
-  } catch (error) {
-    skip('panning the canvas in ctx1 does not move ctx2', `canvas not shown: ${error.message}`);
-    return;
-  }
-  const beforeOne = await canvasTransform(one);
-  const beforeTwo = await canvasTransform(two);
-  // Drag the empty pane in ctx1 (a point where the pane itself is hit, not a tile: dragging a
-  // tile would move it, which is shared state).
-  const start = await one.page.evaluate(() => {
-    const pane = document.querySelector('.react-flow__pane');
-    const box = pane.getBoundingClientRect();
-    for (let fy = 0.2; fy <= 0.8; fy += 0.1) {
-      for (let fx = 0.2; fx <= 0.8; fx += 0.1) {
-        const x = box.left + box.width * fx;
-        const y = box.top + box.height * fy;
-        if (document.elementFromPoint(x, y) === pane) return { x, y };
-      }
-    }
-    return null;
+/** The task's tab strip: the names next to its "New conversation" (+) button. */
+async function conversationTabs(client) {
+  return client.page.evaluate(() => {
+    const plus = document.querySelector('button[aria-label="New conversation"]');
+    let strip = plus?.parentElement;
+    while (strip && !(strip.innerText ?? '').trim()) strip = strip.parentElement;
+    return (strip?.innerText ?? '')
+      .split('\n')
+      .map((name) => name.trim())
+      .filter(Boolean);
   });
-  if (!start) {
-    skip('panning the canvas in ctx1 does not move ctx2', 'no empty canvas point to drag');
-    return;
-  }
-  const { x: startX, y: startY } = start;
-  await one.page.mouse.move(startX, startY);
-  await one.page.mouse.down();
-  await one.page.mouse.move(startX - 180, startY + 120, { steps: 12 });
-  await one.page.mouse.up();
-  await sleep(4000);
-  const afterOne = await canvasTransform(one);
-  const afterTwo = await canvasTransform(two);
-  await shot(one, 'canvas-panned');
-  await shot(two, 'canvas-not-panned');
-  log('canvas transform ctx1', beforeOne, '->', afterOne, '; ctx2', beforeTwo, '->', afterTwo);
-  if (beforeOne === afterOne) {
-    skip(
-      'panning the canvas in ctx1 does not move ctx2',
-      `the drag did not pan ctx1 (${afterOne}); nothing to compare`
-    );
-    return;
-  }
-  check(
-    beforeTwo === afterTwo,
-    'panning the canvas in ctx1 does not move ctx2',
-    `ctx1 ${beforeOne} -> ${afterOne}; ctx2 ${beforeTwo} -> ${afterTwo}`
-  );
-}
-
-/** Text of every node on the canvas (agent windows, notes, browsers). */
-async function canvasNodes(client) {
-  return client.page.evaluate(() =>
-    [...document.querySelectorAll('.react-flow__node')].map((node) =>
-      (node.textContent ?? '').replace(/\s+/g, ' ').trim().slice(0, 200)
-    )
-  );
 }
 
 /**
  * The conductor's spawn_agent and add-chat run in the brain renderer (the host window here). With
  * no API key the conductor cannot spawn by itself, so the host window performs the same creation
  * through its UI (TaskManagerStore.createTask, ConversationManagerStore.createConversation), and
- * the views must show the result without a reload: in ctx2 a new canvas window, in ctx1 the task
- * in the sidebar and the new conversation tab inside the task.
+ * the views must show the result without a reload: the task in both sidebars, its running
+ * workspace in ctx2's task view, and the new conversation tab inside the task in both views.
  */
 async function brainCreateStep({ one, two }) {
   const projectName = scenarioTask?.projectName ?? 'demo-repo';
@@ -1162,7 +1093,6 @@ async function brainCreateStep({ one, two }) {
     return;
   }
   const hostClient = { name: 'host', page: host };
-  const nodesBefore = await canvasNodes(two);
   try {
     const newTask = host.getByRole('button', { name: `New conductor for ${projectName}` });
     if (!(await newTask.isVisible().catch(() => false))) {
@@ -1189,60 +1119,24 @@ async function brainCreateStep({ one, two }) {
     30_000
   ).catch(() => false);
   log('host window shows the brain task:', hostSees);
-  const sidebar = await waitFor(
-    'the brain task in ctx1',
-    async () => ((await bodyText(one)).includes(taskName) ? true : null),
-    20_000
-  ).catch(() => false);
-  await shot(one, 'brain-task');
-  check(
-    Boolean(sidebar),
-    'task created by the brain appears in a view without reload (ctx1 sidebar)',
-    sidebar ? '' : `"${taskName}" not in ctx1's page`
-  );
-  const tile = await waitFor(
-    'a canvas window for the brain task in ctx2',
-    async () => {
-      const nodes = await canvasNodes(two);
-      return nodes.some((text) => text.includes(taskName)) ? nodes : null;
-    },
-    20_000
-  ).catch(() => null);
-  check(
-    Boolean(tile),
-    "the brain's new agent gets a canvas window in a view without reload (ctx2)",
-    tile
-      ? `${nodesBefore.length} -> ${tile.length} canvas nodes`
-      : `ctx2 canvas nodes: ${JSON.stringify(await canvasNodes(two))}`
-  );
-  // The brain provisions the task right after creating it; the view must learn that too, or the
-  // window says the workspace is asleep while the agent runs.
-  const live = await waitFor(
-    "the brain task's window in ctx2 to show its running workspace",
-    async () => {
-      const windows = (await canvasNodes(two)).filter((text) => text.includes(taskName));
-      return windows.length > 0 && !windows.some((text) => /workspace is asleep/i.test(text))
-        ? windows
-        : null;
-    },
-    20_000
-  ).catch(() => null);
-  await shot(two, 'brain-task-canvas');
-  check(
-    Boolean(live),
-    "the brain's new task is provisioned in a view without reload (no 'asleep' window in ctx2)",
-    live
-      ? ''
-      : JSON.stringify(
-          (await canvasNodes(two))
-            .filter((text) => text.includes(taskName))
-            .map((t) => t.slice(0, 120))
-        )
-  );
+  for (const client of [one, two]) {
+    const sidebar = await waitFor(
+      `the brain task in ${client.name}`,
+      async () => ((await bodyText(client)).includes(taskName) ? true : null),
+      20_000
+    ).catch(() => false);
+    await shot(client, 'brain-task');
+    check(
+      Boolean(sidebar),
+      `task created by the brain appears in a view without reload (${client.name} sidebar)`,
+      sidebar ? '' : `"${taskName}" not in ${client.name}'s page`
+    );
+  }
 
-  // A conversation added by the brain to the existing task: ctx1 has the task open first.
+  // A conversation added by the brain to the existing task: both views have the task open first.
   try {
     await openTask(one, projectName, taskName);
+    await openTask(two, projectName, taskName);
     await openTask(hostClient, projectName, taskName);
   } catch (error) {
     skip(
@@ -1251,19 +1145,20 @@ async function brainCreateStep({ one, two }) {
     );
     return;
   }
-  // The task's tab strip: the names next to its "New conversation" (+) button.
-  const conversationTabs = (client) =>
-    client.page.evaluate(() => {
-      const plus = document.querySelector('button[aria-label="New conversation"]');
-      let strip = plus?.parentElement;
-      while (strip && !(strip.innerText ?? '').trim()) strip = strip.parentElement;
-      return (strip?.innerText ?? '')
-        .split('\n')
-        .map((name) => name.trim())
-        .filter(Boolean);
-    });
+  // The brain provisions the task right after creating it; the view must learn that too, or the
+  // task view says the workspace is asleep while the agent runs.
+  const live = await waitFor(
+    "the brain task's view in ctx2 to show its running workspace",
+    async () => (/workspace is asleep/i.test(await bodyText(two)) ? null : true),
+    20_000
+  ).catch(() => null);
+  await shot(two, 'brain-task-view');
+  check(
+    Boolean(live),
+    "the brain's new task is provisioned in a view without reload (no 'asleep' task view in ctx2)",
+    ''
+  );
   const tabsBefore = await conversationTabs(one);
-  const tilesBefore = (await canvasNodes(two)).length;
   try {
     await host.getByRole('button', { name: 'New conversation', exact: true }).first().click();
     const dialog = host.getByRole('dialog');
@@ -1280,31 +1175,22 @@ async function brainCreateStep({ one, two }) {
   await hostShot('brain-conversation-created');
   const hostTabs = await conversationTabs(hostClient);
   const added = hostTabs.filter((name) => !tabsBefore.includes(name));
-  const tabAppeared = await waitFor(
-    'the new conversation tab in ctx1',
-    async () => {
-      const now = await conversationTabs(one);
-      return added.length > 0 && added.every((name) => now.includes(name)) ? now : null;
-    },
-    20_000
-  ).catch(() => null);
-  await shot(one, 'brain-conversation');
-  check(
-    Boolean(tabAppeared),
-    'conversation added by the brain appears in a view without reload (ctx1 task tabs)',
-    `ctx1 tabs ${JSON.stringify(tabsBefore)} -> ${JSON.stringify(tabAppeared ?? (await conversationTabs(one)))}; host tabs ${JSON.stringify(hostTabs)}`
-  );
-  const tileAppeared = await waitFor(
-    'a second canvas window for the brain task in ctx2',
-    async () => ((await canvasNodes(two)).length > tilesBefore ? true : null),
-    20_000
-  ).catch(() => false);
-  await shot(two, 'brain-conversation-canvas');
-  check(
-    Boolean(tileAppeared),
-    'conversation added by the brain gets a canvas window in a view without reload (ctx2)',
-    `canvas nodes ${tilesBefore} -> ${(await canvasNodes(two)).length}`
-  );
+  for (const client of [one, two]) {
+    const tabAppeared = await waitFor(
+      `the new conversation tab in ${client.name}`,
+      async () => {
+        const now = await conversationTabs(client);
+        return added.length > 0 && added.every((name) => now.includes(name)) ? now : null;
+      },
+      20_000
+    ).catch(() => null);
+    await shot(client, 'brain-conversation');
+    check(
+      Boolean(tabAppeared),
+      `conversation added by the brain appears in a view without reload (${client.name} task tabs)`,
+      `${client.name} tabs ${JSON.stringify(tabsBefore)} -> ${JSON.stringify(tabAppeared ?? (await conversationTabs(client)))}; host tabs ${JSON.stringify(hostTabs)}`
+    );
+  }
 }
 
 async function closeStep({ one, two }) {

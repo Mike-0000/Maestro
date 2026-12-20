@@ -1,5 +1,5 @@
 import { toast } from '@emdash/ui/react/primitives';
-import { getCanvasStore } from '@core/features/canvas/contributions/browser/app-stores';
+import { getAgentRosterStore } from '@core/features/agent-roster/contributions/browser/app-stores';
 import { log } from '@core/primitives/logging/browser/logger';
 import type { ReviewAck, ReviewRequest } from '../contract';
 import { getMediaGenClient, type MediaGenClient } from './client';
@@ -78,7 +78,7 @@ export async function handleReviewRequest(request: ReviewRequest): Promise<Revie
 function offer(request: ReviewRequest): void {
   const { review, conversationId, itemCount } = request;
   const items = itemCount === 1 ? '1 item' : `${itemCount} items`;
-  toast(`${getCanvasStore().spokenName(conversationId)} has ${items} for you to review`, {
+  toast(`${getAgentRosterStore().spokenName(conversationId)} has ${items} for you to review`, {
     id: `media-review:${review.reviewId}`,
     description: review.title,
     duration: OFFER_TOAST_MS,

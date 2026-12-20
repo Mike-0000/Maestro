@@ -1,8 +1,8 @@
 import { toast, ToggleGroup } from '@emdash/ui/react/primitives';
 import { observer } from 'mobx-react-lite';
 import { useEffect, useId, useMemo } from 'react';
-import { spokenProviderLabel } from '@core/features/canvas/api/provider-names';
-import { getCanvasStore } from '@core/features/canvas/contributions/browser/app-stores';
+import { spokenProviderLabel } from '@core/features/agent-roster/api/provider-names';
+import { getAgentRosterStore } from '@core/features/agent-roster/contributions/browser/app-stores';
 import { getConversationAccountLabel } from '@core/features/claude-accounts/contributions/browser/accounts-providers';
 import { conversationRegistry } from '@core/features/conversations/api/browser/stores/conversation-registry';
 import { canIntegrateTask } from '@core/features/source-control/api/browser/stores/task-source-control-selectors';
@@ -81,9 +81,9 @@ export const ConductorLeadTab = observer(function ConductorLeadTab() {
   );
 });
 
-/** The task's chats as the board's rows: live state from the canvas store, in the task's order. */
+/** The task's chats as the board's rows: live state from the agent roster, in the task's order. */
 function boardRows(taskId: string, chatIds: readonly string[]): BoardRow[] {
-  const entries = getCanvasStore().agentEntries.filter((entry) => entry.taskId === taskId);
+  const entries = getAgentRosterStore().entries.filter((entry) => entry.taskId === taskId);
   const order = new Map(chatIds.map((id, index) => [id, index]));
   return entries
     .sort(
@@ -139,7 +139,7 @@ export const ConductorLeadContent = observer(function ConductorLeadContent() {
   const isActiveTask = useIsActiveTask(taskId);
   const openIntegrate = useOpenModal('integrateWorktreeModal');
   const manager = getChatConductorManager();
-  const browsers = useMemo(() => createTaskBrowserPort(getCanvasStore(), taskId), [taskId]);
+  const browsers = useMemo(() => createTaskBrowserPort(getAgentRosterStore(), taskId), [taskId]);
   const ready = manager.ready;
   const session = manager.peek(taskId);
   const [viewChoice, setViewChoice] = useMemento(conductorViewMemento);
@@ -173,7 +173,7 @@ export const ConductorLeadContent = observer(function ConductorLeadContent() {
   }, [onScreen, ready, session]);
 
   // What the footer can say about that chat, all read from stores already in memory.
-  const chat = chatId ? entryForConversation(getCanvasStore(), chatId) : undefined;
+  const chat = chatId ? entryForConversation(getAgentRosterStore(), chatId) : undefined;
   // The account of the chat's own provider: a Claude account, or a ChatGPT account for Codex and
   // Oh My Pi.
   const chatData = chatId

@@ -6,6 +6,12 @@ own sub-agent, to investigate a repository before it proposes a plan or starts a
 Written 2026-10-08. No code was changed. Paths that start with `conductor/` or `voice/` are under
 `apps/emdash-desktop/src/core/features/`.
 
+> **The canvas was removed (2026-12).** Each agent now lives in its own task view; there are no
+> tiles, regions, desks, stages or sticky notes, and the conductor tools `show_all`, `add_note`,
+> `close_agent`, `reopen_agent`, `describe_canvas`, `arrange_canvas`, `canvas_view`,
+> `filter_canvas` and `canvas_desks` (and `spawn_agent`'s `desk`) are gone. Where this text
+> says "tile" or "window", read "agent" or "the agent's task view".
+
 **Correction.** Later probes, made for the
 [implementation plan](conductor-subagent-plan.md), showed that `--safe-mode` does not make a
 scout safe. It keeps the user's permission settings, and on this machine the scout then read a
@@ -68,7 +74,7 @@ The loop is split across the two processes:
   one model call per round trip, through the Anthropic API or OpenRouter. It holds the API key,
   the system prompt, and the tool definitions, and enforces the daily token budget (`:158-168`).
 - **Renderer**: `modelLoop` (`conductor-store.ts:1485`) runs the round trips and executes every
-  tool against the live canvas and task stores (`executeTool` at `:1585`, `runTool` at `:1619`).
+  tool against the live agent roster and task stores (`executeTool` at `:1585`, `runTool` at `:1619`).
 
 Limits that matter for this study:
 
@@ -98,8 +104,7 @@ list stays identical for prompt caching, which means new tools are appended at t
 | See agents | `list_agents`, `read_agent`, `agent_details`, `recent_activity`, `find_conversations` |
 | Talk to agents | `send_to_agent`, `interrupt_agent`, `answer_permission` |
 | Start and end agents | `spawn_agent`, `propose_plan`, `stop_agent`, `archive_agent` |
-| Windows | `focus_agent`, `show_all`, `close_agent`, `reopen_agent`, `rename_agent`, `filter_canvas` |
-| Canvas layout | `describe_canvas`, `arrange_canvas`, `canvas_view`, `add_note` |
+| Agents in view | `focus_agent`, `rename_agent` |
 | App browser | `start_app`, `show_app`, `look_at_app`, `use_app`, `stop_app`, `close_app` |
 | Git | `check_conflicts` (read-only `git merge-tree`) |
 | Delivery | `delivery_status`, `enable_delivery`, and eight more delivery tools |
@@ -151,7 +156,7 @@ There are three ways to do it. They suit different jobs and are not exclusive.
 | What runs | The CLI's print mode, started by the main process | A normal terminal agent in a task | A chat session started with the ACP runtime's `launch` |
 | Exists today | No | Yes (`spawn_agent`) | Partly: `launch` is the documented headless verb and automations use it |
 | Task, worktree, DB row | None | Task and conversation rows | None required, but see the side effects below |
-| On the canvas | Only what we choose to show | A tile, which can be hidden | Only what we choose to show |
+| On screen | Only what we choose to show | An agent in its own task view | Only what we choose to show |
 | Read-only | CLI flags (strong for some CLIs) | Not today: full tool access | Provider modes (`plan`, `read-only`) |
 | Result | Final message on stdout, as JSON | Final reply after the turn ends | Final reply from the transcript |
 | In the same turn | Yes | No | Possible |
@@ -224,7 +229,7 @@ It costs more to do safely:
   one with visible sessions in the same project.
 
 The automations runtime is the nearest existing feature: its runs are tasks of type
-`automation-run`, which the canvas and sidebar leave out. It is not a fit as it stands. It waits by
+`automation-run`, which the sidebar leaves out. It is not a fit as it stands. It waits by
 polling every 5 seconds with a 2-minute startup grace, and its unattended mode for Claude Code is
 `bypassPermissions` (`automations/node/deployment-builder.ts:228`, under the same features
 directory), the opposite of read-only.
@@ -387,7 +392,7 @@ then cost a cheaper model's tokens in a separate context instead of the conducto
 | **Remote projects** | A local process cannot read an SSH project | Local projects only at first, as the context pack does today |
 | **High-risk area** | `AGENTS.md` lists provider process spawning as high risk | Call it out in the PR; reuse the exec and env helpers, add no new spawn code |
 
-### How it would show up on the canvas
+### How it would show up
 
 From least to most visible:
 
@@ -396,9 +401,8 @@ From least to most visible:
 2. **Conductor log**: each investigation is recorded as an action with its question, answer, time,
    and cost. The log panel already lists tool calls.
 3. **Evidence on the plan panel**: the files a plan was based on.
-4. **A scout tile** (later, for long runs): a compact tile that shows the stream, lives in the
-   plan's region, and closes itself. A hidden tile already keeps its agent running, so the
-   mechanics exist (`hideConversation` in `canvas/api/browser/stores/canvas-store.ts`).
+4. **A scout agent** (later, for long runs): a chat in a task view that shows the stream and
+   closes itself.
 
 ## 6. Recommendation
 

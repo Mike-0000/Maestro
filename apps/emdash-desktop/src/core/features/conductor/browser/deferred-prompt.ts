@@ -1,4 +1,4 @@
-import type { CanvasStore } from '@core/features/canvas/api/browser/stores/canvas-store';
+import type { AgentRosterStore } from '@core/features/agent-roster/api/browser/stores/agent-roster-store';
 import { log } from '@core/primitives/logging/browser/logger';
 import {
   CodexNotStartedError,
@@ -34,7 +34,7 @@ function reportedAsIs(error: unknown): boolean {
  * `DeliveryLeftUnsentError` or `DeliveryHeldError` (see `reportedAsIs`), for the caller to say as they are.
  */
 export async function deliverPromptWhenReady(
-  canvas: CanvasStore,
+  roster: AgentRosterStore,
   conversationId: string,
   prompt: string,
   submit = true,
@@ -43,10 +43,10 @@ export async function deliverPromptWhenReady(
 ): Promise<boolean> {
   const deadline = Date.now() + TIMEOUT_MS;
   while (Date.now() < deadline) {
-    const entry = entryForConversation(canvas, conversationId);
+    const entry = entryForConversation(roster, conversationId);
     if (entry?.sessionActive) {
       await new Promise((resolve) => setTimeout(resolve, BOOT_GRACE_MS));
-      const current = entryForConversation(canvas, conversationId) ?? entry;
+      const current = entryForConversation(roster, conversationId) ?? entry;
       try {
         await sendToAgent(current, prompt, submit, options);
         return true;
@@ -59,7 +59,7 @@ export async function deliverPromptWhenReady(
     await new Promise((resolve) => setTimeout(resolve, POLL_MS));
   }
   // The session list can trail the host: before giving up, ask the host itself.
-  const entry = entryForConversation(canvas, conversationId);
+  const entry = entryForConversation(roster, conversationId);
   if (!entry) return false;
   try {
     return await sendToLiveSession(entry, prompt, submit, options);

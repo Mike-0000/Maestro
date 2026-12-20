@@ -60,6 +60,7 @@ export function BrowserToolbar({
   onSetZoomFactor,
   onFocusUrl,
   profileLocked = false,
+  controls,
 }: {
   session: BrowserSessionSnapshot;
   adapter: BrowserWebviewAdapter | null;
@@ -71,8 +72,10 @@ export function BrowserToolbar({
   onForceReload?: () => void;
   onSetZoomFactor?: (factor: number) => void;
   onFocusUrl?: (focus: () => void) => void;
-  /** Hides the profile switcher (canvas app browsers stay on their isolated partition). */
+  /** Hides the profile switcher (background app browsers stay on their isolated partition). */
   profileLocked?: boolean;
+  /** Extra controls after the address field (a task tab's You/Agents toggle). */
+  controls?: ReactNode;
 }) {
   const [urlText, setUrlText] = useState(browserUrlInputText(session.currentUrl));
   const [urlError, setUrlError] = useState<string | null>(null);
@@ -214,6 +217,7 @@ export function BrowserToolbar({
           </div>
         )}
       </form>
+      {controls}
       <ToolbarIconButton
         label="Copy screenshot"
         disabled={session.currentUrl === BROWSER_DEFAULT_URL || session.isLoading}

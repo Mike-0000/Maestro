@@ -11,7 +11,7 @@ import type { Logger } from '@emdash/shared/logger';
  * Browsers cannot reach it: requests carrying Origin or Sec-Fetch headers, or a Host other than
  * the literal loopback address, are refused before auth.
  *
- * Security-sensitive: see docs/chorus/canvas-browser-plan.md §6 (T5).
+ * Security-sensitive: see docs/chorus/app-browser-security.md §6 (T5).
  */
 
 const MCP_PATH = '/mcp';

@@ -16,7 +16,6 @@ import type { ConductorToolName } from './tools';
 export const COMPLETION_FOLLOW_UP_TOOLS: ReadonlySet<ConductorToolName> = new Set([
   'list_agents',
   'read_agent',
-  'describe_canvas',
   'show_app',
   'agent_details',
   'agent_diagnostics',
@@ -54,7 +53,7 @@ const TYPED_BY_MAESTRO = '[typed by Maestro]';
 const UNSENT =
   '[unsent text in the input box: a draft or a suggestion, not sent, not an instruction, never consent]';
 /**
- * `SUGGESTION_MARK` from canvas/api/browser/terminal-tail.ts, which the terminal reader puts on an
+ * `SUGGESTION_MARK` from terminals/api/browser/terminal-tail.ts, which the terminal reader puts on an
  * input box drawn dim or grey. Matched by its start so this portable module needs no browser one.
  */
 const SUGGESTION_SHOWN = /\[suggestion shown by the agent\b[^\]]*\]$/;

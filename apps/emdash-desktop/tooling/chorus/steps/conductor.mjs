@@ -20,14 +20,8 @@ export default async function conductor({ app, page, shot, log }) {
   await passOnboarding(page);
   await openDemoProject({ app, page });
   await page.waitForTimeout(8000);
-  await page.getByRole('button', { name: 'Canvas', exact: true }).click();
-  await page.waitForTimeout(5000);
   log('hud idle:', await hudText(page));
   await shot('hud-idle');
-
-  await typeCommand(page, 'take a note: ship the voice HUD');
-  await page.waitForTimeout(1500);
-  log('after note:', await hudText(page));
 
   await typeCommand(page, 'what is claude 1 doing');
   await page.waitForTimeout(3000);
@@ -42,8 +36,6 @@ export default async function conductor({ app, page, shot, log }) {
   await page.waitForTimeout(800);
   log('after cancel:', await hudText(page));
 
-  await typeCommand(page, 'show all');
-  await page.waitForTimeout(1500);
   await typeCommand(page, 'refactor the whole thing into three packages please');
   await page.waitForTimeout(3000);
   log('llm without key:', await hudText(page));

@@ -1,4 +1,4 @@
-import { CANVAS_COMMAND_PALETTE_ITEMS } from '@core/features/canvas/contributions/palette';
+import { AGENT_ROSTER_COMMAND_PALETTE_ITEMS } from '@core/features/agent-roster/contributions/palette';
 import { CODEX_ACCOUNTS_COMMAND_PALETTE_ITEMS } from '@core/features/claude-accounts/contributions/codex-palette';
 import { OMP_ACCOUNTS_COMMAND_PALETTE_ITEMS } from '@core/features/claude-accounts/contributions/omp-palette';
 import { CLAUDE_ACCOUNTS_COMMAND_PALETTE_ITEMS } from '@core/features/claude-accounts/contributions/palette';
@@ -13,7 +13,7 @@ import { COMMAND_CATALOG } from './command-catalog';
 export const COMMAND_PALETTE_CATALOG = defineCommandPaletteCatalog(COMMAND_CATALOG, [
   ...WORKBENCH_COMMAND_PALETTE_ITEMS,
   ...TASK_COMMAND_PALETTE_ITEMS,
-  ...CANVAS_COMMAND_PALETTE_ITEMS,
+  ...AGENT_ROSTER_COMMAND_PALETTE_ITEMS,
   ...VOICE_COMMAND_PALETTE_ITEMS,
   ...CLAUDE_ACCOUNTS_COMMAND_PALETTE_ITEMS,
   ...CODEX_ACCOUNTS_COMMAND_PALETTE_ITEMS,

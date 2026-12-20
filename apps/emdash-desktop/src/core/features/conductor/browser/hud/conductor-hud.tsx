@@ -17,7 +17,6 @@ import {
 } from 'lucide-react';
 import { observer } from 'mobx-react-lite';
 import { useEffect, useMemo, useRef, useState, type ReactElement, type ReactNode } from 'react';
-import { getCanvasStore } from '@core/features/canvas/contributions/browser/app-stores';
 import { settingsViewDef } from '@core/features/settings/contributions/views';
 import { getTalkStore } from '@core/features/talk/contributions/browser/app-stores';
 import {
@@ -71,7 +70,7 @@ const HUD_ROUND_LIVE = 'bg-accent text-accent-foreground';
  * icon buttons on the right. Everything else it has to show (the call on the line, a
  * confirmation, a code check, dictation, the reply, an error, the history, the plan, the local
  * update) is a card raised above the bar, so the bar itself never moves or grows. Typing an
- * agent's name (or the start of it) in the box offers to open that agent on the canvas.
+ * agent's name (or the start of it) in the box offers to start that agent.
  */
 export const ConductorHud = observer(function ConductorHud() {
   const voice = getVoiceStore();
@@ -123,10 +122,6 @@ export const ConductorHud = observer(function ConductorHud() {
   const transcribing = voice.phase === 'transcribing';
   const error = voice.error ?? conductor.error;
 
-  // Spoken-name badges on canvas windows while the mic is open.
-  useEffect(() => {
-    getCanvasStore().setListening(listening);
-  }, [listening]);
   const showUtterance = Boolean(
     (conductor.busy || replyVisible) && conductor.lastUtterance && !listening && !transcribing
   );
@@ -193,8 +188,6 @@ export const ConductorHud = observer(function ConductorHud() {
           )}
         </HudCard>
       )}
-
-      <LayoutUndoChip />
 
       {conductor.pending && <PendingActionCard />}
 
@@ -701,7 +694,7 @@ const ErrorCard = observer(function ErrorCard() {
 
 /**
  * The typed side of the conductor: free text goes to the conductor like speech, and an agent name
- * (or its start, or an abbreviation like "omp") offers to open that agent on the canvas. Arrow
+ * (or its start, or an abbreviation like "omp") offers to start that agent. Arrow
  * keys move through the offers, Enter picks one, and Esc drops them so Enter sends the text.
  */
 const CommandBox = observer(function CommandBox({
@@ -940,32 +933,6 @@ function HudIconButton({
     </HudTip>
   );
 }
-
-/** How long a voice layout change offers a one-click undo. */
-const LAYOUT_UNDO_VISIBLE_MS = 12_000;
-
-/** "Grouped Atlas and Bravo into Review · Undo" after a spoken layout change. */
-const LayoutUndoChip = observer(function LayoutUndoChip() {
-  const canvas = getCanvasStore();
-  const change = canvas.lastChange;
-  const spoken = change !== null && (change.source === 'voice' || change.source === 'typed');
-  const visible = useRecentlyChanged(spoken ? change.at : 0, LAYOUT_UNDO_VISIBLE_MS);
-  if (!visible || !canvas.canUndo || canvas.undoLabel !== change?.label) return null;
-  return (
-    <HudCard className="flex w-auto max-w-xl items-center gap-4 rounded-lg py-2">
-      <span className="min-w-0 truncate text-xs text-foreground-muted">{change.label}</span>
-      <Button
-        type="button"
-        variant="text"
-        size="xs"
-        aria-label={`Undo: ${change.label}`}
-        onClick={() => canvas.undo()}
-      >
-        Undo
-      </Button>
-    </HudCard>
-  );
-});
 
 /** True for `durationMs` after `changedAt` (a timestamp) changes. */
 function useRecentlyChanged(changedAt: number, durationMs: number): boolean {

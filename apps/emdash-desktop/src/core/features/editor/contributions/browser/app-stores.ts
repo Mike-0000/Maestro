@@ -7,7 +7,7 @@ import { FileOpenBridge } from '../../api/browser/open-request-bridge';
 
 const fileOpenBridgeToken = scopedStoreToken<FileOpenBridge>('editor.fileOpenBridge');
 
-// The bridge reaches the canvas and navigation stores when a request arrives; register after both.
+// The bridge reaches the agent roster and navigation stores when a request arrives; register after both.
 export const editorAppStoreContributions: readonly AppScopedStoreContribution[] = [
   contributeScopedStore({
     token: fileOpenBridgeToken,

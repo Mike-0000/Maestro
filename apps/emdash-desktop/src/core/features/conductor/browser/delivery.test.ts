@@ -1,8 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type {
-  AgentTileEntry,
-  CanvasStore,
-} from '@core/features/canvas/api/browser/stores/canvas-store';
+  AgentEntry,
+  AgentRosterStore,
+} from '@core/features/agent-roster/api/browser/stores/agent-roster-store';
 import { DEFAULT_CONDUCTOR_SETTINGS, type ConductorStatus } from '../api/contract';
 import { ConductorStore, type ConductorVoicePort } from './conductor-store';
 import type * as Roster from './roster';
@@ -26,8 +26,8 @@ vi.mock('../api/browser/client', () => ({
     getStatus: vi.fn(async () => mocks.status),
   }),
 }));
-vi.mock('@core/features/canvas/contributions/browser/app-stores', () => ({
-  getCanvasBrowserHost: () => ({}),
+vi.mock('@core/features/browser/contributions/browser/app-stores', () => ({
+  getTaskAppBrowsers: () => ({}),
 }));
 vi.mock('@core/features/browser/api/browser/client', () => ({ getBrowserClient: vi.fn() }));
 vi.mock('@core/features/agents/api/browser/client', () => ({ getAgentsClient: vi.fn() }));
@@ -70,9 +70,8 @@ vi.mock('./roster', async (importOriginal) => ({
   installedProviders: vi.fn(async () => []),
 }));
 
-function agent(overrides: Partial<AgentTileEntry> = {}): AgentTileEntry {
+function agent(overrides: Partial<AgentEntry> = {}): AgentEntry {
   return {
-    tileId: 'tile-echo',
     conversationId: 'conv-echo',
     taskId: 'task-echo',
     projectId: 'proj',
@@ -94,48 +93,26 @@ function agent(overrides: Partial<AgentTileEntry> = {}): AgentTileEntry {
     createdAt: null,
     lastInteractedAt: null,
     ...overrides,
-  } as AgentTileEntry;
+  } as AgentEntry;
 }
 
-function fakeCanvas(entries: AgentTileEntry[]): CanvasStore {
+function fakeRoster(entries: AgentEntry[]): AgentRosterStore {
   return {
-    agentEntries: entries,
-    visibleAgentEntries: entries,
+    entries,
+    entry: (conversationId: string) =>
+      entries.find((candidate) => candidate.conversationId === conversationId),
     attentionEntries: [],
-    browserEntries: [],
-    visibleBrowserEntries: [],
     projectOptions: [{ id: 'proj', name: 'demo' }],
-    projectFilter: null,
-    layoutSettings: { groupPlanAgents: false, speakLayoutConfirmations: false },
-    regionEntries: [],
-    layoutWindows: [],
-    selection: [],
-    lastChange: null,
-    focusedTileId: null,
-    focusedRegionId: null,
-    multiCanvas: false,
-    stageActive: false,
-    currentRegion: () => null,
-    previousRegionId: null,
-    newestRegionId: null,
-    visibleTileIds: () => entries.map((entry) => entry.tileId),
-    location: { kind: 'board', regionScope: null },
-    noteDrop: null,
     insights: new Map(),
     spokenName: () => 'Echo',
     formerNamesOf: () => [],
-    isOffBoard: () => false,
     waitingSince: () => undefined,
-    regionOf: () => null,
-    windowName: (id: string) => id,
-    entryForTile: (tileId: string) => entries.find((entry) => entry.tileId === tileId),
     insight: () => undefined,
     setInsight: vi.fn(),
-    browserForTask: () => undefined,
-  } as unknown as CanvasStore;
+  } as unknown as AgentRosterStore;
 }
 
-function setup(entry: AgentTileEntry) {
+function setup(entry: AgentEntry) {
   const announce = vi.fn();
   const speech = {
     muted: false,
@@ -148,7 +125,7 @@ function setup(entry: AgentTileEntry) {
     setCaptureHandler: vi.fn(),
     setTapGate: vi.fn(),
   } as unknown as ConductorVoicePort;
-  const store = new ConductorStore(fakeCanvas([entry]), speech);
+  const store = new ConductorStore(fakeRoster([entry]), speech);
   mocks.status = {
     configured: true,
     jevReady: false,

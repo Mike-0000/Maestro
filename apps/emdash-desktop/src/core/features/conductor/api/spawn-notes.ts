@@ -5,7 +5,7 @@
  */
 
 export type SpawnPeer = {
-  /** The name the developer says: its window name on the canvas. */
+  /** The name the developer says: its spoken name. */
   readonly name: string;
   /** Another title it goes by. */
   readonly title?: string;

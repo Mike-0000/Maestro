@@ -28,7 +28,6 @@ export const CONDUCTOR_COMMAND_CHANNEL = 'conductor';
 // ── Where the sender is looking ─────────────────────────────────────────────
 
 export const workbenchViewSchema = z.discriminatedUnion('kind', [
-  z.object({ kind: z.literal('canvas') }),
   z.object({
     kind: z.literal('task'),
     projectId: z.string().max(200),
@@ -45,7 +44,7 @@ export const workbenchViewSchema = z.discriminatedUnion('kind', [
 
 export const focusSchema = z.object({
   agentId: z.string().max(200).nullable(),
-  surface: z.enum(['canvas', 'stage', 'task-view', 'call', 'none']),
+  surface: z.enum(['task-view', 'call', 'none']),
   why: z.string().max(500),
 });
 
@@ -195,7 +194,6 @@ export const planDisplaySchema = z.object({
       subtasks: z.array(plannedSubtaskSchema),
       status: z.enum(['proposed', 'running', 'done', 'cancelled']),
       createdAt: z.number(),
-      regionName: z.string().optional(),
     })
     .nullable(),
   conflicts: conflictReportSchema.nullable(),

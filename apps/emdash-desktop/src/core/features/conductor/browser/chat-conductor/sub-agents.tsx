@@ -1,6 +1,6 @@
 import { StateGlyph } from '@emdash/ui/react/components';
 import { observer } from 'mobx-react-lite';
-import { getCanvasStore } from '@core/features/canvas/contributions/browser/app-stores';
+import { getAgentRosterStore } from '@core/features/agent-roster/contributions/browser/app-stores';
 import { formatConversationTitleForDisplay } from '@core/features/conversations/api/browser/conversation-title-utils';
 import { entryForConversation } from '../roster';
 import { subAgentChatSummary, taskSubAgents, type RunningSubAgents } from './sub-agent-strip';
@@ -31,16 +31,16 @@ export function HelpersFact({ running }: { running: RunningSubAgents }) {
 
 /**
  * The helpers fact for a task's chats, in the order given, read live from the agent entries the
- * canvas keeps for them. A chat's name is its window title, as the task view's tab shows it.
+ * roster keeps for them. A chat's name is its window title, as the task view's tab shows it.
  */
 export const ChatHelpers = observer(function ChatHelpers({
   conversationIds,
 }: {
   conversationIds: readonly string[];
 }) {
-  const canvas = getCanvasStore();
+  const roster = getAgentRosterStore();
   const chats = conversationIds.map((id) => {
-    const entry = entryForConversation(canvas, id);
+    const entry = entryForConversation(roster, id);
     return {
       id,
       name: entry

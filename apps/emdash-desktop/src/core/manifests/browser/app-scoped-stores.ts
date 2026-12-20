@@ -1,4 +1,5 @@
-import { canvasAppStoreContributions } from '@core/features/canvas/contributions/browser/app-stores';
+import { agentRosterAppStoreContributions } from '@core/features/agent-roster/contributions/browser/app-stores';
+import { browserAppStoreContributions } from '@core/features/browser/contributions/browser/app-stores';
 import { claudeAccountsAppStoreContributions } from '@core/features/claude-accounts/contributions/browser/app-stores';
 import { codexAccountsAppStoreContributions } from '@core/features/claude-accounts/contributions/browser/codex-app-stores';
 import { ompAccountsAppStoreContributions } from '@core/features/claude-accounts/contributions/browser/omp-app-stores';
@@ -32,9 +33,11 @@ export const appStoreContributions: readonly AppScopedStoreContribution[] = [
   ...taskAppStoreContributions,
   ...machinesAppStoreContributions,
   ...workbenchAppStoreContributions,
-  ...canvasAppStoreContributions,
+  // The roster resolves the Projects store at create time.
+  ...agentRosterAppStoreContributions,
+  ...browserAppStoreContributions,
   ...markdownViewerAppStoreContributions,
-  // Both bridges reach navigation, the canvas and the conductor's messenger lazily, per event.
+  // Both bridges reach navigation, the agent roster and the conductor's messenger lazily, per event.
   ...mediaGenAppStoreContributions,
   ...editorAppStoreContributions,
   ...voiceAppStoreContributions,

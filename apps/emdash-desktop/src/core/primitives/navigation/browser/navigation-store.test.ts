@@ -107,6 +107,32 @@ describe('NavigationStore', () => {
     expect(history.entries).toHaveLength(1);
   });
 
+  it('opens the previous view when the last one was the removed canvas', () => {
+    const store = buildStore();
+    store.attachMemento(
+      historyHandle({
+        version: '1',
+        entries: [
+          { viewId: 'project', params: { projectId: 'p1' } },
+          { viewId: 'canvas', params: {} },
+        ],
+        index: 1,
+      })
+    );
+
+    expect(store.currentRef).toMatchObject({ viewId: 'project', params: { projectId: 'p1' } });
+    expect(history.entries.map((entry) => entry.ref.viewId)).toEqual(['project']);
+  });
+
+  it('opens Home when the canvas was the only view in history', () => {
+    const store = buildStore();
+    store.attachMemento(
+      historyHandle({ version: '1', entries: [{ viewId: 'canvas', params: {} }], index: 0 })
+    );
+
+    expect(store.currentRef.viewId).toBe(homeViewDef.id);
+  });
+
   it('seeds the new stack from the legacy navigation memento', () => {
     const store = buildStore();
     const legacy = legacyHandle({

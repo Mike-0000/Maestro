@@ -2,7 +2,6 @@ import { PageLayout, SettingsRow, SettingsSection } from '@emdash/ui/react/patte
 import { Button, Input, Select, Switch, Textarea } from '@emdash/ui/react/primitives';
 import { observer } from 'mobx-react-lite';
 import { useEffect, useState } from 'react';
-import { getCanvasStore } from '@core/features/canvas/contributions/browser/app-stores';
 import { getMachinesClient } from '@core/features/machines/api/browser/client';
 import { getProjectsWireClient } from '@core/features/projects/api/browser/client';
 import {
@@ -371,10 +370,6 @@ export const ChorusSettingsPage = observer(function ChorusSettingsPage() {
             description="Reads replies aloud with Gemini voices; Google bills by the length of audio."
             present={credentials?.gemini}
           />
-        </SettingsSection>
-
-        <SettingsSection title="Canvas">
-          <CanvasSettings />
         </SettingsSection>
 
         <SettingsSection title="Voice">
@@ -2017,97 +2012,3 @@ function WindowsChecks() {
     </SettingsSection>
   );
 }
-
-const CanvasSettings = observer(function CanvasSettings() {
-  const canvas = getCanvasStore();
-  return (
-    <>
-      <SettingsRow
-        label="Open on the canvas"
-        description="Start Maestro on the canvas instead of the last view you had open."
-        control={
-          <Switch
-            checked={canvas.openOnLaunch}
-            onCheckedChange={(next) => canvas.setOpenOnLaunch(next)}
-          />
-        }
-      />
-      <SettingsRow
-        label="Task frames"
-        description="Group each task's agents in a frame that shows its changes and a review button."
-        control={
-          <Switch
-            checked={canvas.showTaskFrames}
-            onCheckedChange={(next) => canvas.setShowTaskFrames(next)}
-          />
-        }
-      />
-      <SettingsRow
-        label="Show names while listening"
-        description="Show each window's name in large type while the microphone is on."
-        control={
-          <Switch
-            checked={canvas.layoutSettings.showNamesWhileListening}
-            onCheckedChange={(next) => canvas.setLayoutSettings({ showNamesWhileListening: next })}
-          />
-        }
-      />
-      <SettingsRow
-        label="Confirm layout changes aloud"
-        description="After you arrange windows by voice, say what changed, like “Grouped Atlas and Bravo”."
-        control={
-          <Switch
-            checked={canvas.layoutSettings.speakLayoutConfirmations}
-            onCheckedChange={(next) => canvas.setLayoutSettings({ speakLayoutConfirmations: next })}
-          />
-        }
-      />
-      <SettingsRow
-        label="Open new windows in their project's region"
-        description="New agents and browsers go to a region named after their project."
-        control={
-          <Switch
-            checked={canvas.layoutSettings.placeNewWindowsInProjectRegion}
-            onCheckedChange={(next) =>
-              canvas.setLayoutSettings({ placeNewWindowsInProjectRegion: next })
-            }
-          />
-        }
-      />
-      <SettingsRow
-        label="One desk per project in Canvas Pro"
-        description="In Canvas Pro, new agents and browsers go to a desk named after their project."
-        control={
-          <Switch
-            checked={canvas.layoutSettings.placeNewWindowsOnProjectDesk}
-            onCheckedChange={(next) =>
-              canvas.setLayoutSettings({ placeNewWindowsOnProjectDesk: next })
-            }
-          />
-        }
-      />
-      <SettingsRow
-        label="Group a plan's agents"
-        description="Put the agents a plan starts into one region named after the plan."
-        control={
-          <Switch
-            checked={canvas.layoutSettings.groupPlanAgents}
-            onCheckedChange={(next) => canvas.setLayoutSettings({ groupPlanAgents: next })}
-          />
-        }
-      />
-      <SettingsRow
-        label="New windows join the region in view"
-        description="New agents and browsers open in the region you are looking at."
-        control={
-          <Switch
-            checked={canvas.layoutSettings.placeNewAgentsInCurrentRegion}
-            onCheckedChange={(next) =>
-              canvas.setLayoutSettings({ placeNewAgentsInCurrentRegion: next })
-            }
-          />
-        }
-      />
-    </>
-  );
-});

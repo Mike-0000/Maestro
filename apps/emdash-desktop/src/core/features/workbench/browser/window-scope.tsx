@@ -1,12 +1,6 @@
 import { toast } from '@emdash/ui/react/primitives';
 import { useLayoutEffect, type ReactNode } from 'react';
-import type { CanvasStore } from '@core/features/canvas/api/browser/stores/canvas-store';
-import type { LayoutOp, OrganizeBy } from '@core/features/canvas/api/canvas-layout';
-import {
-  getCanvasBrowserHost,
-  getCanvasStore,
-} from '@core/features/canvas/contributions/browser/app-stores';
-import { canvasViewDef } from '@core/features/canvas/contributions/views';
+import { openNextWaitingAgent } from '@core/features/agent-roster/api/browser/open-next-waiting-agent';
 import {
   canSwitchCodexAccount,
   showCodexUsage,
@@ -46,26 +40,12 @@ import {
   useViewParams,
   useWorkspaceSlots,
 } from '@core/primitives/navigation/browser/navigation-hooks';
-import {
-  getNavigation,
-  getNavigationHistory,
-} from '@core/primitives/navigation/browser/navigation-selectors';
+import { getNavigationHistory } from '@core/primitives/navigation/browser/navigation-selectors';
 import { toggleSettingsView } from '@core/primitives/navigation/browser/settings-toggle';
 import { openInCommandRegistry } from '@core/primitives/open-in-apps/browser/open-in-command-registry';
 import { disabled, enabled, hidden, type ViewScopeImpl } from '@core/primitives/view-scopes/api';
 import { scopes } from '@core/primitives/view-scopes/browser';
 import { useViewScope, ViewScopeInstanceProvider } from '@core/primitives/view-scopes/react';
-
-/** Runs a canvas layout op from a command; large changes preview first (Apply or Cancel). */
-function runCanvasLayout(canvas: CanvasStore, op: LayoutOp): void {
-  const result = canvas.runLayout([op], { source: 'command', allowPreview: true });
-  if (!result.ok) toast(result.reason);
-}
-
-function organizeCanvas(by: OrganizeBy): void {
-  const canvas = getCanvasStore();
-  runCanvasLayout(canvas, { op: 'organize', scope: canvas.currentRegion(), by });
-}
 
 export function WindowScope({ children }: { readonly children: ReactNode }) {
   const { currentView } = useWorkspaceSlots();
@@ -169,177 +149,11 @@ export function WindowScope({ children }: { readonly children: ReactNode }) {
         );
       },
     }),
-    'canvas.open': () => ({
-      execute: () => getNavigation().navigate(canvasViewDef({})),
-    }),
-    'canvas.nextAttention': () => ({
+    'agents.nextAttention': () => ({
       execute: () => {
-        if (currentView !== 'canvas') getNavigation().navigate(canvasViewDef({}));
-        if (!getCanvasStore().focusNextAttention()) toast('No agent is waiting for you');
-      },
-    }),
-    'canvas.fitAll': () => ({
-      execute: () => {
-        if (currentView !== 'canvas') getNavigation().navigate(canvasViewDef({}));
-        getCanvasStore().requestFit();
-      },
-    }),
-    'canvas.addNote': () => ({
-      execute: () => {
-        if (currentView !== 'canvas') getNavigation().navigate(canvasViewDef({}));
-        getCanvasStore().addNote();
-      },
-    }),
-    'canvas.runApp': () => ({
-      execute: () => {
-        if (currentView !== 'canvas') getNavigation().navigate(canvasViewDef({}));
-        const canvas = getCanvasStore();
-        const focused = canvas.focusedTileId;
-        const task =
-          (focused ? canvas.entryForTile(focused) : undefined) ??
-          canvas.browserEntries.find((entry) => entry.tileId === focused) ??
-          canvas.visibleAgentEntries[0];
-        if (!task?.workspaceId) {
-          toast('Focus an agent whose task has a workspace first');
-          return;
-        }
-        void getCanvasBrowserHost().runApp({
-          projectId: task.projectId,
-          workspaceId: task.workspaceId,
-          taskId: task.taskId,
+        void openNextWaitingAgent().then((agent) => {
+          if (!agent) toast('No agent is waiting for you');
         });
-      },
-    }),
-    'canvas.undoLayout': () => ({
-      execute: () => {
-        const result = getCanvasStore().undo();
-        toast(result ? `Undid: ${result.label}` : 'Nothing to undo on the canvas');
-      },
-    }),
-    'canvas.redoLayout': () => ({
-      execute: () => {
-        const result = getCanvasStore().redo();
-        toast(result ? `Redid: ${result.label}` : 'Nothing to redo on the canvas');
-      },
-    }),
-    'canvas.groupSelection': () => ({
-      execute: () => {
-        if (currentView !== 'canvas') getNavigation().navigate(canvasViewDef({}));
-        if (!getCanvasStore().groupSelection()) toast('Select windows on the canvas first');
-      },
-    }),
-    'canvas.newRegion': () => ({
-      execute: () => {
-        if (currentView !== 'canvas') getNavigation().navigate(canvasViewDef({}));
-        const canvas = getCanvasStore();
-        // Canvas Pro: a region with no parent would be a desk, so it goes on the desk in view.
-        const desk = canvas.activeDeskId;
-        const result = canvas.runLayout(
-          [{ op: 'createRegion', members: [], ...(desk ? { parent: desk } : {}) }],
-          { source: 'command' }
-        );
-        const created = result.ok ? result.plan.created[0] : undefined;
-        if (created) canvas.setRenamingRegion(created);
-      },
-    }),
-    'canvas.tidy': () => ({
-      execute: () => {
-        if (currentView !== 'canvas') getNavigation().navigate(canvasViewDef({}));
-        const canvas = getCanvasStore();
-        const scope = canvas.currentRegion();
-        runCanvasLayout(canvas, { op: 'arrange', targets: null, scope, layout: 'tidy' });
-      },
-    }),
-    'canvas.organizeByTask': () => ({
-      execute: () => {
-        if (currentView !== 'canvas') getNavigation().navigate(canvasViewDef({}));
-        organizeCanvas('task');
-      },
-    }),
-    'canvas.organizeByProject': () => ({
-      execute: () => {
-        if (currentView !== 'canvas') getNavigation().navigate(canvasViewDef({}));
-        organizeCanvas('project');
-      },
-    }),
-    'canvas.organizeByStatus': () => ({
-      execute: () => {
-        if (currentView !== 'canvas') getNavigation().navigate(canvasViewDef({}));
-        organizeCanvas('status');
-      },
-    }),
-    'canvas.organizeByProvider': () => ({
-      execute: () => {
-        if (currentView !== 'canvas') getNavigation().navigate(canvasViewDef({}));
-        organizeCanvas('provider');
-      },
-    }),
-    'canvas.stage.enter': () => ({
-      execute: () => {
-        if (currentView !== 'canvas') getNavigation().navigate(canvasViewDef({}));
-        if (!getCanvasStore().stageSelection()) {
-          toast('Select windows or a region on the canvas first');
-        }
-      },
-    }),
-    'canvas.stage.leave': () => ({
-      execute: () => {
-        getCanvasStore().leaveStage();
-      },
-    }),
-    'canvas.back': () => ({
-      execute: () => {
-        if (currentView !== 'canvas') getNavigation().navigate(canvasViewDef({}));
-        getCanvasStore().back();
-      },
-    }),
-    'canvas.home': () => ({
-      execute: () => {
-        if (currentView !== 'canvas') getNavigation().navigate(canvasViewDef({}));
-        getCanvasStore().home();
-      },
-    }),
-    'canvas.toggleMultiCanvas': () => ({
-      execute: () => {
-        if (currentView !== 'canvas') getNavigation().navigate(canvasViewDef({}));
-        getCanvasStore().toggleMultiCanvas();
-      },
-    }),
-    'canvas.togglePro': () => ({
-      execute: () => {
-        if (currentView !== 'canvas') getNavigation().navigate(canvasViewDef({}));
-        const canvas = getCanvasStore();
-        const result = canvas.setMode(canvas.proMode ? 'classic' : 'pro');
-        toast(
-          canvas.proMode
-            ? `Canvas Pro: ${result.desks} desk${result.desks === 1 ? '' : 's'}`
-            : 'Classic canvas'
-        );
-      },
-    }),
-    'canvas.desk.new': () => ({
-      execute: () => {
-        if (currentView !== 'canvas') getNavigation().navigate(canvasViewDef({}));
-        const canvas = getCanvasStore();
-        if (!canvas.proMode) canvas.setMode('pro');
-        const created = canvas.createDesk();
-        if (created) canvas.setRenamingRegion(created);
-      },
-    }),
-    'canvas.desk.next': () => ({
-      execute: () => {
-        if (currentView !== 'canvas') getNavigation().navigate(canvasViewDef({}));
-        const canvas = getCanvasStore();
-        if (!canvas.proMode) toast('Desks are part of Canvas Pro');
-        else if (!canvas.stepDesk(1)) toast('There is no other desk');
-      },
-    }),
-    'canvas.desk.previous': () => ({
-      execute: () => {
-        if (currentView !== 'canvas') getNavigation().navigate(canvasViewDef({}));
-        const canvas = getCanvasStore();
-        if (!canvas.proMode) toast('Desks are part of Canvas Pro');
-        else if (!canvas.stepDesk(-1)) toast('There is no other desk');
       },
     }),
     'claudeAccounts.showUsage': () => ({

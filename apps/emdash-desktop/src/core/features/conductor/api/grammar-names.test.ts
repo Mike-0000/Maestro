@@ -1,5 +1,4 @@
 import { describe, expect, it } from 'vitest';
-import { resolveCanvasRef, type CanvasRefContext } from './canvas-refs';
 import { parseCommand } from './grammar';
 import type { RosterAgent } from './resolver';
 
@@ -34,8 +33,8 @@ describe('commands addressed by name', () => {
     });
   });
 
-  it('reaches a closed agent by name instead of the open one that resembles it', () => {
-    const roster = [atlas, { ...atlas3, hidden: true }];
+  it('reaches an agent by its full name instead of the focused one that resembles it', () => {
+    const roster = [atlas, atlas3];
     expect(parseCommand('Tell Atlas 3 to run the tests', roster, 'atlas')).toMatchObject({
       kind: 'send',
       agent: { id: 'atlas3' },
@@ -93,8 +92,8 @@ describe('commands addressed by name', () => {
       agent: { id: 'atlas' },
       text: 'run the tests',
     });
-    // With an Atlas 2 put away, "Atlas too" alone could mean either: ask.
-    expect(parseCommand('Stop Atlas too', [atlas, { ...atlas2, hidden: true }], null)).toEqual({
+    // With an Atlas 2 there, "Atlas too" alone could mean either: ask.
+    expect(parseCommand('Stop Atlas too', [atlas, atlas2], null)).toEqual({
       kind: 'clarify',
       question: 'Which one: Atlas or Atlas 2?',
     });
@@ -182,8 +181,8 @@ describe('commands addressed by name', () => {
     ]) {
       expect(parseCommand(said, [atlas, kilo3], null), said).toBeNull();
     }
-    // Still a window command.
-    expect(parseCommand('remove Atlas', [atlas, kilo3], null)).toMatchObject({ kind: 'close' });
+    // Not a window command any more either: the model answers it.
+    expect(parseCommand('remove Atlas', [atlas, kilo3], null)).toBeNull();
   });
 
   it('follows another title to its agent, and a real name past the title', () => {
@@ -191,40 +190,10 @@ describe('commands addressed by name', () => {
       kind: 'focus',
       agent: { id: 'kilo3' },
     });
-    const vesper3: RosterAgent = { ...atlas, id: 'vesper3', name: 'Vesper 3', hidden: true };
+    const vesper3: RosterAgent = { ...atlas, id: 'vesper3', name: 'Vesper 3' };
     expect(parseCommand('Focus Vesper 3', [atlas, kilo3, vesper3], null)).toMatchObject({
       kind: 'focus',
       agent: { id: 'vesper3' },
-    });
-  });
-});
-
-describe('canvas commands addressed by name', () => {
-  const windows: CanvasRefContext = {
-    entities: [
-      { id: 'agent:a', kind: 'agent', name: 'Atlas', providerLabel: 'Claude', taskName: 'one' },
-      {
-        id: 'agent:j',
-        kind: 'agent',
-        name: 'Jasper 3',
-        providerLabel: 'Codex',
-        taskName: 'Backend refactor',
-      },
-    ],
-    selection: [],
-    focusedId: null,
-    recent: [],
-    currentRegion: null,
-    onStage: false,
-  };
-
-  it('does not take an agent that just left for the one whose task says its name', () => {
-    expect(resolveCanvasRef('Backend', windows)).toEqual({ kind: 'match', ids: ['agent:j'] });
-    const after = { ...windows, departedAgents: ['Backend'] };
-    expect(resolveCanvasRef('Backend', after)).toEqual({ kind: 'none' });
-    expect(resolveCanvasRef('the backend agent', after)).toEqual({
-      kind: 'match',
-      ids: ['agent:j'],
     });
   });
 });

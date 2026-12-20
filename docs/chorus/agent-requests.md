@@ -1,6 +1,6 @@
 # Agent requests: agents talking to the conductor
 
-An agent on the canvas can ask the conductor for something it cannot do itself, and through the
+An agent can ask the conductor for something it cannot do itself, and through the
 conductor reach other agents. The agent sends a **request** with a kind and a payload. The
 conductor decides it, carries it out, and types the answer into the asking agent's terminal.
 
@@ -112,13 +112,12 @@ exists:
 | Kind | Purpose | Would run |
 | --- | --- | --- |
 | `read_agent` | Read another agent's recent output | `read_agent`; the output is the reply |
-| `show` | Open or focus an app or browser tile, or a local URL | `show_app` |
+| `show` | Show the developer an app in a task's browser tab, or a local URL | `show_app` |
 | `decide` | A permission-style yes or no, with no action attached | Nothing; the verdict is the reply |
-| `window` | Focus, close, hide, or reopen an agent's window | `focus_agent`, `close_agent`, `reopen_agent` |
-| `arrange` | Group or lay out windows and regions | `arrange_canvas` |
+| `focus` | Bring an agent's task view in front of the developer | `focus_agent` |
 | `list_agents` | Learn which agents exist, to message one | `list_agents`; the roster is the reply |
 
-The logs show no agent asking for canvas or browser changes yet (agents already drive their own
+The logs show no agent asking for view or browser changes yet (agents already drive their own
 browser through `chorus-browser`), so those wait for a real need.
 
 ## How the conductor decides
@@ -225,7 +224,7 @@ message) can keep a conversation going with `message_agent`.
   terminal by hand leaves the question open until it expires.
 - **Cross-project requests.** A new agent starts in the asking agent's project.
 - **Agents answering each other's permission prompts**, stopping, or archiving each other.
-- **A place on the canvas for open requests.** They are spoken and listed in the conductor's
+- **A place in the UI for open requests.** They are spoken and listed in the conductor's
   context; there is no card yet.
 - **Requests surviving a restart.** Open requests live in the window's memory.
 

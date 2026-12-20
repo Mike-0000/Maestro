@@ -55,16 +55,18 @@ for text in ["no", "nope", "cancel", "never mind", "deny", "reject", "abort"]:
 for text in ["next", "next one", "who needs me", "what's next", "next agent", "who's waiting"]:
     add(noisy(text), {"kind": "next"}, tag="next")
 for text in ["show all", "zoom out", "overview", "show me everything", "show all agents", "fit all"]:
-    add(noisy(text), {"kind": "overview"}, tag="overview")
+    # The overview is gone with the canvas: the model answers it.
+    add(noisy(text), {"kind": "model"}, tag="overview")
 for text in ["send it", "submit", "hit enter", "press enter", "submit it"]:
     add(noisy(text), {"kind": "submit"}, tag="submit")
 for text in ["mute", "be quiet", "stop talking"]:
     add(noisy(text), {"kind": "mute"}, tag="mute")
 for text in ["unmute", "talk to me"]:
     add(noisy(text), {"kind": "unmute"}, tag="unmute")
+# Notes are gone with the canvas: the model answers them.
 for note in ["ship the voice HUD", "check the flaky test tomorrow", "ask Sam about the API keys"]:
     for lead in ["take a note:", "add a note,", "note"]:
-        add(f"{lead} {note}", {"kind": "note", "text": note}, tag="note")
+        add(f"{lead} {note}", {"kind": "model"}, tag="note")
 
 # Focus / status / interrupt with every spoken variant.
 FOCUS_VERBS = ["focus on", "go to", "show me", "switch to", "open", "jump to", "zoom in on"]

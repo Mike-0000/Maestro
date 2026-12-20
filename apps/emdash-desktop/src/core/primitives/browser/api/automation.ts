@@ -107,7 +107,6 @@ export function isMutatingBrowserAction(action: BrowserAction): boolean {
 }
 
 export const MODEL_SCREENSHOT_MAX_EDGE = 1568;
-export const PREVIEW_SCREENSHOT_MAX_EDGE = 480;
 const MIN_SCREENSHOT_EDGE = 160;
 
 /** Scales a size down (never up) so its longer edge is at most `maxEdge`. */

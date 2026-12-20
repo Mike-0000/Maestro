@@ -1,9 +1,9 @@
 import { observable, runInAction } from 'mobx';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type {
-  AgentTileEntry,
-  CanvasStore,
-} from '@core/features/canvas/api/browser/stores/canvas-store';
+  AgentEntry,
+  AgentRosterStore,
+} from '@core/features/agent-roster/api/browser/stores/agent-roster-store';
 import type { AgentRequest } from '../api/agent-requests';
 import { ANNOUNCEMENT_TTL_MS } from '../api/calls';
 import { DEFAULT_CONDUCTOR_SETTINGS, type ConductorStatus, type TraceEvent } from '../api/contract';
@@ -57,8 +57,8 @@ vi.mock('../api/browser/client', () => ({
     getStatus: vi.fn(async () => status()),
   }),
 }));
-vi.mock('@core/features/canvas/contributions/browser/app-stores', () => ({
-  getCanvasBrowserHost: vi.fn(),
+vi.mock('@core/features/browser/contributions/browser/app-stores', () => ({
+  getTaskAppBrowsers: vi.fn(),
 }));
 vi.mock('@core/features/browser/api/browser/client', () => ({ getBrowserClient: vi.fn() }));
 vi.mock('@core/features/agents/api/browser/client', () => ({ getAgentsClient: vi.fn() }));
@@ -87,7 +87,6 @@ vi.mock('./spawn', () => ({
   startAgentSession: mocks.startAgentSession,
   openProjects: vi.fn(() => [{ id: 'proj', name: 'Chorus' }]),
 }));
-vi.mock('./focus-spawned-agent', () => ({ focusSpawnedAgent: vi.fn(() => () => {}) }));
 vi.mock('./deferred-prompt', () => ({ deliverPromptWhenReady: mocks.deliverPromptWhenReady }));
 vi.mock('./agent-io', () => ({
   CodexNotStartedError: class extends Error {},
@@ -121,9 +120,8 @@ function status(overrides: Partial<ConductorStatus['settings']> = {}): Conductor
 
 const NAMES: Record<string, string> = { 'conv-z': 'Zulu', 'conv-y': 'Yankee', 'conv-new': 'Echo' };
 
-function agent(overrides: Partial<AgentTileEntry> = {}): AgentTileEntry {
+function agent(overrides: Partial<AgentEntry> = {}): AgentEntry {
   return {
-    tileId: 'tile-z',
     conversationId: 'conv-z',
     taskId: 'task-z',
     projectId: 'proj',
@@ -145,49 +143,27 @@ function agent(overrides: Partial<AgentTileEntry> = {}): AgentTileEntry {
     createdAt: null,
     lastInteractedAt: null,
     ...overrides,
-  } as AgentTileEntry;
+  } as AgentEntry;
 }
 
-function fakeCanvas(entries: AgentTileEntry[]): CanvasStore {
+function fakeRoster(entries: AgentEntry[]): AgentRosterStore {
   return {
-    agentEntries: entries,
-    visibleAgentEntries: entries,
+    entries,
+    entry: (conversationId: string) =>
+      entries.find((candidate) => candidate.conversationId === conversationId),
     attentionEntries: [],
-    browserEntries: [],
-    visibleBrowserEntries: [],
     projectOptions: [{ id: 'proj', name: 'demo' }],
-    projectFilter: null,
-    layoutSettings: { groupPlanAgents: false, speakLayoutConfirmations: false },
-    regionEntries: [],
-    layoutWindows: [],
-    selection: [],
-    lastChange: null,
-    focusedTileId: null,
-    focusedRegionId: null,
-    multiCanvas: false,
-    stageActive: false,
-    currentRegion: () => null,
-    previousRegionId: null,
-    newestRegionId: null,
-    visibleTileIds: () => entries.map((entry) => entry.tileId),
-    location: { kind: 'board', regionScope: null },
-    noteDrop: null,
     insights: new Map(),
     spokenName: (conversationId: string) => NAMES[conversationId] ?? conversationId,
     formerNamesOf: () => [],
     departedNames: [],
     claimSpokenName: () => 'Echo',
     releaseSpokenName: vi.fn(),
-    isOffBoard: () => false,
     waitingSince: () => undefined,
-    regionOf: () => null,
-    windowName: (id: string) => id,
-    entryForTile: () => undefined,
     insight: () => undefined,
     setInsight: vi.fn(),
     clearInsight: vi.fn(),
-    browserForTask: () => undefined,
-  } as unknown as CanvasStore;
+  } as unknown as AgentRosterStore;
 }
 
 type FakeVoice = ConductorVoicePort & {
@@ -270,12 +246,12 @@ function request(kind: string, payload: unknown): AgentRequest {
 }
 
 async function setup(
-  entries: AgentTileEntry[] = [agent()],
+  entries: AgentEntry[] = [agent()],
   settings: Partial<ConductorStatus['settings']> = {}
 ) {
   const speech = voice();
-  const canvas = fakeCanvas(entries);
-  const store = new ConductorStore(canvas, speech);
+  const roster = fakeRoster(entries);
+  const store = new ConductorStore(roster, speech);
   store.activate();
   // Activating reads the status once; what a test sets afterwards stays.
   await settle();
@@ -357,7 +333,6 @@ describe('news waits for the developer', () => {
   it('drops old news, and an agent that no longer waits as it was said to', async () => {
     const waiting = agent({ status: 'awaiting-input', notificationType: 'permission_prompt' });
     const other = agent({
-      tileId: 'tile-y',
       conversationId: 'conv-y',
       status: 'awaiting-input',
       notificationType: null,
@@ -474,7 +449,7 @@ describe('a request turn', () => {
       ];
     for (const { asked, decision, said } of cases) {
       mocks.runTurn.mockReset();
-      const yankee = agent({ tileId: 'tile-y', conversationId: 'conv-y' });
+      const yankee = agent({ conversationId: 'conv-y' });
       const { store, receive } = await setup([agent(), yankee]);
       mocks.runTurn.mockResolvedValueOnce(
         toolUses({
@@ -517,7 +492,7 @@ describe('a request turn', () => {
 
 describe('what is said about agents’ requests', () => {
   it('shows a routine message approval without saying it, and still logs it', async () => {
-    const yankee = agent({ tileId: 'tile-y', conversationId: 'conv-y' });
+    const yankee = agent({ conversationId: 'conv-y' });
     const { store, speech, receive, traces } = await setup([agent(), yankee]);
     mocks.runTurn.mockImplementationOnce(async (input: { messages: unknown[] }) => {
       const id = JSON.stringify(input.messages).match(/r-0+\d/)?.[0];
@@ -933,7 +908,7 @@ describe("what a chat's conductor decided", () => {
   const decided = (
     state: 'needs_you' | 'done' | 'quiet',
     notify: boolean,
-    overrides: Partial<AgentTileEntry> = {}
+    overrides: Partial<AgentEntry> = {}
   ) =>
     agent({
       status: state === 'needs_you' ? 'awaiting-input' : 'completed',
@@ -960,7 +935,7 @@ describe("what a chat's conductor decided", () => {
     const { store, speech } = await setup();
     await store['announceBatch']([
       decided('quiet', false),
-      decided('needs_you', false, { tileId: 'tile-y', conversationId: 'conv-y' }),
+      decided('needs_you', false, { conversationId: 'conv-y' }),
     ]);
     await settle();
     expect(speech.heard).toEqual([]);

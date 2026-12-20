@@ -1,9 +1,9 @@
 import { observable, runInAction } from 'mobx';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type {
-  AgentTileEntry,
-  CanvasStore,
-} from '@core/features/canvas/api/browser/stores/canvas-store';
+  AgentEntry,
+  AgentRosterStore,
+} from '@core/features/agent-roster/api/browser/stores/agent-roster-store';
 import { DEFAULT_CONDUCTOR_SETTINGS, type ConductorStatus } from '../api/contract';
 import {
   CONDUCTOR_COMMAND_CHANNEL,
@@ -40,8 +40,8 @@ vi.mock('../api/browser/client', () => ({
     readLog: vi.fn(async () => []),
   }),
 }));
-vi.mock('@core/features/canvas/contributions/browser/app-stores', () => ({
-  getCanvasBrowserHost: () => ({}),
+vi.mock('@core/features/browser/contributions/browser/app-stores', () => ({
+  getTaskAppBrowsers: () => ({}),
 }));
 vi.mock('@core/features/browser/api/browser/client', () => ({ getBrowserClient: vi.fn() }));
 vi.mock('@core/features/agents/api/browser/client', () => ({ getAgentsClient: vi.fn() }));
@@ -89,9 +89,8 @@ function status(): ConductorStatus {
   } as unknown as ConductorStatus;
 }
 
-function agent(name: string): AgentTileEntry {
+function agent(name: string): AgentEntry {
   return {
-    tileId: `tile-${name}`,
     conversationId: `conv-${name}`,
     taskId: `task-${name}`,
     projectId: 'proj',
@@ -112,58 +111,31 @@ function agent(name: string): AgentTileEntry {
     linesDeleted: 0,
     createdAt: null,
     lastInteractedAt: null,
-  } as AgentTileEntry;
+  } as AgentEntry;
 }
 
-/** A canvas whose attention list and focused window can change. */
-function fakeCanvas(entries: AgentTileEntry[]) {
-  const live = observable(
-    { attention: [] as AgentTileEntry[], focusedTileId: null as string | null },
-    { attention: observable.ref }
-  );
-  const canvas = {
-    agentEntries: entries,
-    visibleAgentEntries: entries,
+/** A roster whose attention list can change. */
+function fakeRoster(entries: AgentEntry[]) {
+  const live = observable({ attention: [] as AgentEntry[] }, { attention: observable.ref });
+  const roster = {
+    entries,
+    entry: (conversationId: string) =>
+      entries.find((candidate) => candidate.conversationId === conversationId),
     get attentionEntries() {
       return live.attention;
     },
-    get focusedTileId() {
-      return live.focusedTileId;
-    },
-    browserEntries: [],
-    visibleBrowserEntries: [],
     projectOptions: [{ id: 'proj', name: 'demo' }],
-    projectFilter: null,
-    layoutSettings: { groupPlanAgents: false, speakLayoutConfirmations: false },
-    regionEntries: [],
-    layoutWindows: [],
-    selection: [],
-    lastChange: null,
-    focusedRegionId: null,
-    multiCanvas: false,
-    stageActive: false,
-    currentRegion: () => null,
-    previousRegionId: null,
-    newestRegionId: null,
-    visibleTileIds: () => entries.map((entry) => entry.tileId),
-    location: { kind: 'board', regionScope: null },
-    noteDrop: null,
     insights: new Map(),
     spokenName: (id: string) => entries.find((entry) => entry.conversationId === id)?.taskName,
     formerNamesOf: () => [],
-    isOffBoard: () => false,
     waitingSince: () => undefined,
-    regionOf: () => null,
-    windowName: (id: string) => id,
-    entryForTile: (tileId: string) => entries.find((entry) => entry.tileId === tileId),
     insight: () => undefined,
     setInsight: vi.fn(),
     clearInsight: vi.fn(),
-    browserForTask: () => undefined,
     claimSpokenName: () => 'Delta',
     releaseSpokenName: vi.fn(),
-  } as unknown as CanvasStore;
-  return { canvas, live };
+  } as unknown as AgentRosterStore;
+  return { roster, live };
 }
 
 type Transcript = (
@@ -196,19 +168,19 @@ function fakeVoice() {
 
 type Page = {
   store: ConductorStore;
-  canvas: CanvasStore;
+  roster: AgentRosterStore;
   voice: ReturnType<typeof fakeVoice>;
-  live: ReturnType<typeof fakeCanvas>['live'];
+  live: ReturnType<typeof fakeRoster>['live'];
 };
 
-function page(hub: FakeViewerHub, viewerId: string, entries: AgentTileEntry[]): Page {
+function page(hub: FakeViewerHub, viewerId: string, entries: AgentEntry[]): Page {
   const voice = fakeVoice();
-  const { canvas, live } = fakeCanvas(entries);
+  const { roster, live } = fakeRoster(entries);
   const link = hub.link(viewerId);
-  const store = new ConductorStore(canvas, voice as unknown as ConductorVoicePort, link);
+  const store = new ConductorStore(roster, voice as unknown as ConductorVoicePort, link);
   store.status = status();
   store.activate();
-  return { store, canvas, voice, live };
+  return { store, roster, voice, live };
 }
 
 /** What `app-stores.ts` does on promotion: brain work, then the views' commands. */
@@ -238,11 +210,22 @@ async function settle(): Promise<void> {
   for (let round = 0; round < 30; round++) await Promise.resolve();
 }
 
+/** Puts an agent's chat in front: its task view, with its chat the active tab. */
+function focusChat(name: string): void {
+  seedWorkbenchView(() => ({
+    kind: 'task',
+    projectId: 'proj',
+    taskId: `task-${name}`,
+    activeChatId: `conv-${name}`,
+    visibleChatIds: [`conv-${name}`],
+  }));
+}
+
 beforeEach(() => {
   vi.clearAllMocks();
   vi.useFakeTimers();
   setCallFocus(null);
-  seedWorkbenchView(() => ({ kind: 'canvas' }));
+  seedWorkbenchView(() => ({ kind: 'other', viewId: 'none' }));
   mocks.status = status();
   mocks.runTurn.mockResolvedValue({
     success: true,
@@ -413,7 +396,7 @@ describe('a view', () => {
       text: 'what is going on',
       source: 'typed',
       interactionId: 'words-2',
-      screen: { view: { kind: 'canvas' } },
+      screen: { view: { kind: 'other' } },
     });
     await vi.advanceTimersByTimeAsync(100);
     await settle();
@@ -432,11 +415,12 @@ describe('a view', () => {
     const view = page(hub, 'view', entries);
     const brain = page(hub, 'brain', entries);
     const stop = promote(hub, 'brain', brain);
-    runInAction(() => {
-      brain.live.focusedTileId = 'tile-bravo';
-      view.live.focusedTileId = 'tile-atlas';
-    });
-    await view.store.handleUtterance('tell it to rebase', 'typed', 'words-1');
+    // One process plays both pages: the view's screen is read as its words leave, and the
+    // brain's screen is what shows after that.
+    focusChat('atlas');
+    const sent = view.store.handleUtterance('tell it to rebase', 'typed', 'words-1');
+    focusChat('bravo');
+    await sent;
     await settle();
     await vi.advanceTimersByTimeAsync(100);
     await settle();
@@ -454,10 +438,7 @@ describe('a view', () => {
     const view = page(hub, 'view', entries);
     const brain = page(hub, 'brain', entries);
     const stop = promote(hub, 'brain', brain);
-    runInAction(() => {
-      brain.live.focusedTileId = 'tile-bravo';
-      view.live.focusedTileId = 'tile-atlas';
-    });
+    focusChat('bravo');
     await brain.store.handleUtterance('tell it to rebase', 'typed');
     await settle();
     expect(mocks.sendToAgent.mock.calls.at(-1)?.[0]).toMatchObject({
@@ -543,7 +524,7 @@ describe('a view', () => {
   it('keeps dictation local: it types into the agent in front of the view', async () => {
     const hub = fakeViewerHub();
     const view = page(hub, 'view', [agent('atlas')]);
-    runInAction(() => (view.live.focusedTileId = 'tile-atlas'));
+    focusChat('atlas');
     view.voice.capture({
       type: 'start',
       interactionId: 'dict-1',
@@ -668,8 +649,8 @@ describe('speech from the brain', () => {
 describe('the only page (no view link)', () => {
   it('runs the brain work from activate, as before there were views', async () => {
     const voice = fakeVoice();
-    const { canvas, live } = fakeCanvas([agent('atlas')]);
-    const store = new ConductorStore(canvas, voice as unknown as ConductorVoicePort);
+    const { roster, live } = fakeRoster([agent('atlas')]);
+    const store = new ConductorStore(roster, voice as unknown as ConductorVoicePort);
     store.status = status();
     store.activate();
     expect(store.isView).toBe(false);
@@ -736,33 +717,39 @@ describe('review fixes', () => {
     const entries = [agent('atlas'), agent('bravo')];
     const brain = page(hub, 'brain', entries);
     const stop = promote(hub, 'brain', brain);
-    runInAction(() => (brain.live.focusedTileId = 'tile-bravo'));
+    focusChat('bravo');
     const store = internals(brain.store);
     // A view's turn is running, with Atlas in front of the view.
     store.turnRemote = {
       viewerId: 'view',
       speak: false,
       screen: {
-        view: { kind: 'canvas' },
-        focus: { agentId: 'conv-atlas', surface: 'canvas', why: 'focused' },
+        view: {
+          kind: 'task',
+          projectId: 'proj',
+          taskId: 'task-atlas',
+          activeChatId: 'conv-atlas',
+          visibleChatIds: ['conv-atlas'],
+        },
+        focus: { agentId: 'conv-atlas', surface: 'task-view', why: 'its chat is the active tab' },
       },
     };
-    expect(focusedConversationId(brain.canvas)).toBe('conv-atlas');
+    expect(focusedConversationId(brain.roster)).toBe('conv-atlas');
 
     let parsedFocus: string | null = null;
     vi.spyOn(store, 'hearUtteranceNow').mockImplementation(async () => {
-      parsedFocus = focusedConversationId(brain.canvas);
+      parsedFocus = focusedConversationId(brain.roster);
     });
     await store.hearUtterance('tell it to rebase', 'typed', 'own-words', null);
     expect(parsedFocus).toBe('conv-bravo');
 
     const ownFocus = await store.onOwnScreen(async () => {
       await Promise.resolve();
-      return focusedConversationId(brain.canvas);
+      return focusedConversationId(brain.roster);
     });
     expect(ownFocus).toBe('conv-bravo');
     // The view's turn still reads the view's screen.
-    expect(focusedConversationId(brain.canvas)).toBe('conv-atlas');
+    expect(focusedConversationId(brain.roster)).toBe('conv-atlas');
     store.turnRemote = null;
     stop();
     brain.store.dispose();

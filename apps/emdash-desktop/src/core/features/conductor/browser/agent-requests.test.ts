@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { AgentTileEntry } from '@core/features/canvas/api/browser/stores/canvas-store';
+import type { AgentEntry } from '@core/features/agent-roster/api/browser/stores/agent-roster-store';
 import {
   developerPromptedSince,
   developerSubmissionsSince,
@@ -42,9 +42,8 @@ vi.mock('@core/primitives/logging/browser/logger', () => ({
 
 const BRIEF = 'Drive Edge through the PCBWay order form and report each mismatch.';
 
-function entry(conversationId: string, overrides: Partial<AgentTileEntry> = {}): AgentTileEntry {
+function entry(conversationId: string, overrides: Partial<AgentEntry> = {}): AgentEntry {
   return {
-    tileId: `tile-${conversationId}`,
     conversationId,
     taskId: `task-${conversationId}`,
     projectId: `proj-${conversationId}`,
@@ -54,10 +53,10 @@ function entry(conversationId: string, overrides: Partial<AgentTileEntry> = {}):
     type: 'pty',
     status: 'working',
     ...overrides,
-  } as AgentTileEntry;
+  } as AgentEntry;
 }
 
-const nameOf = (agent: AgentTileEntry) =>
+const nameOf = (agent: AgentEntry) =>
   agent.conversationId[0]!.toUpperCase() + agent.conversationId.slice(1);
 
 let sequence = 0;
@@ -84,7 +83,7 @@ const question = (from = 'atlas', text = 'Keep the look or make the pod longer?'
 
 function setup(options: { free?: boolean; canDecide?: boolean; showLater?: boolean } = {}) {
   const entries = new Map(
-    ['atlas', 'bravo', 'carol', 'echo'].map((id) => [id, entry(id)] as [string, AgentTileEntry])
+    ['atlas', 'bravo', 'carol', 'echo'].map((id) => [id, entry(id)] as [string, AgentEntry])
   );
   const state = { free: options.free ?? true, now: 1_000_000, enabled: true, sendFails: '' };
   const said: string[] = [];
@@ -96,7 +95,7 @@ function setup(options: { free?: boolean; canDecide?: boolean; showLater?: boole
   const stopped: string[] = [];
   let onDecide: (open: OpenRequestView) => Promise<string> = async () => '';
   let actOutcome: ToolOutcome = {
-    content: 'Created task "Order check"; it will appear on the canvas as Echo.',
+    content: 'Created task "Order check"; the agent is starting and is named Echo.',
     subject: { conversationId: 'echo' },
   };
   const host: AgentRequestHost = {
@@ -210,13 +209,13 @@ describe('accepting or refusing a request', () => {
     expect(host.decide).not.toHaveBeenCalled();
   });
 
-  it('refuses an unknown kind, a bad payload, and an agent the canvas does not show', async () => {
+  it('refuses an unknown kind, a bad payload, and an agent Maestro does not list', async () => {
     const { receive } = setup();
     expect((await receive(request('launch_rocket', {}))).message).toContain('Unknown request kind');
     expect((await receive(request('report', { status: 'maybe' }))).accepted).toBe(false);
     expect(
       (await receive(request('report', { status: 'done', message: 'x' }, 'ghost'))).message
-    ).toContain('does not show this conversation');
+    ).toContain('does not list this conversation');
   });
 
   it('refuses a provider that is not installed and names the ones that are', async () => {
@@ -508,7 +507,7 @@ describe('spawn_agent', () => {
     expect(sent).toEqual([
       {
         to: 'atlas',
-        text: `[Maestro reply ${asked.id} to your spawn_agent request] Approved by the conductor. Created task "Order check"; it will appear on the canvas as Echo. That agent's final reply will be passed back to you when it finishes.`,
+        text: `[Maestro reply ${asked.id} to your spawn_agent request] Approved by the conductor. Created task "Order check"; the agent is starting and is named Echo. That agent's final reply will be passed back to you when it finishes.`,
       },
     ]);
     expect(said).toEqual(['Starting a Codex agent for Atlas.']);
@@ -887,12 +886,12 @@ describe('message_agent', () => {
     expect(sent[0]).toMatchObject({ to: 'atlas', text: expect.stringContaining('Port 8080.') });
   });
 
-  it('refuses a name that is not an agent on the canvas, and the asker itself', async () => {
+  it('refuses a name that is not an agent in Maestro, and the asker itself', async () => {
     const { receive, host } = setup();
     const unknown = await receive(message('it'));
     expect(unknown).toEqual({
       accepted: false,
-      message: 'No agent named "it" is on the canvas. Agents: Atlas, Bravo, Carol, Echo.',
+      message: 'No agent named "it" is in Maestro. Agents: Atlas, Bravo, Carol, Echo.',
     });
     expect((await receive(message('ATLAS'))).message).toContain('is you');
     expect(host.decide).not.toHaveBeenCalled();
@@ -960,7 +959,7 @@ describe('helpers', () => {
         type,
         status: 'awaiting-input',
         notificationType,
-      } as Pick<AgentTileEntry, 'type' | 'status' | 'notificationType'>);
+      } as Pick<AgentEntry, 'type' | 'status' | 'notificationType'>);
     expect(at('permission_prompt')).toBe(true);
     expect(at('elicitation_dialog')).toBe(true);
     expect(at('idle_prompt')).toBe(false);
@@ -1058,7 +1057,7 @@ describe('telling the developer', () => {
     // The agent leaves while its answer waits to be typed.
     host.send = async () => {
       entries.delete('atlas');
-      throw new Error('it is no longer on the canvas.');
+      throw new Error('it is no longer in Maestro.');
     };
     decideWith(async (open) => {
       await desk.answer(open.id, 'answer', 'Use port 8080.', true);
@@ -1067,7 +1066,7 @@ describe('telling the developer', () => {
     await receive(request('ask_conductor', { question: 'Which port?' }));
     await vi.waitFor(() =>
       expect(told.map((entry) => entry.text)).toContain(
-        'Atlas did not get my answer to its request: it is no longer on the canvas.'
+        'Atlas did not get my answer to its request: it is no longer in Maestro.'
       )
     );
     expect(told.find((entry) => entry.text.startsWith('Atlas did not get'))?.options).toEqual({

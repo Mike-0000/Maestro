@@ -5,9 +5,9 @@ import { nameBase, normalizeSpoken } from './resolver';
 
 /**
  * The facts about each agent that the conductor's per-turn context states by default, so "the
- * latest agent in this project", "the one that has waited longest", or "the Vesper window" can be
+ * latest agent in this project", "the one that has waited longest", or "the Vesper chat" can be
  * answered from the context instead of with a guess or a refusal. Pure: the roster builds these
- * from the canvas, and this file turns them into lines.
+ * from the agent roster, and this file turns them into lines.
  */
 export type AgentFact = {
   readonly name: string;
@@ -26,10 +26,6 @@ export type AgentFact = {
   readonly lastMessagedAt?: number;
   /** Epoch ms it started waiting on the developer, when it is waiting. */
   readonly waitingSince?: number;
-  /** The region (sub-canvas) its window is in. */
-  readonly region?: string;
-  /** Canvas Pro: the desk its window is on (`region` is then a region inside that desk). */
-  readonly desk?: string;
   readonly focused?: boolean;
   readonly diff?: string;
   /** The account it runs on ("ChatGPT account Work"), when there is more than one to choose from. */
@@ -66,8 +62,6 @@ export function agentLine(agent: AgentFact, now: number): string {
   if (agent.lastMessagedAt !== undefined) {
     parts.push(`last messaged ${formatAgo(agent.lastMessagedAt, now)}`);
   }
-  if (agent.region) parts.push(`in region ${agent.region}`);
-  if (agent.desk) parts.push(`on desk ${agent.desk}`);
   if (agent.diff) parts.push(agent.diff);
   if (agent.account) parts.push(`runs on ${agent.account}`);
   return `- ${agent.name} (${agent.providerLabel}${also}${focus}): ${parts.join('; ')}`;
@@ -107,45 +101,6 @@ export function waitingLine(agents: readonly AgentFact[], now: number): string |
     .sort((a, b) => a.waitingSince - b.waitingSince);
   if (waiting.length < 2) return null;
   return waiting.map((agent) => `${agent.name} (${minutes(agent.waitingSince, now)})`).join(', ');
-}
-
-/** What the context says about one desk (Canvas Pro). */
-export type DeskFact = {
-  readonly name: string;
-  /** The desk in view. */
-  readonly active: boolean;
-  /** Windows that live on it. */
-  readonly windowCount: number;
-  /** "1 needs you, 2 working"; empty when nothing on it is worth a mention. */
-  readonly status: string;
-  /** A gathering desk: what it collects ("needs you"), else null. */
-  readonly gathers: string | null;
-};
-
-/** Desks named in the context line; more than this and the rest are counted. */
-export const CONTEXT_MAX_DESKS = 12;
-
-/**
- * "Main (3), Review* (2, 1 needs you), Triage (gathers needs you)": the desks in order, with a
- * star on the one in view. Bounded: past `max` desks the rest are counted, and the one in view is
- * still named.
- */
-export function desksLine(desks: readonly DeskFact[], max = CONTEXT_MAX_DESKS): string {
-  if (desks.length === 0) return 'none';
-  const describe = (desk: DeskFact): string => {
-    const parts = [
-      ...(desk.gathers ? [`gathers ${desk.gathers}`] : []),
-      ...(desk.gathers && desk.windowCount === 0 ? [] : [String(desk.windowCount)]),
-      ...(desk.status ? [desk.status] : []),
-    ];
-    return `${desk.name}${desk.active ? '*' : ''} (${parts.join(', ')})`;
-  };
-  const shown = desks.slice(0, max);
-  const rest = desks.slice(max);
-  const inView = rest.find((desk) => desk.active);
-  const more = rest.length > 0 ? `, and ${rest.length} more` : '';
-  const hidden = inView ? `, including ${describe(inView)}` : '';
-  return `${shown.map(describe).join(', ')}${more}${hidden}`;
 }
 
 /**

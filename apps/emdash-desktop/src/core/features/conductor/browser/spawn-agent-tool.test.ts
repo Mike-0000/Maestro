@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { CanvasStore } from '@core/features/canvas/api/browser/stores/canvas-store';
+import type { AgentRosterStore } from '@core/features/agent-roster/api/browser/stores/agent-roster-store';
 import { DEFAULT_CONDUCTOR_SETTINGS, type ConductorStatus } from '../api/contract';
 import { ConductorStore, type ConductorVoicePort } from './conductor-store';
 import { installedProviders } from './roster';
@@ -30,8 +30,8 @@ vi.mock('../api/browser/client', () => ({
     getStatus: vi.fn(),
   }),
 }));
-vi.mock('@core/features/canvas/contributions/browser/app-stores', () => ({
-  getCanvasBrowserHost: vi.fn(),
+vi.mock('@core/features/browser/contributions/browser/app-stores', () => ({
+  getTaskAppBrowsers: vi.fn(),
 }));
 vi.mock('@core/features/browser/api/browser/client', () => ({ getBrowserClient: vi.fn() }));
 vi.mock('@core/features/agents/api/browser/client', () => ({ getAgentsClient: vi.fn() }));
@@ -58,21 +58,20 @@ vi.mock('./spawn', () => ({
   spawnAgentTask: mocks.spawnAgentTask,
   startAgentSession: vi.fn(async () => false),
 }));
-vi.mock('./focus-spawned-agent', () => ({ focusSpawnedAgent: vi.fn(() => () => {}) }));
 vi.mock('./roster', async (importOriginal) => ({
   ...(await importOriginal<typeof Roster>()),
   installedProviders: vi.fn(async () => []),
   currentProject: vi.fn(() => null),
-  buildContext: vi.fn(() => '(canvas)'),
+  buildContext: vi.fn(() => '(context)'),
 }));
 
 function setup() {
-  const canvas = {
-    agentEntries: [],
-    visibleAgentEntries: [],
+  const roster = {
+    entries: [],
+    entry: () => undefined,
     claimSpokenName: () => 'Atlas',
     releaseSpokenName: vi.fn(),
-  } as unknown as CanvasStore;
+  } as unknown as AgentRosterStore;
   const voice = {
     muted: false,
     say: vi.fn(),
@@ -82,7 +81,7 @@ function setup() {
     setTraceHandler: vi.fn(),
     setVocabularyProvider: vi.fn(),
   } as ConductorVoicePort;
-  const store = new ConductorStore(canvas, voice);
+  const store = new ConductorStore(roster, voice);
   store.status = {
     configured: true,
     jevReady: false,
@@ -269,7 +268,7 @@ describe('a model failure after spawn_agent ran', () => {
     await run(store);
 
     expect(store.reply).toBe(
-      'Done so far: started Atlas. I stopped after several steps. Check the canvas.'
+      'Done so far: started Atlas. I stopped after several steps. Check the agents.'
     );
     expect(store['history'].at(-1)).toEqual({ role: 'assistant', content: store.reply });
   });

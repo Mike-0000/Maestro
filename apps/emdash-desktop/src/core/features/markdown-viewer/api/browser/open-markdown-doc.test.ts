@@ -1,19 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
-  view: { viewId: 'canvas', params: {} as Record<string, string> },
+  view: { viewId: 'task', params: { projectId: 'p1', taskId: 't1' } as Record<string, string> },
   navigate: vi.fn(),
-  openDoc: vi.fn(),
-  isDocOnScreen: vi.fn(),
   openTaskTabBeside: vi.fn(),
   resolve: vi.fn(),
   provisioned: { workspaceId: 'ws1' } as { workspaceId: string } | undefined,
 }));
 
-vi.mock('@core/features/canvas/contributions/browser/app-stores', () => ({
-  getCanvasStore: () => ({ openDoc: mocks.openDoc, isDocOnScreen: mocks.isDocOnScreen }),
-}));
-vi.mock('@core/features/canvas/contributions/views', () => ({ canvasViewDef: { id: 'canvas' } }));
 vi.mock('@core/features/tasks/contributions/views', () => ({
   taskViewDef: Object.assign(
     (params: { projectId: string; taskId: string }) => ({ viewId: 'task', params }),
@@ -52,10 +46,8 @@ function show(viewId: string, params: Record<string, string> = {}): void {
 
 beforeEach(() => {
   vi.clearAllMocks();
-  show('canvas');
+  show('task', { projectId: 'p1', taskId: 't1' });
   mocks.provisioned = { workspaceId: 'ws1' };
-  mocks.openDoc.mockReturnValue('doc:1');
-  mocks.isDocOnScreen.mockReturnValue(true);
   mocks.openTaskTabBeside.mockResolvedValue(true);
   mocks.resolve.mockResolvedValue({
     success: true,
@@ -66,48 +58,41 @@ beforeEach(() => {
 afterEach(() => vi.useRealTimers());
 
 describe('openMarkdownDoc', () => {
-  it('opens a canvas window beside the sending agent while the canvas is on screen', async () => {
-    const result = await openMarkdownDoc(doc, { conversationId: 'c1' });
+  it("opens beside the agent while its own task's view is on screen", async () => {
+    const result = await openMarkdownDoc(doc, { reveal: false });
 
-    expect(mocks.openDoc).toHaveBeenCalledWith({ ...doc, conversationId: 'c1' });
-    expect(result).toEqual({ placement: { surface: 'canvas' }, opened: true });
     expect(mocks.navigate).not.toHaveBeenCalled();
-    expect(mocks.openTaskTabBeside).not.toHaveBeenCalled();
+    expect(mocks.openTaskTabBeside).toHaveBeenCalledWith('p1', 't1', 'markdown', doc);
+    expect(result).toEqual({
+      placement: { surface: 'task', projectId: 'p1', taskId: 't1', navigate: false },
+      opened: true,
+    });
   });
 
-  it('reports a canvas window that is not on screen as not opened', async () => {
-    mocks.isDocOnScreen.mockReturnValue(false);
-    expect((await openMarkdownDoc(doc)).opened).toBe(false);
+  it("opens a presented file in its own task's view, not the other task on screen", async () => {
+    show('task', { projectId: 'p2', taskId: 't9' });
+    const result = await openMarkdownDoc(doc, { reveal: false });
+
+    expect(mocks.openTaskTabBeside).toHaveBeenCalledWith('p1', 't1', 'markdown', doc);
+    expect(mocks.navigate).not.toHaveBeenCalled();
+    expect(result.placement).toEqual({
+      surface: 'task',
+      projectId: 'p1',
+      taskId: 't1',
+      navigate: false,
+      elsewhere: true,
+    });
   });
 
-  it("goes to the task's own view when the canvas has no place for the file", async () => {
-    mocks.openDoc.mockReturnValue(null);
-    const result = await openMarkdownDoc(doc);
+  it("takes the developer to the file's own task when they asked for it", async () => {
+    show('task', { projectId: 'p2', taskId: 't9' });
+    await openMarkdownDoc(doc);
 
     expect(mocks.navigate).toHaveBeenCalledWith({
       viewId: 'task',
       params: { projectId: 'p1', taskId: 't1' },
     });
     expect(mocks.openTaskTabBeside).toHaveBeenCalledWith('p1', 't1', 'markdown', doc);
-    expect(result).toEqual({
-      placement: { surface: 'task', projectId: 'p1', taskId: 't1', navigate: true },
-      opened: true,
-    });
-  });
-
-  it('opens a tab in the task view on screen, even for another task, without leaving it', async () => {
-    show('task', { projectId: 'p2', taskId: 't9' });
-    const result = await openMarkdownDoc(doc);
-
-    expect(mocks.openTaskTabBeside).toHaveBeenCalledWith('p2', 't9', 'markdown', doc);
-    expect(mocks.navigate).not.toHaveBeenCalled();
-    expect(mocks.openDoc).not.toHaveBeenCalled();
-    expect(result.placement).toEqual({
-      surface: 'task',
-      projectId: 'p2',
-      taskId: 't9',
-      navigate: false,
-    });
   });
 
   it("opens the agent's task view from a view that holds no agent windows", async () => {
@@ -148,7 +133,6 @@ describe('openMarkdownPath', () => {
     });
     const opened = await openMarkdownPath(workspace, './notes/design.md', {
       from: '/repo/docs/plan.md',
-      conversationId: 'c1',
     });
 
     expect(opened).toBe(true);
@@ -158,11 +142,10 @@ describe('openMarkdownPath', () => {
       path: './notes/design.md',
       from: '/repo/docs/plan.md',
     });
-    expect(mocks.openDoc).toHaveBeenCalledWith({
+    expect(mocks.openTaskTabBeside).toHaveBeenCalledWith('p1', 't1', 'markdown', {
       ...workspace,
       path: '/repo/docs/notes/design.md',
       title: 'design.md',
-      conversationId: 'c1',
     });
   });
 
@@ -172,7 +155,7 @@ describe('openMarkdownPath', () => {
       error: { code: 'outside-roots', message: 'Outside.' },
     });
     expect(await openMarkdownPath(workspace, '../secret.md')).toBe(false);
-    expect(mocks.openDoc).not.toHaveBeenCalled();
+    expect(mocks.openTaskTabBeside).not.toHaveBeenCalled();
   });
 
   it('does not ask about a file that is not Markdown', async () => {
@@ -188,17 +171,14 @@ describe('openMarkdownPath', () => {
 
 describe('openAgentMarkdownLink', () => {
   it("checks the path against the task's workspace", async () => {
-    const opened = await openAgentMarkdownLink(
-      { projectId: 'p1', taskId: 't1', conversationId: 'c1' },
-      'docs/plan.md'
-    );
+    const opened = await openAgentMarkdownLink({ projectId: 'p1', taskId: 't1' }, 'docs/plan.md');
     expect(opened).toBe(true);
     expect(mocks.resolve).toHaveBeenCalledWith({
       projectId: 'p1',
       workspaceId: 'ws1',
       path: 'docs/plan.md',
     });
-    expect(mocks.openDoc).toHaveBeenCalledWith({ ...doc, conversationId: 'c1' });
+    expect(mocks.openTaskTabBeside).toHaveBeenCalledWith('p1', 't1', 'markdown', doc);
   });
 
   it('opens nothing for a task with no workspace yet', async () => {

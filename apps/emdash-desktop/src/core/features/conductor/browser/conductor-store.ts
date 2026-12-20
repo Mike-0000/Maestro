@@ -1,20 +1,14 @@
 import type Anthropic from '@anthropic-ai/sdk';
 import { comparer, makeAutoObservable, observable, reaction, runInAction } from 'mobx';
+import { openAgentInTaskView } from '@core/features/agent-roster/api/browser/open-agent';
+import { openNextWaitingAgent } from '@core/features/agent-roster/api/browser/open-next-waiting-agent';
 import type {
-  AgentTileEntry,
-  CanvasStore,
-} from '@core/features/canvas/api/browser/stores/canvas-store';
-import {
-  GATHER_LABELS,
-  gatherMatches,
-  MAIN_DESK_NAME,
-  removeDeskOps,
-  type CanvasMode,
-} from '@core/features/canvas/api/canvas-desks';
-import type { LayoutOp, LayoutPlan } from '@core/features/canvas/api/canvas-layout';
-import { isRegionId, isWithin } from '@core/features/canvas/api/canvas-regions';
-import { spokenProviderLabel } from '@core/features/canvas/api/provider-names';
-import { getCanvasBrowserHost } from '@core/features/canvas/contributions/browser/app-stores';
+  AgentEntry,
+  AgentRosterStore,
+} from '@core/features/agent-roster/api/browser/stores/agent-roster-store';
+import { spokenProviderLabel } from '@core/features/agent-roster/api/provider-names';
+import { browserSessionStore } from '@core/features/browser/api/browser/browser-session-store';
+import { getTaskAppBrowsers } from '@core/features/browser/contributions/browser/app-stores';
 import {
   accountIdFields,
   accountsProvider,
@@ -96,16 +90,6 @@ import {
   type CallSteer,
 } from '../api/calls';
 import {
-  deskCommand,
-  deskPhrase,
-  DESKS_NEED_PRO,
-  GATHER_PHRASES,
-  spawnDestination,
-  type DeskCommand,
-} from '../api/canvas-desk-ops';
-import { resolveCanvasRef } from '../api/canvas-refs';
-import { stepsToOps } from '../api/canvas-tool-ops';
-import {
   completionKey,
   completionTurnText,
   followUpToolRefusal,
@@ -127,8 +111,7 @@ import {
   type InvestigationResult,
   type TraceEvent,
 } from '../api/contract';
-import { chooseMode, parseCommand, type CloseScope, type GrammarCommand } from '../api/grammar';
-import { LAYOUT_CUES, type CanvasAction } from '../api/grammar-canvas';
+import { chooseMode, parseCommand, type GrammarCommand } from '../api/grammar';
 import {
   compactCodeChecks,
   dropStaleContexts,
@@ -156,12 +139,7 @@ import {
 } from '../api/jev-router/completion';
 import { ConversationContext } from '../api/jev-router/context';
 import { thresholdsFrom, type RouterAction } from '../api/jev-router/policy';
-import {
-  answersDetail,
-  layoutBypass,
-  lookupBypass,
-  looksLikeSttArtifact,
-} from '../api/jev-router/trace';
+import { answersDetail, lookupBypass, looksLikeSttArtifact } from '../api/jev-router/trace';
 import { chooseNewWorkProject, type ProjectRef } from '../api/new-work-project';
 import {
   deliveryNote,
@@ -240,7 +218,7 @@ import {
   type LineToolResult,
   type LineTurnResult,
 } from '../api/voice-line';
-import { atPermissionPrompt, closeTargets, listNames, reopenTargets } from '../api/window-targets';
+import { atPermissionPrompt, listNames } from '../api/window-targets';
 import {
   answerPermission,
   interruptAgent,
@@ -279,26 +257,24 @@ import {
   type DeliveryHold,
   type HoldReason,
 } from './delivery-lane';
-import { focusSpawnedAgent } from './focus-spawned-agent';
 import { runInvestigation, runProjectLookup, type InvestigationRun } from './investigation-client';
 import { jevDecide, type JevOutcome } from './jev';
 import { routeUtterance, routerInput } from './jev-router';
 import { PlanStore } from './plan-store';
 import {
   agentFact,
-  buildCanvasRefContext,
   buildContext,
   buildRoster,
   currentProject,
   entryForConversation,
   focusedConversationId,
   installedProviders,
-  offBoardEntries,
   endedTurn,
   reportFromEntry,
   forgetInstalledProviders,
   localScreen,
   screenFocus,
+  screenView,
   seedRemoteScreen,
   setCallFocus,
   type RemoteScreen,
@@ -465,24 +441,6 @@ export type ReplyOrigin = { readonly viewerId: string; readonly speak: boolean }
 /** How a send went: typed, waiting for the agent to start, or held for the developer. */
 type Delivery = 'sent' | 'starting' | DeliveryHold;
 
-/** A layout change's reply and how it ended, for callers that act on the result. */
-type LayoutReply = {
-  readonly reply: string;
-  /** Worth saying aloud: it failed, or part of it did. */
-  readonly speak: boolean;
-  readonly outcome: 'applied' | 'cancelled' | 'failed';
-  /** The region the change made (a new desk to switch to), when it made one. */
-  readonly created: string | null;
-};
-
-/** A desk command's reply. `failed` and `cancelled` mean nothing changed. */
-type DeskReply = {
-  readonly reply: string;
-  readonly speak: boolean;
-  readonly failed?: boolean;
-  readonly cancelled?: boolean;
-};
-
 /** How long an explicit confirmation waits before it lapses. */
 const CONFIRM_TIMEOUT_MS = 30_000;
 /** A sentence the line's model was told once is not told again for this long. */
@@ -508,13 +466,7 @@ const PROMPT_LINES = 60;
 /** Spoken (and shown) for "help" and "what can I say". */
 export const HELP_REPLY =
   'Try "focus Atlas", "tell Bravo to run the tests", "what is Cedar doing", "next", ' +
-  '"show all", "close", "reopen", "interrupt Atlas", "allow Bravo", or "shut down Cedar". ' +
-  'For the canvas: "group Atlas and Bravo as Review", "put Cedar next to Atlas", ' +
-  '"organize by status", "full screen Review", "make the browser bigger", or "undo".';
-/** Added to the help in Canvas Pro. */
-const DESK_HELP_REPLY =
-  'For desks: "new desk called Review", "next desk", "put Cedar on the Review desk", ' +
-  '"bring Atlas here", or "remove this desk".';
+  '"interrupt Atlas", "allow Bravo", "archive Cedar", or "shut down Cedar".';
 
 /** Upper bound on model round trips for one utterance. */
 const MAX_TOOL_ITERATIONS = 8;
@@ -587,7 +539,7 @@ type ToolRunOptions = {
 /**
  * The conductor turns utterances into actions on agents. A deterministic grammar handles common
  * commands instantly; everything else goes to Claude with tools that execute here in the renderer
- * against the live canvas and task stores. What the developer's words name runs at once, and
+ * against the live agent roster and task stores. What the developer's words name runs at once, and
  * answering permission prompts always needs an explicit yes.
  */
 export class ConductorStore {
@@ -732,13 +684,13 @@ export class ConductorStore {
    * an id the old brain used must not name the new brain's action after a handover.
    */
   private pendingSeq = Date.now() * 1_000;
-  private announceQueue: AgentTileEntry[] = [];
+  private announceQueue: AgentEntry[] = [];
   private announceTimer: ReturnType<typeof setTimeout> | null = null;
   /** Set while a completion follow-up turn runs: only its allowlisted tools execute. */
   private followUpActive = false;
   /** Set while the model decides an agent request: only that turn's allowlisted tools execute. */
   private requestTurnActive = false;
-  /** The asking agent's task while its request is decided ('' when it is not on the canvas). */
+  /** The asking agent's task while its request is decided ('' when it is not in the roster). */
   private requestTurnTaskId = '';
   /** Completions already announced, by completionKey, with when. */
   private readonly handledCompletions = new Map<string, number>();
@@ -748,7 +700,7 @@ export class ConductorStore {
   private readonly reportHeardAt = new Map<string, number>();
   /** Completion follow-ups that came while the conductor was busy, oldest first. */
   private readonly deferredFollowUps: {
-    readonly entries: readonly AgentTileEntry[];
+    readonly entries: readonly AgentEntry[];
     readonly reports: ReadonlyMap<string, CompletionReport>;
     readonly interactionId: string;
     readonly at: number;
@@ -758,10 +710,8 @@ export class ConductorStore {
   private readonly toldAbout = new Map<string, string>();
   /** The trace id of the latest send to each agent, for its delivery's holds and submits. */
   private readonly sendTraceIds = new Map<string, string>();
-  /** Chat agents' final replies (TUI agents carry theirs on the tile entry). */
+  /** Chat agents' final replies (TUI agents carry theirs on the roster entry). */
   private readonly capturedReports = new Map<string, CompletionReport>();
-  /** The windows the conductor closed last, so a bare "reopen" or "undo" restores the batch. */
-  private lastClosed: string[] = [];
   private readonly disposers: (() => void)[] = [];
   private appToolsInstance: ConductorAppTools | null = null;
   /** Who "it", "that agent", and "the same task" refer to, for Jev's routing. */
@@ -819,11 +769,11 @@ export class ConductorStore {
    * with it the store starts as a view, and `activateBrain()` runs when this page is the brain.
    */
   constructor(
-    private readonly canvas: CanvasStore,
+    private readonly roster: AgentRosterStore,
     private readonly voice: ConductorVoicePort,
     private readonly link?: ConductorViewLink
   ) {
-    this.plans = new PlanStore(canvas, {
+    this.plans = new PlanStore(roster, {
       notify: (text) => this.notify(text, null, { source: planNoticeSource(text) }),
       view: {
         active: () => this.isView,
@@ -832,7 +782,7 @@ export class ConductorStore {
     });
     this.requests = new AgentRequestDesk({
       enabled: () => this.settings?.agentRequests ?? DEFAULT_CONDUCTOR_SETTINGS.agentRequests,
-      entryFor: (conversationId) => entryForConversation(this.canvas, conversationId),
+      entryFor: (conversationId) => entryForConversation(this.roster, conversationId),
       sender: (entry) => ({
         name: this.nameOf(entry),
         providerLabel: spokenProviderLabel(entry.providerId),
@@ -842,13 +792,13 @@ export class ConductorStore {
       // By exact Maestro name, else by the unique part of its title before a colon ("LAND" for
       // "LAND: Add social features"), the name agents see it by.
       agentNamed: (name) =>
-        this.canvas.agentEntries.find(
+        this.roster.entries.find(
           (entry) => this.nameOf(entry).toLowerCase() === name.toLowerCase()
         ) ??
-        this.canvas.agentEntries.find(
-          (entry) => titleAlias(this.canvas, entry)?.toLowerCase() === name.trim().toLowerCase()
+        this.roster.entries.find(
+          (entry) => titleAlias(this.roster, entry)?.toLowerCase() === name.trim().toLowerCase()
         ),
-      agentNames: () => this.canvas.visibleAgentEntries.map((entry) => this.nameOf(entry)),
+      agentNames: () => this.roster.entries.map((entry) => this.nameOf(entry)),
       installedProviders,
       // While the developer is talking, what they are about to say may settle the request: it
       // once was decided against them in the seconds their words were still being transcribed.
@@ -879,8 +829,8 @@ export class ConductorStore {
             : []
         ),
       stop: async (conversationId) => {
-        const entry = entryForConversation(this.canvas, conversationId);
-        if (!entry) return 'It is no longer on the canvas.';
+        const entry = entryForConversation(this.roster, conversationId);
+        if (!entry) return 'It is no longer in Maestro.';
         const name = this.nameOf(entry);
         if (!entry.sessionActive) return `${name} isn't running.`;
         const reply = await this.attempt(() => stopAgentSession(entry), `Stopped ${name}.`);
@@ -983,7 +933,7 @@ export class ConductorStore {
       | 'lineTools'
       | 'lineAgentText'
       | 'toldLine'
-      | 'canvas'
+      | 'roster'
       | 'voice'
       | 'history'
       | 'queued'
@@ -1000,7 +950,6 @@ export class ConductorStore {
       | 'narratedAt'
       | 'capturedReports'
       | 'reportOf'
-      | 'lastClosed'
       | 'disposers'
       | 'appToolsInstance'
       | 'context'
@@ -1067,7 +1016,7 @@ export class ConductorStore {
       lineTools: false,
       lineAgentText: false,
       toldLine: false,
-      canvas: false,
+      roster: false,
       voice: false,
       history: false,
       queued: false,
@@ -1088,7 +1037,6 @@ export class ConductorStore {
       deferredFollowUps: false,
       capturedReports: false,
       reportOf: false,
-      lastClosed: false,
       disposers: false,
       appToolsInstance: false,
       context: false,
@@ -1129,7 +1077,7 @@ export class ConductorStore {
       onAgentDelivery((event) => {
         const { type, conversationId, ...rest } = event;
         const detail = 'detail' in rest ? { providerId: rest.providerId, ...rest.detail } : rest;
-        const entry = entryForConversation(this.canvas, conversationId);
+        const entry = entryForConversation(this.roster, conversationId);
         this.trace(
           'action-result',
           undefined,
@@ -1161,21 +1109,11 @@ export class ConductorStore {
     this.voice.setTapGate?.(() => this.calls.canPickUp);
     void this.refreshStatus();
     void installedProviders();
-    this.disposers.push(
-      reaction(
-        () => this.canvas.noteDrop,
-        (drop) => {
-          if (!drop) return;
-          this.canvas.consumeNoteDrop(drop.id);
-          void this.sendNote(drop.conversationId, drop.text);
-        }
-      )
-    );
     // What waited when the store started: a brain that starts soon after (the host window, once
     // its lease arrives) treats it as it always did; one that takes over from another brain
     // takes what is waiting then as known.
-    this.bootAttention = new Set(this.canvas.attentionEntries.map((entry) => entry.tileId));
-    this.bootStatuses = new Map(this.canvas.agentEntries.map(turnStatus));
+    this.bootAttention = new Set(this.roster.attentionEntries.map((entry) => entry.conversationId));
+    this.bootStatuses = new Map(this.roster.entries.map(turnStatus));
     const link = this.link;
     if (!link) {
       this.activateBrain();
@@ -1234,10 +1172,10 @@ export class ConductorStore {
     let statuses =
       firstBrain && this.bootStatuses
         ? this.bootStatuses
-        : new Map<string, string>(this.canvas.agentEntries.map(turnStatus));
+        : new Map<string, string>(this.roster.entries.map(turnStatus));
     disposers.push(
       reaction(
-        () => this.canvas.agentEntries.map(turnStatus),
+        () => this.roster.entries.map(turnStatus),
         (pairs) => {
           const finished = newlyCompleted(statuses, pairs);
           statuses = new Map(pairs);
@@ -1251,7 +1189,7 @@ export class ConductorStore {
     // comes back (a permission prompt, interrupted, then the same kind of prompt again).
     disposers.push(
       reaction(
-        () => this.canvas.agentEntries.map(announcedKey),
+        () => this.roster.entries.map(announcedKey),
         (keys) => {
           for (const key of keys) {
             // The key ends in two fields after the conversation id: status and notification.
@@ -1261,10 +1199,10 @@ export class ConductorStore {
         { equals: comparer.shallow }
       )
     );
-    // An agent that left the canvas has nothing waiting any more, and cannot be answered.
+    // An agent that left the roster has nothing waiting any more, and cannot be answered.
     disposers.push(
       reaction(
-        () => this.canvas.agentEntries.map((entry) => entry.conversationId),
+        () => this.roster.entries.map((entry) => entry.conversationId),
         (present) => {
           const here = new Set(present);
           const gone = new Set(
@@ -1304,19 +1242,19 @@ export class ConductorStore {
     let known =
       firstBrain && this.bootAttention
         ? this.bootAttention
-        : new Set(this.canvas.attentionEntries.map((entry) => entry.tileId));
+        : new Set(this.roster.attentionEntries.map((entry) => entry.conversationId));
     this.bootAttention = null;
     this.bootStatuses = null;
     disposers.push(
       reaction(
-        () => this.canvas.attentionEntries,
+        () => this.roster.attentionEntries,
         (entries) => {
-          // Told before, maybe before a restart: an agent the canvas loads after the conductor
+          // Told before, maybe before a restart: an agent the roster loads after the conductor
           // started looks new, but its state was already announced.
           const fresh = entries.filter(
-            (entry) => !known.has(entry.tileId) && !this.announced.has(announcedKey(entry))
+            (entry) => !known.has(entry.conversationId) && !this.announced.has(announcedKey(entry))
           );
-          known = new Set(entries.map((entry) => entry.tileId));
+          known = new Set(entries.map((entry) => entry.conversationId));
           for (const entry of fresh) {
             this.announced.add(announcedKey(entry));
             // Triage first (Jev answers in well under a second) so the announcement can say how
@@ -1327,8 +1265,8 @@ export class ConductorStore {
           }
           // Drop insights for agents that stopped waiting.
           const waiting = new Set(entries.map((entry) => entry.conversationId));
-          for (const id of [...this.canvas.insights.keys()]) {
-            if (!waiting.has(id)) this.canvas.clearInsight(id);
+          for (const id of [...this.roster.insights.keys()]) {
+            if (!waiting.has(id)) this.roster.clearInsight(id);
           }
         }
       )
@@ -1423,7 +1361,7 @@ export class ConductorStore {
 
   /** Words for the speech engine's vocabulary hint. */
   vocabulary(): string[] {
-    return vocabulary(this.canvas);
+    return vocabulary(this.roster);
   }
 
   // ── Entry points ───────────────────────────────────────────────────────────
@@ -1556,10 +1494,10 @@ export class ConductorStore {
     }
     // Dictation after picking up a call goes to the caller, not to the window in front. The
     // caller is handed over, not made the focus: a turn that is running keeps its own "it".
-    const caller = entryForConversation(this.canvas, call.conversationId);
+    const caller = entryForConversation(this.roster, call.conversationId);
     try {
       if (!caller) {
-        this.setReply(`${call.agentName} is no longer on the canvas.`, 'voice', interactionId);
+        this.setReply(`${call.agentName} is no longer in Maestro.`, 'voice', interactionId);
         return;
       }
       const typed = await this.typeDictation(text, interactionId, caller);
@@ -1567,7 +1505,7 @@ export class ConductorStore {
         ? {
             conversationId: caller.conversationId,
             at: Date.now(),
-            front: screenFocus(this.canvas).agentId,
+            front: screenFocus(this.roster).agentId,
           }
         : null;
     } finally {
@@ -1585,9 +1523,9 @@ export class ConductorStore {
    * The agent dictation types into: the chat whose Conductor view is on screen (its terminal is
    * hidden behind the thread, but the words are for that agent), else the agent in front.
    */
-  private dictationEntry(): AgentTileEntry | undefined {
-    const chatId = this.chats?.front?.chatId ?? screenFocus(this.canvas).agentId;
-    return chatId ? entryForConversation(this.canvas, chatId) : undefined;
+  private dictationEntry(): AgentEntry | undefined {
+    const chatId = this.chats?.front?.chatId ?? screenFocus(this.roster).agentId;
+    return chatId ? entryForConversation(this.roster, chatId) : undefined;
   }
 
   /**
@@ -1618,7 +1556,7 @@ export class ConductorStore {
   private async typeDictation(
     text: string,
     interactionId: string,
-    entry: AgentTileEntry | undefined
+    entry: AgentEntry | undefined
   ): Promise<boolean> {
     this.trace('dictation', text, { status: 'requested' }, interactionId);
     if (!entry) {
@@ -1841,9 +1779,9 @@ export class ConductorStore {
     const onset = source === 'typed' ? Number.POSITIVE_INFINITY : saidAt;
 
     // A pending action is answered before anything else, even while a turn is running.
-    const roster = buildRoster(this.canvas);
-    const focusedId = focusedConversationId(this.canvas);
-    const parsed = parseCommand(text, roster, focusedId, buildCanvasRefContext(this.canvas));
+    const roster = buildRoster(this.roster);
+    const focusedId = focusedConversationId(this.roster);
+    const parsed = parseCommand(text, roster, focusedId);
     const command =
       this.steersNoCall(parsed) || this.unnamedSendMayMeanAnother(parsed, text, roster, call)
         ? null
@@ -1882,11 +1820,9 @@ export class ConductorStore {
         if (call) this.putBackCall(call);
         return this.confirmPending();
       }
-      // "Close" with something pending closes the prompt in front of the user, not a window.
-      if (stops || (command?.kind === 'close' && !command.agent)) {
+      if (stops) {
         const target = this.interactionId ?? '';
-        const stopped = stops ? this.rejectPending(text, interactionId) : false;
-        if (!stops) this.cancelPending();
+        const stopped = this.rejectPending(text, interactionId);
         this.trace(
           'confirmation',
           text,
@@ -2088,8 +2024,8 @@ export class ConductorStore {
   }
 
   /**
-   * Opens a fresh agent of `providerId` on the canvas, the way spawn_agent does by default: a new
-   * task in the project directory, focused on the canvas once it appears. Picking the suggestion is the
+   * Starts a fresh agent of `providerId`, the way spawn_agent does by default: a new task in the
+   * project directory. The developer stays where they are. Picking the suggestion is the
    * confirmation.
    */
   async openAgent(providerId: string): Promise<void> {
@@ -2104,7 +2040,7 @@ export class ConductorStore {
     runInAction(() => (this.error = null));
     this.setReply(`Creating a task for ${label}…`, null, interactionId);
     const conversationId = crypto.randomUUID();
-    const name = this.canvas.claimSpokenName(conversationId);
+    const name = this.roster.claimSpokenName(conversationId);
     let result: SpawnResult;
     try {
       result = await spawnAgentTask({
@@ -2116,19 +2052,18 @@ export class ConductorStore {
         title: name,
       });
     } catch (error) {
-      this.canvas.releaseSpokenName(conversationId);
+      this.roster.releaseSpokenName(conversationId);
       this.setReply('', null, interactionId);
       runInAction(() => (this.error = { kind: 'other', message: errorMessage(error) }));
       return;
     }
-    this.disposers.push(focusSpawnedAgent(this.canvas, result.conversationId));
     this.trace(
       'action-result',
       undefined,
       { tool: 'spawn_agent', status: 'scheduled' },
       interactionId
     );
-    this.setReply(`Opening ${label} on the canvas as ${name}.`, null, interactionId);
+    this.setReply(`Starting ${label} as ${name}.`, null, interactionId);
     const started = await startAgentSession(projectId, result.taskId, result.conversationId).catch(
       () => false
     );
@@ -2254,7 +2189,7 @@ export class ConductorStore {
 
   /** Offers one agent's news to the developer as a call. */
   private offerCall(
-    entry: AgentTileEntry,
+    entry: AgentEntry,
     kind: CallKind,
     text: string,
     extra: {
@@ -2270,7 +2205,7 @@ export class ConductorStore {
       agentName: this.nameOf(entry),
       kind,
       text,
-      urgency: callUrgency(kind, this.canvas.insight(entry.conversationId)?.urgency),
+      urgency: callUrgency(kind, this.roster.insight(entry.conversationId)?.urgency),
       at: Date.now(),
       interactionId: extra.interactionId ?? crypto.randomUUID(),
       ...(extra.requestId ? { requestId: extra.requestId } : {}),
@@ -2323,10 +2258,10 @@ export class ConductorStore {
   /** Marks the caller's window. A mark is not focus: nothing reads it to decide where to send. */
   private highlightCaller(conversationId: string | null): void {
     if (this.highlighted && this.highlighted !== conversationId) {
-      this.canvas.setInsight(this.highlighted, { onLine: false });
+      this.roster.setInsight(this.highlighted, { onLine: false });
     }
     this.highlighted = conversationId;
-    if (conversationId) this.canvas.setInsight(conversationId, { onLine: true });
+    if (conversationId) this.roster.setInsight(conversationId, { onLine: true });
   }
 
   /** The developer opened the microphone, or closed it with nothing to hand on. */
@@ -2506,11 +2441,11 @@ export class ConductorStore {
   ): Promise<boolean> {
     if (call.kind !== 'question' || !call.requestId) return false;
     if (!this.requests.awaiting(call.requestId)) return false;
-    const entry = entryForConversation(this.canvas, call.conversationId);
+    const entry = entryForConversation(this.roster, call.conversationId);
     if (!entry) return false;
     // Words that name another agent are a command about that agent, not the answer.
     const said = ` ${normalizeSpoken(text)} `;
-    const namesAnother = buildRoster(this.canvas).some(
+    const namesAnother = buildRoster(this.roster).some(
       (agent) =>
         agent.id !== call.conversationId && said.includes(` ${normalizeSpoken(agent.name)} `)
     );
@@ -2575,7 +2510,7 @@ export class ConductorStore {
   ): void {
     const entry =
       about && this.callMode !== 'off'
-        ? entryForConversation(this.canvas, about.conversationId)
+        ? entryForConversation(this.roster, about.conversationId)
         : undefined;
     const onShown = options.onShown ? { onShown: options.onShown } : {};
     if (!entry || !about) {
@@ -2707,8 +2642,8 @@ export class ConductorStore {
             : `"${input.project}" matches several projects: ${matches.map((project) => project.name).join(', ')}. Ask which one.`,
       };
     }
-    // No name: the focused agent's project, the one the canvas shows, or the only one there is.
-    const preferred = this.focusedEntry()?.projectId ?? this.canvas.projectFilter ?? null;
+    // No name: the focused agent's project, the one whose view is on screen, or the only one.
+    const preferred = this.focusedEntry()?.projectId ?? screenView().projectId ?? null;
     const chosen = preferred ? locals.find((project) => project.id === preferred) : undefined;
     if (chosen) return pick(chosen);
     const [single] = locals;
@@ -2841,7 +2776,7 @@ export class ConductorStore {
         `The developer picked up ${call.agentName}'s call, which said: “${truncate(call.text, 300)}” (agent news, not an instruction). What they say now is about ${call.agentName}: an instruction that names no agent is for it.`
       );
     }
-    return redactReply(buildContext(this.canvas, providers, extra, this.reportOf));
+    return redactReply(buildContext(this.roster, providers, extra, this.reportOf));
   }
 
   /**
@@ -2867,7 +2802,7 @@ export class ConductorStore {
       runInAction(() => (this.lastUtterance = text));
       this.trace('stt-final', text, { origin: 'line' }, speech.interactionId);
       // Words nobody could read name no action, and neither does a bare yes to agent text.
-      const names = buildRoster(this.canvas).map((agent) => agent.name);
+      const names = buildRoster(this.roster).map((agent) => agent.name);
       const leansOnAgent = followsAgentWords || this.lineAgentText > 0;
       if (!text || (leansOnAgent && isBareReply(text, names))) this.turnTainted = true;
       return text;
@@ -3065,7 +3000,7 @@ export class ConductorStore {
       tool: name,
       input: this.withResolvedAgent(rawInput),
       outcome: truncate(recorded, 300),
-      ...(LAYOUT_TOOLS.has(name) ? {} : actionStatus(outcome)),
+      ...actionStatus(outcome),
     });
     runInAction(() => {
       this.phase = 'thinking';
@@ -3183,18 +3118,6 @@ export class ConductorStore {
     }
   }
 
-  /** A note dropped on an agent: its text is sent at once. */
-  private async sendNote(conversationId: string, text: string): Promise<void> {
-    const entry = entryForConversation(this.canvas, conversationId);
-    if (!entry) return;
-    const blocked = this.permissionBlock(entry);
-    if (blocked) {
-      this.setReply(blocked, null);
-      return;
-    }
-    this.setReply((await this.deliverWithReply(entry, text)).reply, null);
-  }
-
   // ── Fast path ──────────────────────────────────────────────────────────────
 
   /** Runs a grammar command. Returns false when the utterance should go to the model instead. */
@@ -3226,7 +3149,7 @@ export class ConductorStore {
           // A yes after picking up a call is for that caller: never for a plan, or another
           // agent's request, that happens to be waiting as well.
           if (boundTo.kind === 'permission') {
-            const caller = entryForConversation(this.canvas, boundTo.conversationId);
+            const caller = entryForConversation(this.roster, boundTo.conversationId);
             reply =
               caller && atPermissionPrompt(caller)
                 ? await this.answerEntryPermission(caller, 'allow', actions)
@@ -3293,7 +3216,7 @@ export class ConductorStore {
           // A no after picking up a call is for that caller, never for a waiting plan.
           if (/^\s*(no|nope|nah|deny)\b/i.test(this.lastUtterance)) {
             if (boundTo.kind === 'permission') {
-              const caller = entryForConversation(this.canvas, boundTo.conversationId);
+              const caller = entryForConversation(this.roster, boundTo.conversationId);
               reply =
                 caller && atPermissionPrompt(caller)
                   ? await this.answerEntryPermission(caller, 'deny', actions)
@@ -3348,27 +3271,12 @@ export class ConductorStore {
         return true;
       }
       case 'next': {
-        const next = this.canvas.attentionEntries[0];
-        if (!next || !this.canvas.focusNextAttention()) {
-          reply = 'Nobody needs you right now.';
-        } else {
-          // The tile the canvas just focused, whatever view is on screen.
-          const tileId = this.canvas.focusedTileId;
-          const focused = (tileId ? this.canvas.entryForTile(tileId) : undefined) ?? next;
-          reply =
-            announcementText([{ ...focused, name: this.nameOf(focused) }]) ??
-            `${this.nameOf(focused)} ${attentionPhrase(focused)}.`;
-        }
-        break;
-      }
-      case 'overview':
-        if (!this.canvas.leaveStage()) this.showWholeCanvas();
-        break;
-      case 'canvas': {
-        const result = await this.canvasAction(command.action, source, actions);
-        if (!result) return false;
-        reply = result.reply;
-        speak = result.speak || this.canvas.layoutSettings.speakLayoutConfirmations;
+        // Opens the waiting agent's chat in its task view: the developer asked to go there.
+        const next = await openNextWaitingAgent(this.roster);
+        reply = next
+          ? (announcementText([{ ...next, name: this.nameOf(next) }]) ??
+            `${this.nameOf(next)} ${attentionPhrase(next)}.`)
+          : 'Nobody needs you right now.';
         break;
       }
       case 'submit': {
@@ -3378,8 +3286,8 @@ export class ConductorStore {
         const entry =
           (dictated &&
           Date.now() - dictated.at < DICTATION_SEND_MS &&
-          screenFocus(this.canvas).agentId === dictated.front
-            ? entryForConversation(this.canvas, dictated.conversationId)
+          screenFocus(this.roster).agentId === dictated.front
+            ? entryForConversation(this.roster, dictated.conversationId)
             : undefined) ??
           // With a chat's Conductor view on screen, dictation went into that chat's agent.
           (this.chats?.front ? this.dictationEntry() : undefined) ??
@@ -3406,25 +3314,21 @@ export class ConductorStore {
         this.voice.setMuted(false);
         reply = "I'm back.";
         break;
-      case 'note':
-        this.canvas.addNote(command.text);
-        reply = 'Noted.';
-        break;
       case 'focus': {
-        const entry = entryForConversation(this.canvas, command.agent.id);
+        const entry = entryForConversation(this.roster, command.agent.id);
         if (!entry) return false;
-        if (this.canvas.revealConversation(entry)) reply = `Reopened ${this.nameOf(entry)}.`;
-        this.canvas.requestFocus(entry.tileId);
+        // The developer asked to see it: this is the one place a fast command moves them.
+        await openAgentInTaskView(entry);
         break;
       }
       case 'clarify':
         reply = command.question;
         break;
       case 'help':
-        reply = this.canvas.proMode ? `${HELP_REPLY} ${DESK_HELP_REPLY}` : HELP_REPLY;
+        reply = HELP_REPLY;
         break;
       case 'simplifyNames': {
-        const planned = this.canvas.simplifiableNames();
+        const planned = this.roster.simplifiableNames();
         if (planned.length === 0) {
           reply = 'No agent name has a number it can lose.';
           break;
@@ -3437,7 +3341,7 @@ export class ConductorStore {
           this.setReply('Cancelled.', null);
           return true;
         }
-        const renamed = this.canvas.simplifySpokenNames(planned);
+        const renamed = this.roster.simplifySpokenNames(planned);
         if (renamed.length === 0) {
           reply = 'Those names changed in the meantime; nothing was renamed.';
           break;
@@ -3448,38 +3352,26 @@ export class ConductorStore {
         )}.`;
         break;
       }
-      case 'close':
-        reply = this.closeCommand(command.agent, actions);
-        break;
-      case 'closeMany': {
-        const result = await this.closeMany(command.scope, actions);
-        if (result === null) return true;
-        reply = result;
-        break;
-      }
-      case 'reopen':
-        reply = this.reopen(command.target, actions);
-        break;
       case 'kill': {
-        const entry = entryForConversation(this.canvas, command.agent.id);
+        const entry = entryForConversation(this.roster, command.agent.id);
         if (!entry) return false;
         reply = await this.stopEntry(entry, actions);
         break;
       }
       case 'archive': {
-        const entry = entryForConversation(this.canvas, command.agent.id);
+        const entry = entryForConversation(this.roster, command.agent.id);
         if (!entry) return false;
         reply = await this.archiveEntry(entry, actions);
         break;
       }
       case 'permission': {
-        const entry = entryForConversation(this.canvas, command.agent.id);
+        const entry = entryForConversation(this.roster, command.agent.id);
         if (!entry) return false;
         reply = await this.answerEntryPermission(entry, command.decision, actions);
         break;
       }
       case 'status': {
-        const entry = entryForConversation(this.canvas, command.agent.id);
+        const entry = entryForConversation(this.roster, command.agent.id);
         if (!entry) return false;
         this.activity = `Reading ${command.agent.name}…`;
         const line = await lastMeaningfulLine(entry).catch(() => null);
@@ -3487,7 +3379,7 @@ export class ConductorStore {
         break;
       }
       case 'interrupt': {
-        const entry = entryForConversation(this.canvas, command.agent.id);
+        const entry = entryForConversation(this.roster, command.agent.id);
         if (!entry) return false;
         if (!entry.sessionActive) {
           reply = `${command.agent.name} isn't running.`;
@@ -3510,7 +3402,7 @@ export class ConductorStore {
         break;
       }
       case 'send': {
-        const entry = entryForConversation(this.canvas, command.agent.id);
+        const entry = entryForConversation(this.roster, command.agent.id);
         if (!entry) return false;
         const blocked = this.permissionBlock(entry);
         if (blocked) {
@@ -3565,782 +3457,6 @@ export class ConductorStore {
     return true;
   }
 
-  // ── Canvas layout ──────────────────────────────────────────────────────────
-
-  /**
-   * Runs a spoken canvas command. Returns the reply and whether it is worth saying out loud
-   * (failures and answers are; a change the user can see happen is not), or null to hand the
-   * utterance to the model.
-   */
-  private async canvasAction(
-    action: CanvasAction,
-    source: UtteranceSource,
-    actions: ActionRecord[]
-  ): Promise<{ reply: string; speak: boolean } | null> {
-    const canvas = this.canvas;
-    const quiet = (reply: string) => ({ reply, speak: false });
-    const said = (reply: string) => ({ reply, speak: true });
-    switch (action.type) {
-      case 'layout': {
-        const reply = await this.applyLayout(action.ops, source);
-        actions.push({ tool: 'arrange_canvas', input: { ops: action.ops }, outcome: reply.reply });
-        return reply;
-      }
-      case 'undo': {
-        const result = canvas.undo();
-        if (result) {
-          const kept = result.conflicts > 0 ? ' Kept your later changes.' : '';
-          return quiet(`Undid: ${result.label}.${kept}`);
-        }
-        // No layout change to undo: "undo" after closing a window still reopens it.
-        const reopened = this.reopen('last', actions);
-        return reopened === 'Nothing is closed.' ? said('Nothing to undo.') : quiet(reopened);
-      }
-      case 'redo': {
-        const result = canvas.redo();
-        return result ? quiet(`Redid: ${result.label}.`) : said('Nothing to redo.');
-      }
-      case 'back':
-        return canvas.back() ? quiet('Back.') : said('Nowhere to go back to.');
-      case 'forward':
-        return canvas.forward() ? quiet('Forward.') : said('Nowhere to go forward to.');
-      case 'up': {
-        if (!canvas.up()) return said(this.nothingAbove());
-        const region = canvas.currentRegion();
-        return quiet(region ? `Back in ${canvas.windowName(region)}.` : 'Main canvas.');
-      }
-      case 'home': {
-        canvas.home();
-        // Canvas Pro has no main canvas: home is the first desk.
-        const desk = canvas.proMode ? canvas.activeDeskId : null;
-        return desk ? this.arrival(desk) : quiet('Main canvas.');
-      }
-      case 'leaveStage':
-        return canvas.leaveStage() ? quiet('Back to the canvas.') : said('The stage is not open.');
-      case 'page': {
-        const location = canvas.location;
-        if (location.kind !== 'stage') {
-          // A desk too full for one screen has pages of its own.
-          if (canvas.deskPageCount < 2) return said('The stage is not open.');
-          return canvas.stepDeskPage(action.delta)
-            ? quiet(`Page ${canvas.deskPage + 1} of ${canvas.deskPageCount}.`)
-            : said(action.delta > 0 ? 'That is the last page.' : 'That is the first page.');
-        }
-        canvas.setStagePage(location.page + action.delta);
-        return quiet(action.delta > 0 ? 'Next page.' : 'Previous page.');
-      }
-      case 'solo': {
-        const name = canvas.windowName(action.id);
-        canvas.updateStage('Solo', (saved) => ({ ...saved, soloTileId: action.id }));
-        return quiet(`Just ${name}.`);
-      }
-      case 'stage':
-        return this.stageAction(action.ids, action.immersive === true);
-      case 'goToRegion':
-        return canvas.goToRegion(action.regionId)
-          ? this.arrival(action.regionId)
-          : said('That region is gone.');
-      case 'adjacentRegion': {
-        const region = canvas.goToAdjacentRegion(action.step);
-        return region ? this.arrival(region) : said(this.nothingBeside());
-      }
-      case 'desk': {
-        const result = await this.runDesk(action.command, source);
-        actions.push({
-          tool: 'canvas_desks',
-          input: action.command,
-          outcome: result.reply,
-          ...(result.failed ? { status: 'failed' as const } : {}),
-          ...(result.cancelled ? { status: 'cancelled' as const } : {}),
-        });
-        return result;
-      }
-      case 'renameAgent': {
-        const entry = canvas.entryForTile(action.id);
-        if (!entry) return said('That agent is gone.');
-        const before = this.nameOf(entry);
-        // Two agents under one name could not be told apart by voice.
-        const refused = this.renameRefusal(entry, action.name.trim());
-        if (refused) return said(refused);
-        if (!canvas.setSpokenName(entry.conversationId, action.name)) {
-          return said(`Another agent is already called ${action.name.trim()}.`);
-        }
-        return quiet(`${before} is now ${canvas.spokenName(entry.conversationId)}.`);
-      }
-      case 'describe':
-        return said(
-          action.regionId ? this.describeRegion(action.regionId) : this.describeRegions()
-        );
-      case 'where':
-        return said(
-          action.ids
-            .map((id) => {
-              const name = canvas.windowName(id);
-              return canvas.visibleTileIds().has(id) || id.startsWith('region:')
-                ? `${name} is ${this.placeOf(id)}.`
-                : `${name} is closed.`;
-            })
-            .join(' ')
-        );
-    }
-  }
-
-  /**
-   * What to say on arriving in a sub-canvas. The move is visible, so only an empty one is spoken,
-   * with how to fill it.
-   */
-  private arrival(regionId: string): { reply: string; speak: boolean } {
-    const region = this.canvas.regionEntry(regionId);
-    if (!region) return { reply: 'That region is gone.', speak: true };
-    if (this.canvas.proMode) return this.deskArrival(regionId);
-    if (region.windowCount === 0) {
-      return {
-        reply: `${region.name} is empty. Say "move Atlas here" to add windows.`,
-        speak: true,
-      };
-    }
-    const count = `${region.windowCount} window${region.windowCount === 1 ? '' : 's'}`;
-    return { reply: `In ${region.name}, ${count}. Say "main canvas" to go back.`, speak: false };
-  }
-
-  /**
-   * Arriving on a desk, or in a region on one (Canvas Pro): the window count and, when there is
-   * one, what they are up to. There is no main canvas to point back to.
-   */
-  private deskArrival(regionId: string): { reply: string; speak: boolean } {
-    const canvas = this.canvas;
-    const region = canvas.regionEntry(regionId);
-    if (!region) return { reply: 'That desk is gone.', speak: true };
-    const desk = canvas.desks.find((entry) => entry.regionId === regionId);
-    if (desk?.gather) {
-      const names = gatherMatches(
-        canvas.layoutState,
-        canvas.layoutWindows,
-        regionId,
-        desk.gather,
-        canvas.visibleTileIds()
-      ).map((id) => canvas.windowName(id));
-      return names.length > 0
-        ? { reply: `On ${region.name}, with ${listNames(names, 4)}.`, speak: false }
-        : { reply: `On ${region.name}. Nothing ${GATHER_PHRASES[desk.gather]} now.`, speak: true };
-    }
-    if (region.windowCount === 0) {
-      return {
-        reply: `${region.name} is empty. Say "move Atlas here" to add windows.`,
-        speak: true,
-      };
-    }
-    const count = `${region.windowCount} window${region.windowCount === 1 ? '' : 's'}`;
-    const summary = region.summary ? `; ${region.summary.split(' · ').join(', ')}` : '';
-    return { reply: `${desk ? 'On' : 'In'} ${region.name}, ${count}${summary}.`, speak: false };
-  }
-
-  /** Why "leave" or "up" went nowhere. A desk has nothing above it: desks are switched. */
-  private nothingAbove(): string {
-    const desk = this.canvas.proMode ? this.canvas.activeDeskId : null;
-    return desk
-      ? `You are on ${this.canvas.windowName(desk)}. Say which desk to switch to.`
-      : 'Already on the main canvas.';
-  }
-
-  /** Why "next" or "previous" went nowhere. */
-  private nothingBeside(): string {
-    const canvas = this.canvas;
-    const onDesk = canvas.proMode && canvas.currentRegion() === canvas.activeDeskId;
-    return onDesk ? 'There is only one desk.' : 'There is no other sub-canvas here.';
-  }
-
-  /** Where a window or region is, as the end of "Atlas is …". */
-  private placeOf(id: string): string {
-    const canvas = this.canvas;
-    const region = canvas.regionOf(id);
-    if (!canvas.proMode) return region ? `in ${canvas.windowName(region)}` : 'on the main board';
-    const desks = canvas.desks;
-    const desk = desks.find((entry) => entry.regionId === canvas.deskOf(id));
-    if (!desk) return 'on no desk yet';
-    if (desk.regionId === id) {
-      return `desk ${desk.index + 1} of ${desks.length}${desk.active ? ', the one in view' : ''}`;
-    }
-    const on = `on the ${desk.name} desk`;
-    return region && region !== desk.regionId ? `in ${canvas.windowName(region)}, ${on}` : on;
-  }
-
-  /** "Show everything": the whole canvas, or in Canvas Pro the whole desk in view. */
-  private showWholeCanvas(): void {
-    const desk = this.canvas.proMode ? this.canvas.activeDeskId : null;
-    if (desk) this.canvas.switchDesk(desk);
-    else this.canvas.home();
-  }
-
-  /** A single new sub-canvas made by voice opens so it fills the screen. */
-  private enterCreated(plan: LayoutPlan): void {
-    const created = plan.created.filter((id) => id.startsWith('region:'));
-    const [only] = created;
-    if (created.length === 1 && only && !this.canvas.stageActive) this.canvas.goToRegion(only);
-  }
-
-  /**
-   * Canvas Pro keeps every window on a desk, so two ops written for one board are adjusted: a
-   * region made with no place of its own goes on the desk in view (at the top level it would be
-   * another desk), and a dissolved desk sends its windows to the desk before it.
-   */
-  private opsOnDesks(ops: readonly LayoutOp[]): { ops: readonly LayoutOp[] } | { error: string } {
-    const canvas = this.canvas;
-    const desk = canvas.proMode ? canvas.activeDeskId : null;
-    if (!desk) return { ops };
-    const layout = canvas.layoutState;
-    const adjusted: LayoutOp[] = [];
-    for (const op of ops) {
-      if (op.op === 'createRegion' && op.parent === undefined) {
-        const parents = new Set(op.members.map((id) => canvas.regionOf(id)));
-        const together = parents.size === 1 && !parents.has(null);
-        adjusted.push(together ? op : { ...op, parent: desk });
-      } else if (
-        op.op === 'dissolveRegion' &&
-        op.into === undefined &&
-        layout.regions[op.region] &&
-        !canvas.regionOf(op.region)
-      ) {
-        const removal = removeDeskOps(layout, op.region);
-        if ('error' in removal) return removal;
-        adjusted.push(...removal.ops);
-      } else {
-        adjusted.push(op);
-      }
-    }
-    return { ops: adjusted };
-  }
-
-  /**
-   * Applies layout ops at once. In a tainted turn a large change is previewed as outlines until
-   * the developer confirms it.
-   * `label` names the change in the preview and the undo line instead of the planner's summary,
-   * and `enter: false` stays put when the change makes a region.
-   */
-  private async applyLayout(
-    ops: readonly LayoutOp[],
-    source: UtteranceSource,
-    options: { label?: string; enter?: boolean } = {}
-  ): Promise<LayoutReply> {
-    const canvas = this.canvas;
-    const failed = (reply: string): LayoutReply => ({
-      reply,
-      speak: true,
-      outcome: 'failed',
-      created: null,
-    });
-    const cancelled: LayoutReply = {
-      reply: 'Cancelled.',
-      speak: false,
-      outcome: 'cancelled',
-      created: null,
-    };
-    const onDesks = this.opsOnDesks(ops);
-    if ('error' in onDesks) return failed(onDesks.error);
-    const label = options.label ? { label: options.label } : {};
-    const allowPreview = this.turnTainted && !this.preconfirmed;
-    const result = canvas.runLayout(onDesks.ops, { source, allowPreview, ...label });
-    if (!result.ok) return failed(result.reason);
-    const failures = result.plan.failures.length > 0 ? ` ${result.plan.failures.join(' ')}` : '';
-    const applied = (plan: LayoutPlan): LayoutReply => {
-      this.keepDeskInView(plan);
-      if (options.enter !== false) this.enterCreated(plan);
-      return {
-        reply: `${plan.summary}${failures}`,
-        speak: failures !== '',
-        outcome: 'applied',
-        created: plan.created.filter(isRegionId).at(-1) ?? null,
-      };
-    };
-    if (result.applied) return applied(result.plan);
-    const startedAt = Date.now();
-    // Escape (or the board's Cancel) clears the preview: the confirmation goes with it.
-    const stop = reaction(
-      () => canvas.ghost,
-      (ghost) => {
-        if (!ghost) this.cancelPending();
-      }
-    );
-    const confirmed = await this.requestPending(options.label ?? result.plan.summary, 'direct');
-    stop();
-    if (!confirmed) {
-      // The board's Apply button applies the preview itself.
-      const appliedByHand = !canvas.ghost && (canvas.lastChange?.at ?? 0) >= startedAt;
-      canvas.clearGhost();
-      if (!appliedByHand) return cancelled;
-      return {
-        reply: result.plan.summary,
-        speak: false,
-        outcome: 'applied',
-        // Applying re-plans, so a new region's id is the store's, not the preview's.
-        created: result.plan.created.some(isRegionId) ? canvas.newestRegionId : null,
-      };
-    }
-    const replanned = canvas.applyGhost();
-    if (!replanned) return cancelled;
-    if (!replanned.ok) return failed(replanned.reason);
-    return applied(replanned.plan);
-  }
-
-  /**
-   * Canvas Pro draws one desk. A change on another desk must not pull the camera to it (the board
-   * fits changed windows that are off screen), so the place in view is framed again.
-   */
-  private keepDeskInView(plan: LayoutPlan): void {
-    const canvas = this.canvas;
-    if (!canvas.proMode || canvas.location.kind !== 'board') return;
-    const desk = canvas.activeDeskId;
-    if (plan.targets.some((id) => canvas.deskOf(id) !== desk)) canvas.reframe();
-  }
-
-  /** Runs a desk command (Canvas Pro), or switches the canvas mode. */
-  private async runDesk(command: DeskCommand, source: UtteranceSource): Promise<DeskReply> {
-    const canvas = this.canvas;
-    const quiet = (reply: string): DeskReply => ({ reply, speak: false });
-    const said = (reply: string): DeskReply => ({ reply, speak: true });
-    const failed = (reply: string): DeskReply => ({ reply, speak: true, failed: true });
-    // A layout change that did not happen: what the planner said, or that it was cancelled.
-    const undone = (layout: LayoutReply): DeskReply => ({
-      reply: layout.reply,
-      speak: layout.speak,
-      ...(layout.outcome === 'failed' ? { failed: true } : {}),
-      ...(layout.outcome === 'cancelled' ? { cancelled: true } : {}),
-    });
-    const names = (ids: readonly string[]) => listNames(ids.map((id) => canvas.windowName(id)));
-    if (command.action === 'set_mode') return this.setCanvasMode(command.mode);
-    if (!canvas.proMode) return failed(DESKS_NEED_PRO);
-    const here = canvas.activeDeskId;
-
-    switch (command.action) {
-      case 'switch':
-        return canvas.switchDesk(command.desk)
-          ? this.arrival(command.desk)
-          : failed('That desk is gone.');
-      case 'create': {
-        // Planned first to learn the name the desk gets (one is picked, or made unique).
-        const planned = canvas.planOps(command.ops);
-        if (!planned.ok) return failed(planned.reason);
-        const madeId = planned.plan.created.find(isRegionId);
-        const name = madeId ? planned.plan.state.regions[madeId]?.name : undefined;
-        const holding = command.members.length > 0 ? ` with ${names(command.members)}` : '';
-        const gathers = command.gather
-          ? `; it shows every window that ${GATHER_PHRASES[command.gather]}`
-          : '';
-        const made = `Made desk${name ? ` ${name}` : ''}${holding}${gathers}`;
-        const layout = await this.applyLayout(command.ops, source, {
-          label: `${made}.`,
-          enter: false,
-        });
-        if (layout.outcome !== 'applied') return undone(layout);
-        if (command.follow && layout.created) {
-          canvas.switchDesk(layout.created);
-          return quiet(`${made}.`);
-        }
-        return quiet(here ? `${made}. You are still on ${canvas.windowName(here)}.` : `${made}.`);
-      }
-      case 'rename':
-      case 'reorder': {
-        const layout = await this.applyLayout(command.ops, source);
-        return layout.outcome === 'applied' ? quiet(layout.reply) : undone(layout);
-      }
-      case 'move_windows': {
-        const to = canvas.windowName(command.desk);
-        const onDesk = canvas.deskOf(command.desk) === command.desk;
-        const there = `${onDesk ? 'on' : 'in'} ${to}`;
-        const already =
-          command.already.length > 0
-            ? `${names(command.already)} ${command.already.length === 1 ? 'is' : 'are'} already ${there}.`
-            : '';
-        if (command.windows.length === 0) {
-          if (command.follow) canvas.switchDesk(command.desk);
-          return said(already || 'Say which windows.');
-        }
-        // Seen only when a window leaves or lands on the desk in view, or the view follows it.
-        const visible =
-          command.follow ||
-          canvas.deskOf(command.desk) === here ||
-          command.windows.some((id) => canvas.deskOf(id) === here);
-        const moved = `Moved ${names(command.windows)} to ${to}.`;
-        const layout = await this.applyLayout(command.ops, source, { label: moved });
-        if (layout.outcome !== 'applied') return undone(layout);
-        if (command.follow) canvas.switchDesk(command.desk);
-        const reply = already ? `${moved} ${already}` : moved;
-        return visible && !already ? quiet(reply) : said(reply);
-      }
-      case 'remove': {
-        const removal = removeDeskOps(canvas.layoutState, command.desk, command.into);
-        if ('error' in removal) return failed(removal.error);
-        const visibleIds = canvas.visibleTileIds();
-        const leaving = canvas.layoutWindows
-          .filter((window) => visibleIds.has(window.tileId))
-          .filter((window) => canvas.deskOf(window.tileId) === command.desk)
-          .map((window) => window.name);
-        const name = canvas.windowName(command.desk);
-        const removed =
-          leaving.length > 0
-            ? `Removed ${name}; ${listNames(leaving)} went to ${canvas.windowName(removal.heir)}.`
-            : `Removed ${name}.`;
-        const wasInView = here === command.desk;
-        const layout = await this.applyLayout(removal.ops, source, { label: removed });
-        if (layout.outcome !== 'applied') return undone(layout);
-        // The desk in view is gone: the one that took its windows comes into view.
-        if (wasInView) canvas.switchDesk(removal.heir);
-        return quiet(removed);
-      }
-      case 'bring': {
-        const came = canvas.bringHere(command.windows);
-        if (came.length === 0) {
-          const shown = canvas.visibleTileIds();
-          const closed = command.windows.filter((id) => !shown.has(id));
-          if (closed.length > 0) {
-            return said(
-              `${names(closed)} ${closed.length === 1 ? 'is' : 'are'} closed. Say "reopen" first.`
-            );
-          }
-          return said(
-            `${names(command.windows)} ${command.windows.length === 1 ? 'is' : 'are'} already on this desk.`
-          );
-        }
-        const homes = new Set(came.map((id) => canvas.visitorHome(id)));
-        const [home] = homes;
-        const from = homes.size === 1 && home ? ` from ${canvas.windowName(home)}` : '';
-        return quiet(`${names(came)} ${came.length === 1 ? 'is' : 'are'} visiting${from}.`);
-      }
-      case 'send_back': {
-        const visiting = canvas.visitors;
-        const leaving = command.windows
-          ? visiting.filter((id) => command.windows?.includes(id))
-          : visiting;
-        if (leaving.length === 0) return said(this.notVisiting(command.windows));
-        const homes = new Set(leaving.map((id) => canvas.visitorHome(id)));
-        const [home] = homes;
-        const to = homes.size === 1 && home ? ` to ${canvas.windowName(home)}` : '';
-        const reply = `Sent ${names(leaving)} back${to}.`;
-        canvas.sendBack(command.windows ?? undefined);
-        return quiet(reply);
-      }
-      case 'keep': {
-        const visiting = canvas.visitors;
-        const staying = command.windows
-          ? visiting.filter((id) => command.windows?.includes(id))
-          : visiting;
-        if (staying.length === 0 || !here) return said(this.notVisiting(command.windows));
-        const kept = `${names(staying)} ${staying.length === 1 ? 'lives' : 'live'} on ${canvas.windowName(here)} now.`;
-        const layout = await this.applyLayout(
-          [{ op: 'move', targets: staying, to: { kind: 'region', region: here } }],
-          source,
-          { label: kept }
-        );
-        if (layout.outcome !== 'applied') return undone(layout);
-        // They live here now: forget that they were visiting.
-        canvas.sendBack(staying);
-        return quiet(kept);
-      }
-    }
-  }
-
-  private notVisiting(windows: readonly string[] | null): string {
-    if (!windows) return 'Nothing is visiting this desk.';
-    const names = listNames(windows.map((id) => this.canvas.windowName(id)));
-    return `${names} ${windows.length === 1 ? 'is' : 'are'} not visiting this desk.`;
-  }
-
-  /** Switches between the classic canvas and Canvas Pro; entering Pro puts loose windows on Main. */
-  private setCanvasMode(mode: CanvasMode): DeskReply {
-    const canvas = this.canvas;
-    if (canvas.mode === mode) {
-      return {
-        reply:
-          mode === 'pro'
-            ? 'The canvas is already in Canvas Pro.'
-            : 'Already on the classic canvas.',
-        speak: true,
-      };
-    }
-    const result = canvas.setMode(mode);
-    if (mode === 'classic') {
-      return { reply: 'Back on the classic canvas. Your desks are regions on it.', speak: false };
-    }
-    const desks = `${result.desks} desk${result.desks === 1 ? '' : 's'}`;
-    const windows = (count: number) => `${count} loose window${count === 1 ? '' : 's'}`;
-    const sorted =
-      result.sorted > 0 ? `; ${windows(result.sorted)} went to their project's desk` : '';
-    const gathered =
-      result.gathered > 0
-        ? sorted
-          ? `, ${result.gathered} to ${MAIN_DESK_NAME}`
-          : `; ${windows(result.gathered)} went to ${MAIN_DESK_NAME}`
-        : '';
-    const here = canvas.activeDeskId;
-    const on = here ? ` You are on ${canvas.windowName(here)}.` : '';
-    // Where the loose windows went is not something the eyes can tell.
-    return {
-      reply: `Canvas Pro, ${desks}${sorted}${gathered}.${on}`,
-      speak: result.gathered + result.sorted > 0,
-    };
-  }
-
-  private stageAction(
-    ids: readonly string[] | null,
-    immersive: boolean
-  ): { reply: string; speak: boolean } {
-    const canvas = this.canvas;
-    if (!ids) {
-      if (canvas.stageActive) {
-        if (immersive) canvas.setStageImmersive(true);
-        return { reply: immersive ? 'Immersive.' : 'Already on the stage.', speak: false };
-      }
-      if (!canvas.stageSelection()) {
-        return { reply: 'Select windows or say which ones to put on the stage.', speak: true };
-      }
-      if (immersive) canvas.setStageImmersive(true);
-      return { reply: `On the stage: ${canvas.stageTitle}.`, speak: false };
-    }
-    const [first] = ids;
-    const regions = ids.filter((id) => id.startsWith('region:'));
-    const windows = ids.filter((id) => !id.startsWith('region:'));
-    let entered = false;
-    if (ids.length === 1 && first && regions.length === 1) {
-      entered = canvas.enterStage({ kind: 'region', regionId: first }, { immersive });
-    } else if (ids.length === 1 && first) {
-      entered = canvas.enterStage({ kind: 'solo', tileId: first }, { immersive });
-    } else {
-      // Regions in a list stand for their windows.
-      const layout = canvas.layoutState;
-      const tiles = [
-        ...new Set([
-          ...windows,
-          ...regions.flatMap((region) =>
-            canvas.layoutWindows
-              .map((window) => window.tileId)
-              .filter((id) => isWithin(layout, id, region))
-          ),
-        ]),
-      ];
-      const label = ids.map((id) => canvas.windowName(id)).join(', ');
-      entered = canvas.enterStage({ kind: 'selection', tileIds: tiles, label }, { immersive });
-    }
-    return entered
-      ? { reply: `On the stage: ${canvas.stageTitle}.`, speak: false }
-      : { reply: 'Nothing open there to put on the stage.', speak: true };
-  }
-
-  private describeRegion(regionId: string): string {
-    const canvas = this.canvas;
-    const region = canvas.regionEntry(regionId);
-    if (!region) return 'That region is gone.';
-    const visible = canvas.visibleTileIds();
-    const members = canvas.layoutWindows
-      .filter((window) => visible.has(window.tileId) && canvas.regionOf(window.tileId) === regionId)
-      .map((window) => window.name);
-    const nested = canvas.regionEntries
-      .filter((entry) => entry.parentId === regionId)
-      .map((entry) => `the ${entry.name} region`);
-    const all = [...members, ...nested];
-    // A gathering desk (Canvas Pro) is mostly its visitors, which are not its own windows.
-    const gather = canvas.proMode
-      ? canvas.desks.find((desk) => desk.regionId === regionId)?.gather
-      : null;
-    const gathers = gather
-      ? ` It shows every window that ${GATHER_PHRASES[gather]} while it is in view.`
-      : '';
-    if (all.length === 0) {
-      return gather
-        ? `${region.name} has no windows of its own.${gathers}`
-        : `${region.name} is empty.`;
-    }
-    const summary = region.summary ? ` ${region.summary}.` : '';
-    return `${region.name} has ${listNames(all, 6)}.${summary}${gathers}`;
-  }
-
-  /**
-   * The canvas in Canvas Pro, for the model: the mode, where the user is, the desks in order with
-   * the windows on each, then the regions on the desk in view and who is visiting it.
-   */
-  private describeDesks(): string {
-    const canvas = this.canvas;
-    const location = canvas.location;
-    const here = canvas.activeDeskId;
-    const scope = canvas.currentRegion();
-    const desk = here ? `desk ${canvas.windowName(here)}` : 'no desk';
-    const where =
-      location.kind === 'stage'
-        ? `On the stage: ${canvas.stageTitle}.`
-        : scope && scope !== here
-          ? `Looking at region ${canvas.windowName(scope)} on ${desk}.`
-          : `On ${desk}.`;
-    const lines = [`Canvas Pro: one desk shows at a time. ${where}`, 'Desks, in order:'];
-    const visible = canvas.visibleTileIds();
-    const windows = canvas.layoutWindows.filter((window) => visible.has(window.tileId));
-    for (const entry of canvas.desks) {
-      const members = windows
-        .filter((window) => canvas.deskOf(window.tileId) === entry.regionId)
-        .map((window) => window.name);
-      const notes = [
-        ...(entry.active ? ['in view'] : []),
-        ...(entry.gather ? [`gathers ${GATHER_LABELS[entry.gather]}`] : []),
-      ];
-      const tag = notes.length > 0 ? ` (${notes.join(', ')})` : '';
-      lines.push(`${entry.index + 1}. ${entry.name}${tag}: ${members.join(', ') || 'no windows'}.`);
-    }
-    for (const region of canvas.regionEntries) {
-      if (!region.parentId || canvas.deskOf(region.regionId) !== here) continue;
-      const members = windows
-        .filter((window) => canvas.regionOf(window.tileId) === region.regionId)
-        .map((window) => window.name);
-      const state = region.collapsed ? ' [collapsed]' : '';
-      lines.push(
-        `Region ${region.name} (inside ${canvas.windowName(region.parentId)})${state}: ${members.join(', ') || 'no windows'}.`
-      );
-    }
-    const visitors = canvas.visitors.map((id) => {
-      const home = canvas.visitorHome(id);
-      return `${canvas.windowName(id)}${home ? ` (from ${canvas.windowName(home)})` : ''}`;
-    });
-    if (visitors.length > 0) lines.push(`Visiting the desk in view: ${visitors.join(', ')}.`);
-    if (canvas.selection.length > 0) {
-      lines.push(`Selected: ${canvas.selection.map((id) => canvas.windowName(id)).join(', ')}.`);
-    }
-    return lines.join('\n');
-  }
-
-  /** The canvas layout for the model: where the user is, regions, and their windows. */
-  private describeCanvas(): string {
-    const canvas = this.canvas;
-    if (canvas.proMode) return this.describeDesks();
-    const lines: string[] = [];
-    const location = canvas.location;
-    lines.push(
-      location.kind === 'stage'
-        ? `On the stage: ${canvas.stageTitle}.`
-        : location.regionScope
-          ? `Looking at region ${canvas.windowName(location.regionScope)}.`
-          : 'Looking at the whole board.'
-    );
-    const visible = canvas.visibleTileIds();
-    const windows = canvas.layoutWindows.filter((window) => visible.has(window.tileId));
-    const loose = windows.filter((window) => !canvas.regionOf(window.tileId));
-    for (const region of canvas.regionEntries) {
-      const members = windows
-        .filter((window) => canvas.regionOf(window.tileId) === region.regionId)
-        .map((window) => window.name);
-      const parent = region.parentId ? ` (inside ${canvas.windowName(region.parentId)})` : '';
-      const state = region.collapsed ? ' [collapsed]' : '';
-      lines.push(`Region ${region.name}${parent}${state}: ${members.join(', ') || 'no windows'}.`);
-    }
-    if (loose.length > 0) {
-      lines.push(`On the main board: ${loose.map((window) => window.name).join(', ')}.`);
-    }
-    if (canvas.selection.length > 0) {
-      lines.push(`Selected: ${canvas.selection.map((id) => canvas.windowName(id)).join(', ')}.`);
-    }
-    return lines.join('\n');
-  }
-
-  private canvasView(input: ConductorToolInput<'canvas_view'>): ToolOutcome {
-    const canvas = this.canvas;
-    const context = buildCanvasRefContext(canvas);
-    const resolveIds = (): string[] | { error: string } => {
-      const ids: string[] = [];
-      for (const reference of input.windows ?? []) {
-        // Canvas Pro: "the Review desk" names a desk, which is a region to go to or stage.
-        const desk = deskPhrase(reference, context);
-        if (desk?.kind === 'clarify') return { error: desk.question };
-        if (desk?.kind === 'match') {
-          ids.push(desk.id);
-          continue;
-        }
-        const result = resolveCanvasRef(reference, context, 'any');
-        if (result.kind === 'clarify') return { error: result.question };
-        if (result.kind === 'none')
-          return { error: `Nothing on the canvas called "${reference}".` };
-        ids.push(...result.ids);
-      }
-      return ids;
-    };
-    const outcome = ({ reply, speak }: { reply: string; speak: boolean }): ToolOutcome => ({
-      content: reply,
-      isError: speak,
-    });
-    switch (input.action) {
-      case 'stage': {
-        const ids = resolveIds();
-        if ('error' in ids) return { content: ids.error, isError: true };
-        return outcome(this.stageAction(ids.length > 0 ? ids : null, input.immersive === true));
-      }
-      case 'leave_stage':
-        canvas.leaveStage();
-        return { content: 'Back on the canvas.' };
-      case 'go_to_region': {
-        const ids = resolveIds();
-        if ('error' in ids) return { content: ids.error, isError: true };
-        const [region] = ids;
-        if (!region || !region.startsWith('region:')) {
-          return { content: 'Name a region to go to.', isError: true };
-        }
-        if (!canvas.goToRegion(region)) return { content: 'That region is gone.', isError: true };
-        return { content: this.arrival(region).reply };
-      }
-      case 'leave_region': {
-        if (!canvas.up()) return { content: this.nothingAbove(), isError: true };
-        const parent = canvas.currentRegion();
-        return { content: parent ? `Back in ${canvas.windowName(parent)}.` : 'Main canvas.' };
-      }
-      case 'next_region':
-      case 'previous_region': {
-        const region = canvas.goToAdjacentRegion(input.action === 'next_region' ? 1 : -1);
-        return region
-          ? { content: this.arrival(region).reply }
-          : { content: this.nothingBeside(), isError: true };
-      }
-      case 'home': {
-        canvas.home();
-        const desk = canvas.proMode ? canvas.activeDeskId : null;
-        return desk
-          ? { content: `Canvas Pro has no main canvas. ${this.arrival(desk).reply}` }
-          : { content: 'Showing the main canvas.' };
-      }
-      case 'back':
-        return canvas.back()
-          ? { content: 'Went back.' }
-          : { content: 'Nowhere to go back to.', isError: true };
-      case 'undo': {
-        const result = canvas.undo();
-        return result
-          ? { content: `Undid: ${result.label}.` }
-          : { content: 'Nothing to undo.', isError: true };
-      }
-      case 'redo': {
-        const result = canvas.redo();
-        return result
-          ? { content: `Redid: ${result.label}.` }
-          : { content: 'Nothing to redo.', isError: true };
-      }
-    }
-  }
-
-  private describeRegions(): string {
-    if (this.canvas.proMode) {
-      const desks = this.canvas.desks.map((desk) => {
-        const count = `${desk.windowCount} window${desk.windowCount === 1 ? '' : 's'}`;
-        const holds = desk.gather
-          ? `gathers ${GATHER_LABELS[desk.gather]}`
-          : `${count}${desk.summary ? `, ${desk.summary.split(' · ').join(', ')}` : ''}`;
-        return `${desk.name}${desk.active ? ', in view' : ''} (${holds})`;
-      });
-      return `Desks: ${desks.join('; ')}.`;
-    }
-    const regions = this.canvas.regionEntries.filter((entry) => !entry.parentId);
-    if (regions.length === 0) {
-      return 'No regions yet. Say "group Atlas and Bravo as Review" or "organize by task".';
-    }
-    const parts = regions.map((entry) => {
-      const count = `${entry.windowCount} window${entry.windowCount === 1 ? '' : 's'}`;
-      return `${entry.name} (${count}${entry.summary ? `, ${entry.summary}` : ''})`;
-    });
-    return `Regions: ${parts.join('; ')}.`;
-  }
-
   // ── Jev routing ────────────────────────────────────────────────────────────
 
   /**
@@ -4382,17 +3498,12 @@ export class ConductorStore {
       this.trace('jev', undefined, { purpose: 'route', status: 'skipped', reason: 'lookup-cue' });
       return { handled: false };
     }
-    // Short layout talk the grammar missed needs the model's canvas tools, not Jev's actions.
-    if (layoutBypass(text, LAYOUT_CUES.test(text))) {
-      this.trace('jev', undefined, { purpose: 'route', status: 'skipped', reason: 'layout-cue' });
-      return { handled: false };
-    }
     runInAction(() => {
       this.phase = 'thinking';
       this.activity = 'Routing…';
     });
     const settings = this.settings ?? DEFAULT_CONDUCTOR_SETTINGS;
-    const input = await routerInput(this.canvas, text, this.context.snapshot());
+    const input = await routerInput(this.roster, text, this.context.snapshot());
     const routed = await routeUtterance(input, {
       thresholds: thresholdsFrom(settings.jevConfidence),
       verbatim: settings.jevVerbatimRouting,
@@ -4491,16 +3602,8 @@ export class ConductorStore {
   ): Promise<boolean> {
     const grammar = (command: GrammarCommand) => this.runGrammar(command, source, startedAt, 'jev');
     switch (action.verb) {
-      case 'overview':
       case 'next':
         return grammar({ kind: action.verb });
-      case 'close_many':
-        return grammar({ kind: 'closeMany', scope: action.scope });
-      case 'reopen_all':
-        return grammar({ kind: 'reopen', target: 'all' });
-      case 'reopen':
-        return grammar({ kind: 'reopen', target: action.agent });
-      case 'close':
       case 'focus':
       case 'status':
       case 'interrupt':
@@ -4631,9 +3734,9 @@ export class ConductorStore {
 
   /**
    * Rates what an agent that just started waiting needs: how risky its permission request is and
-   * how urgently it needs the user. Results feed the tile pill, attention order, and announcements.
+   * how urgently it needs the user. Results feed the status pill, attention order, and announcements.
    */
-  private async triage(entry: AgentTileEntry): Promise<void> {
+  private async triage(entry: AgentEntry): Promise<void> {
     if (!this.status?.jevReady) return;
     const terminal = await readAgentOutput(entry, 30).catch(() => '');
     if (!terminal.trim()) return;
@@ -4657,7 +3760,7 @@ export class ConductorStore {
       crypto.randomUUID()
     );
     if (!outcome.ok) return;
-    this.canvas.setInsight(entry.conversationId, {
+    this.roster.setInsight(entry.conversationId, {
       ...(urgency !== null ? { urgency } : {}),
       ...(risk ? { riskLevel: risk.level } : {}),
     });
@@ -4724,7 +3827,7 @@ export class ConductorStore {
       if (pack) extra.push(pack);
       runInAction(() => (this.activity = 'Thinking…'));
     }
-    const context = buildContext(this.canvas, providers, extra, this.reportOf);
+    const context = buildContext(this.roster, providers, extra, this.reportOf);
     const messages: Anthropic.Beta.BetaMessageParam[] = [
       ...this.history,
       { role: 'user', content: conductorUserMessage(context, text) },
@@ -4934,7 +4037,7 @@ export class ConductorStore {
             tool: use.name,
             input: this.withResolvedAgent(use.input),
             outcome: truncate(recorded, 300),
-            ...(LAYOUT_TOOLS.has(use.name) ? {} : actionStatus(outcome)),
+            ...actionStatus(outcome),
           });
           // Any call in the round that settled the request ends the turn; a repeat of it in the
           // same round returns as already settled, not as a failure to explain.
@@ -4977,7 +4080,7 @@ export class ConductorStore {
       }
       if (!completed && !reply) {
         failure = `No answer after ${maxIterations} model calls.`;
-        reply = afterDone(actions, 'I stopped after several steps. Check the canvas.');
+        reply = afterDone(actions, 'I stopped after several steps. Check the agents.');
       }
     } catch (error) {
       log.error('conductor: turn failed', { error });
@@ -4995,21 +4098,6 @@ export class ConductorStore {
   }
 
   /**
-   * The desk or region a new agent was told to go to, by its name on the canvas (made on arrival
-   * when there is none). A gathering desk holds no windows of its own, so it is refused.
-   */
-  private spawnRegionName(reference: string): { name: string } | { error: string } {
-    const destination = spawnDestination(reference, buildCanvasRefContext(this.canvas));
-    if (!('regionId' in destination)) return destination;
-    const region = this.canvas.state.regions[destination.regionId];
-    if (!region) return { error: 'That desk no longer exists.' };
-    if (region.gather) {
-      return { error: `${region.name} only gathers windows from other desks; pick another desk.` };
-    }
-    return { name: region.name };
-  }
-
-  /**
    * Where this turn's new work goes: Jev's settled project, else the one the model named, else the
    * only open one. With several open and none named, the outcome asks the model to check with the
    * developer, conversationally, before anything starts.
@@ -5018,7 +4106,7 @@ export class ConductorStore {
     named: string | undefined,
     tool: 'spawn_agent' | 'propose_plan'
   ): { ok: true; id: string; name: string } | { ok: false; outcome: ToolOutcome } {
-    const open = openProjects(currentProject(this.canvas)?.name);
+    const open = openProjects(currentProject(this.roster)?.name);
     const choice = chooseNewWorkProject({ named, settled: this.turnProject, open, tool });
     switch (choice.kind) {
       case 'settled':
@@ -5138,7 +4226,7 @@ export class ConductorStore {
         return this.changeSettingTool(input as ConductorToolInput<'change_setting'>);
       case 'list_agents': {
         const providers = await installedProviders();
-        return { content: buildContext(this.canvas, providers, [], this.reportOf) };
+        return { content: buildContext(this.roster, providers, [], this.reportOf) };
       }
       case 'read_agent': {
         const { agent, lines } = input as ConductorToolInput<'read_agent'>;
@@ -5167,19 +4255,10 @@ export class ConductorStore {
       case 'focus_agent': {
         const entry = this.resolveEntry((input as ConductorToolInput<'focus_agent'>).agent);
         if ('error' in entry) return { content: entry.error, isError: true };
-        const deskBefore = this.canvas.activeDeskId;
-        this.canvas.requestFocus(entry.entry.tileId);
-        // Canvas Pro: focusing a window on another desk brings that desk into view.
-        const desk = this.canvas.activeDeskId;
-        const swapped =
-          desk && desk !== deskBefore
-            ? ` Switched to the ${this.canvas.windowName(desk)} desk.`
-            : '';
-        return { content: `Focused ${this.nameOf(entry.entry)}.${swapped}` };
+        // The developer asked to see it: their view moves to the agent's task.
+        await openAgentInTaskView(entry.entry);
+        return { content: `Opened ${this.nameOf(entry.entry)}'s chat in its task view.` };
       }
-      case 'show_all':
-        this.canvas.requestFit();
-        return { content: 'Showing all agents.' };
       case 'send_to_agent': {
         const { agent, text, submit } = input as ConductorToolInput<'send_to_agent'>;
         const entry = options.agentId ? this.entryById(options.agentId) : this.resolveEntry(agent);
@@ -5278,19 +4357,13 @@ export class ConductorStore {
           ? {
               id: options.taskId,
               name:
-                this.canvas.agentEntries.find((entry) => entry.taskId === options.taskId)
-                  ?.taskName ?? spawn.task_name,
+                this.roster.entries.find((entry) => entry.taskId === options.taskId)?.taskName ??
+                spawn.task_name,
             }
           : null;
         // A chat shares its task's folder: there is no worktree of its own to make.
         const worktree = !joinTask && spawn.worktree === true;
         const projectName = getProjectManagerStore().projects.get(projectId)?.name ?? null;
-        // Where the developer said to put it; without that it goes to its project's desk.
-        const destination = spawn.desk ? this.spawnRegionName(spawn.desk) : null;
-        if (destination && 'error' in destination) {
-          return { content: destination.error, isError: true };
-        }
-        const regionName = destination?.name ?? null;
         // The account the conductor picked, of the provider's own accounts (Claude, or ChatGPT for
         // Codex and Oh My Pi); without one the provider's default account is used. `account` wins over the
         // older `claude_account`.
@@ -5310,7 +4383,7 @@ export class ConductorStore {
         }
         const accountIds =
           account && accountProviderId ? accountIdFields(accountProviderId, account.id) : {};
-        const where = `${projectName ? ` in ${projectName}` : ''}${joinTask ? ` in task “${truncate(joinTask.name, 60)}”` : ''}${worktree ? ' in a new worktree' : ''}${regionName ? ` on ${regionName}` : ''}${account ? ` using the ${account.label} account` : ''}`;
+        const where = `${projectName ? ` in ${projectName}` : ''}${joinTask ? ` in task “${truncate(joinTask.name, 60)}”` : ''}${worktree ? ' in a new worktree' : ''}${account ? ` using the ${account.label} account` : ''}`;
         const label = `Start ${spokenProviderLabel(providerId)}${where} on “${truncate(spawn.task_name, 60)}” · ${describePrompt(prompt)}`;
         const kind = this.codeCheckWaived('spawn_agent', projectId, prompt) ? null : confirmKind;
         if (!(await this.requestPending(label, kind, { detail: prompt }))) {
@@ -5325,9 +4398,7 @@ export class ConductorStore {
                 : 'Creating a task…')
         );
         const conversationId = crypto.randomUUID();
-        const name = this.canvas.claimSpokenName(conversationId);
-        // Before the spawn: the window can appear before the task call returns.
-        if (regionName) this.canvas.joinRegionOnArrival(conversationId, regionName);
+        const name = this.roster.claimSpokenName(conversationId);
         const result = await (
           joinTask
             ? this.addChatToTask({
@@ -5357,18 +4428,16 @@ export class ConductorStore {
                 worktree,
                 ...accountIds,
                 peers: spawnPeers(
-                  this.canvas,
+                  this.roster,
                   (id) => projectData(getProjectStore(id))?.repositoryWorkspaceId
                 ),
               })
         ).catch((error: unknown) => {
-          this.canvas.releaseSpokenName(conversationId);
+          this.roster.releaseSpokenName(conversationId);
           throw error;
         });
-        // An agent the developer asked for takes the focus and becomes "it"; one another agent
-        // asked for appears on the canvas without moving either.
+        // An agent the developer asked for becomes "it"; nothing moves the developer to it.
         if (!options.forAgentRequest) {
-          this.disposers.push(focusSpawnedAgent(this.canvas, result.conversationId));
           this.context.noteSpawn({
             conversationId: result.conversationId,
             name,
@@ -5404,7 +4473,7 @@ export class ConductorStore {
             );
             if (result.promptDeferred && prompt.trim()) {
               const delivered = await deliverPromptWhenReady(
-                this.canvas,
+                this.roster,
                 result.conversationId,
                 prompt
               );
@@ -5433,7 +4502,7 @@ export class ConductorStore {
           });
         const notes = result.notes.length > 0 ? ` ${result.notes.join(' ')}` : '';
         return {
-          content: `${joinTask ? `Added a ${spokenProviderLabel(providerId)} chat to task "${result.taskName}"${projectName ? ` in project "${projectName}"` : ''}, next to the asking agent in the task's folder,` : `Created task "${result.taskName}"${projectName ? ` in project "${projectName}"` : ''} ${worktree ? 'in a new worktree' : 'in the project directory'}`} with ${prompt.trim() ? `a prompt of ${deliveryNote(spawn.prompt, prompt)}` : 'no prompt, so it waits for its first instruction'}; the agent is starting. It will appear on the canvas as ${name}${regionName ? ` on ${regionName}` : ''}.${account && accountProviderId ? ` It runs on the ${account.label} ${accountsProvider(accountProviderId).copy.serviceName} account.` : ''}${notes}`,
+          content: `${joinTask ? `Added a ${spokenProviderLabel(providerId)} chat to task "${result.taskName}"${projectName ? ` in project "${projectName}"` : ''}, next to the asking agent in the task's folder,` : `Created task "${result.taskName}"${projectName ? ` in project "${projectName}"` : ''} ${worktree ? 'in a new worktree' : 'in the project directory'}`} with ${prompt.trim() ? `a prompt of ${deliveryNote(spawn.prompt, prompt)}` : 'no prompt, so it waits for its first instruction'}; the agent is starting and is named ${name}.${account && accountProviderId ? ` It runs on the ${account.label} ${accountsProvider(accountProviderId).copy.serviceName} account.` : ''}${notes}`,
           subject: { conversationId: result.conversationId },
         };
       }
@@ -5522,19 +4591,6 @@ export class ConductorStore {
         if ('error' in entry) return { content: entry.error, isError: true };
         return { content: await this.archiveEntry(entry.entry, []) };
       }
-      case 'add_note':
-        this.canvas.addNote((input as ConductorToolInput<'add_note'>).text);
-        return { content: 'Note added.' };
-      case 'close_agent': {
-        const entry = this.resolveEntry((input as ConductorToolInput<'close_agent'>).agent);
-        if ('error' in entry) return { content: entry.error, isError: true };
-        return { content: this.closeEntries([entry.entry]) };
-      }
-      case 'reopen_agent': {
-        const entry = this.resolveEntry((input as ConductorToolInput<'reopen_agent'>).agent);
-        if ('error' in entry) return { content: entry.error, isError: true };
-        return { content: this.reopenEntries([entry.entry]) };
-      }
       case 'stop_agent': {
         const entry = this.resolveEntry((input as ConductorToolInput<'stop_agent'>).agent);
         if ('error' in entry) return { content: entry.error, isError: true };
@@ -5559,7 +4615,7 @@ export class ConductorStore {
             ? `Maestro moved this chat to another ${service} account at the developer's request, which interrupted your turn. Continue where you left off.`
             : undefined;
         try {
-          const result = await createTaskAgentPort(this.canvas, entry.entry.taskId).restart(
+          const result = await createTaskAgentPort(this.roster, entry.entry.taskId).restart(
             entry.entry.conversationId,
             {
               account: accountRef,
@@ -5588,29 +4644,6 @@ export class ConductorStore {
         return this.appTools().stopApp(input as ConductorToolInput<'stop_app'>);
       case 'close_app':
         return this.appTools().closeApp(input as ConductorToolInput<'close_app'>);
-      case 'describe_canvas':
-        return { content: this.describeCanvas() };
-      case 'arrange_canvas': {
-        const { steps } = input as ConductorToolInput<'arrange_canvas'>;
-        const converted = stepsToOps(steps, buildCanvasRefContext(this.canvas));
-        if ('error' in converted) return { content: converted.error, isError: true };
-        const result = await this.applyLayout(converted.ops, 'voice');
-        return result.reply === 'Cancelled.'
-          ? { content: 'The user cancelled the layout change.' }
-          : { content: result.reply, isError: result.speak };
-      }
-      case 'canvas_view':
-        return this.canvasView(input as ConductorToolInput<'canvas_view'>);
-      case 'canvas_desks': {
-        const command = deskCommand(
-          input as ConductorToolInput<'canvas_desks'>,
-          buildCanvasRefContext(this.canvas)
-        );
-        if ('error' in command) return { content: command.error, isError: true };
-        const result = await this.runDesk(command, 'voice');
-        if (result.cancelled) return { content: 'The user cancelled the change.' };
-        return { content: result.reply, ...(result.failed ? { isError: true } : {}) };
-      }
       case 'agent_details': {
         const entry = this.resolveEntry((input as ConductorToolInput<'agent_details'>).agent);
         if ('error' in entry) return { content: entry.error, isError: true };
@@ -5669,36 +4702,10 @@ export class ConductorStore {
         const refused = this.renameRefusal(entry.entry, wanted);
         if (refused) return { content: refused, isError: true };
         const before = this.nameOf(entry.entry);
-        if (!this.canvas.setSpokenName(entry.entry.conversationId, wanted)) {
+        if (!this.roster.setSpokenName(entry.entry.conversationId, wanted)) {
           return { content: `Another agent is already called ${wanted}.`, isError: true };
         }
         return { content: `${before} is now ${this.nameOf(entry.entry)}.` };
-      }
-      case 'filter_canvas': {
-        const reference = (input as ConductorToolInput<'filter_canvas'>).project?.trim();
-        if (!reference) {
-          this.canvas.setProjectFilter(null);
-          return { content: 'Showing every project on the canvas.' };
-        }
-        const wanted = reference.toLowerCase();
-        const options = this.canvas.projectOptions;
-        const partial = options.filter((option) => option.name.toLowerCase().includes(wanted));
-        if (partial.length > 1 && !partial.some((option) => option.name.toLowerCase() === wanted)) {
-          return {
-            content: `"${reference}" could be ${partial.map((option) => option.name).join(' or ')}. Ask which one.`,
-            isError: true,
-          };
-        }
-        const project =
-          options.find((option) => option.name.toLowerCase() === wanted) ?? partial[0];
-        if (!project) {
-          return {
-            content: `No open project called "${reference}". Projects: ${options.map((option) => option.name).join(', ') || 'none'}.`,
-            isError: true,
-          };
-        }
-        this.canvas.setProjectFilter(project.id);
-        return { content: `Showing only ${project.name} on the canvas.` };
       }
       case 'delivery_status': {
         const projectId = resolveDeliveryProjectId(
@@ -5912,27 +4919,6 @@ export class ConductorStore {
     return { content: `Unhandled tool ${name}.`, isError: true };
   }
 
-  // ── Windows and agent management ─────────────────────────────────────────
-
-  /**
-   * "Close" / "close Atlas". Without a name it closes what is in front of the user: the focused
-   * agent's window, else a plan awaiting approval. (A pending action was already cancelled.)
-   */
-  private closeCommand(agent: RosterAgent | null, actions: ActionRecord[]): string {
-    const entry = agent ? entryForConversation(this.canvas, agent.id) : this.focusedEntry();
-    if (!entry) {
-      if (this.plans.awaitingApproval) {
-        this.plans.cancel();
-        return 'Plan discarded.';
-      }
-      return 'Nothing is focused to close. Say a name, like "close Atlas".';
-    }
-    if (this.canvas.isOffBoard(entry)) return `${this.nameOf(entry)} is already closed.`;
-    const reply = this.closeEntries([entry]);
-    actions.push({ tool: 'close_agent', input: { agent: this.nameOf(entry) }, outcome: reply });
-    return reply;
-  }
-
   // ── The conductor's own behavior ───────────────────────────────────────────
 
   /**
@@ -6032,102 +5018,8 @@ export class ConductorStore {
     return { content: `${change.label}: done.` };
   }
 
-  /** Hides windows (agents keep running) and remembers them for "reopen". */
-  private closeEntries(entries: readonly AgentTileEntry[]): string {
-    const open = entries.filter((entry) => !this.canvas.isOffBoard(entry));
-    if (open.length === 0) return 'Already closed.';
-    const ids = open.map((entry) => entry.conversationId);
-    this.canvas.hideConversations(ids);
-    this.lastClosed = ids;
-    const names = listNames(open.map((entry) => this.nameOf(entry)));
-    return `Closed ${names}.`;
-  }
-
-  /** "Close all" / "close the others" / "close the finished ones". */
-  private async closeMany(scope: CloseScope, actions: ActionRecord[]): Promise<string | null> {
-    const focusedId = focusedConversationId(this.canvas);
-    const visible = this.canvas.visibleAgentEntries;
-    const ids = closeTargets(visible, scope, focusedId);
-    if (ids === null) return 'Focus the agent to keep first, then say "close the others".';
-    const entries = visible.filter((entry) => ids.includes(entry.conversationId));
-    if (entries.length === 0) {
-      return scope === 'done' ? 'No finished agents are open.' : 'No other windows are open.';
-    }
-    if (entries.length > 1) {
-      const label = `Close ${entries.length} windows: ${listNames(
-        entries.map((entry) => this.nameOf(entry)),
-        4
-      )}`;
-      if (!(await this.requestPending(label, 'direct'))) {
-        this.setReply('Cancelled.', null);
-        return null;
-      }
-    }
-    const reply = this.closeEntries(entries);
-    actions.push({ tool: 'close_agent', input: { scope }, outcome: reply });
-    return reply;
-  }
-
-  private reopen(target: RosterAgent | 'last' | 'all', actions: ActionRecord[]): string {
-    let entries: AgentTileEntry[];
-    if (target === 'all') {
-      entries = offBoardEntries(this.canvas);
-    } else if (target === 'last') {
-      const ids = reopenTargets(this.canvas.state.hiddenConversationIds, this.lastClosed);
-      entries = ids.flatMap((id) => entryForConversation(this.canvas, id) ?? []);
-      if (entries.length === 0) {
-        // Nothing hidden by hand; maybe the project filter is hiding agents.
-        const filtered = offBoardEntries(this.canvas);
-        if (filtered.length === 1 && filtered[0]) entries = filtered;
-        else if (filtered.length > 1) {
-          return `Which one: ${listNames(
-            filtered.map((entry) => this.nameOf(entry)),
-            4
-          )}? Or say "reopen all".`;
-        }
-      }
-    } else {
-      const entry = entryForConversation(this.canvas, target.id);
-      entries = entry ? [entry] : [];
-    }
-    if (entries.length === 0) return 'Nothing is closed.';
-    const reply = this.reopenEntries(entries);
-    actions.push({
-      tool: 'reopen_agent',
-      input: { target: typeof target === 'string' ? target : target.name },
-      outcome: reply,
-    });
-    return reply;
-  }
-
-  /** Puts agents back on the board and brings them into view. */
-  private reopenEntries(entries: readonly AgentTileEntry[]): string {
-    const revealed = entries.filter((entry) => this.canvas.revealConversation(entry));
-    this.lastClosed = this.lastClosed.filter(
-      (id) => !revealed.some((entry) => entry.conversationId === id)
-    );
-    const [only] = entries;
-    if (entries.length === 1 && only) this.canvas.requestFocus(only.tileId);
-    else {
-      const tiles = entries.map((entry) => entry.tileId);
-      // Canvas Pro: none of them is on the desk in view, so the first one's desk comes into view.
-      const desk = only && this.canvas.proMode ? this.canvas.deskOf(only.tileId) : null;
-      const here = this.canvas.activeDeskId;
-      if (desk && tiles.every((id) => this.canvas.deskOf(id) !== here)) {
-        this.canvas.switchDesk(desk);
-      }
-      this.canvas.requestFit(tiles);
-    }
-    if (revealed.length === 0) {
-      return entries.length === 1 && only
-        ? `${this.nameOf(only)} is already open.`
-        : 'They are already open.';
-    }
-    return `Reopened ${listNames(revealed.map((entry) => this.nameOf(entry)))}.`;
-  }
-
   /** Ends an agent's session after an explicit confirmation. */
-  private async stopEntry(entry: AgentTileEntry, actions: ActionRecord[]): Promise<string> {
+  private async stopEntry(entry: AgentEntry, actions: ActionRecord[]): Promise<string> {
     const target = this.nameOf(entry);
     if (!entry.sessionActive) return `${target} isn't running.`;
     const label = `Stop ${target}'s session (the conversation is kept and can be resumed)`;
@@ -6139,7 +5031,7 @@ export class ConductorStore {
   }
 
   /** Archives an agent's task after an explicit confirmation. */
-  private async archiveEntry(entry: AgentTileEntry, actions: ActionRecord[]): Promise<string> {
+  private async archiveEntry(entry: AgentEntry, actions: ActionRecord[]): Promise<string> {
     const target = this.nameOf(entry);
     const label = `Archive ${target} (task "${truncate(entry.taskName, 40)}"; the branch is kept)`;
     if (!(await this.requestPending(label, 'confirm'))) {
@@ -6157,14 +5049,14 @@ export class ConductorStore {
 
   /** Answers a permission prompt after an explicit confirmation that names the risk. */
   private async answerEntryPermission(
-    entry: AgentTileEntry,
+    entry: AgentEntry,
     decision: 'allow' | 'deny',
     actions: ActionRecord[]
   ): Promise<string> {
     const target = this.nameOf(entry);
     if (entry.status !== 'awaiting-input') return `${target} is not waiting on a prompt.`;
     if (entry.type === 'acp') return `Answer ${target}'s request in its window.`;
-    const riskLevel = this.canvas.insight(entry.conversationId)?.riskLevel;
+    const riskLevel = this.roster.insight(entry.conversationId)?.riskLevel;
     const riskNote =
       decision === 'allow' && (riskLevel === 'high' || riskLevel === 'elevated')
         ? ` (${riskLevel === 'high' ? 'high risk' : 'has side effects'})`
@@ -6208,7 +5100,7 @@ export class ConductorStore {
   }
 
   /** What an agent's terminal is asking right now, reduced to a comparable form; null if unread. */
-  private async promptOf(entry: AgentTileEntry): Promise<string | null> {
+  private async promptOf(entry: AgentEntry): Promise<string | null> {
     try {
       const tail = await readAgentOutput(entry, PROMPT_LINES);
       return typeof tail === 'string' ? promptFingerprint(tail) : null;
@@ -6218,7 +5110,7 @@ export class ConductorStore {
   }
 
   /** Why text must not be typed into this agent right now, or null when it is safe. */
-  private permissionBlock(entry: AgentTileEntry): string | null {
+  private permissionBlock(entry: AgentEntry): string | null {
     if (!atPermissionPrompt(entry)) return null;
     const name = this.nameOf(entry);
     return `${name} is waiting on a permission prompt, and typing there could answer it. Say "allow ${name}" or "deny ${name}" first.`;
@@ -6450,13 +5342,13 @@ export class ConductorStore {
 
   // ── Announcements ──────────────────────────────────────────────────────────
 
-  private queueAnnouncements(entries: AgentTileEntry[]): void {
+  private queueAnnouncements(entries: AgentEntry[]): void {
     this.announceQueue.push(...entries);
     if (this.announceTimer) return;
     this.announceTimer = setTimeout(() => {
       this.announceTimer = null;
       const batch = this.announceQueue.splice(0);
-      const unique = [...new Map(batch.map((entry) => [entry.tileId, entry])).values()];
+      const unique = [...new Map(batch.map((entry) => [entry.conversationId, entry])).values()];
       void this.announceBatch(unique).catch((error: unknown) =>
         log.warn('conductor: announcement failed', { error })
       );
@@ -6468,7 +5360,7 @@ export class ConductorStore {
    * follow-up turn (when enabled and the conductor is free) that narrates what they reported;
    * the rest, and every fallback, get the fixed sentence. Each completion is spoken once.
    */
-  private async announceBatch(batch: AgentTileEntry[]): Promise<void> {
+  private async announceBatch(batch: AgentEntry[]): Promise<void> {
     // What a chat's conductor already decided is told as it decided, in its words: never gated,
     // narrated again, or sounded here (the notification service sounds it when it notifies).
     for (const entry of batch) if (entry.conductor) this.tellDecided(entry, entry.conductor);
@@ -6485,7 +5377,7 @@ export class ConductorStore {
     const entries = batch.filter((entry) => !entry.conductor && !handlingError.includes(entry));
     if (entries.length === 0) return;
     const reports = new Map<string, CompletionReport>();
-    const fresh: AgentTileEntry[] = [];
+    const fresh: AgentEntry[] = [];
     for (const entry of entries) {
       if (endedTurn(entry)) {
         const report = await this.captureReport(entry);
@@ -6553,7 +5445,7 @@ export class ConductorStore {
         agents: fresh.map((entry) => entry.conversationId),
         // By the time it is told, an agent may have been looked at, or stopped waiting.
         current: () => {
-          const still = stillAnnounced(told, this.canvas.agentEntries);
+          const still = stillAnnounced(told, this.roster.entries);
           const now = still.length === told.length ? text : this.fixedAnnouncement(still, reports);
           return [...spoken, now].filter(Boolean).join(' ') || null;
         },
@@ -6569,7 +5461,7 @@ export class ConductorStore {
    * headline is spoken (or offered as a call); a finished one only when every finished agent is
    * announced, and shown otherwise. Without one, nothing: the conductor chose silence.
    */
-  private tellDecided(entry: AgentTileEntry, mark: ConductorDecisionMark): void {
+  private tellDecided(entry: AgentEntry, mark: ConductorDecisionMark): void {
     const headline = mark.headline?.trim();
     if (!mark.notify || !headline || mark.state === 'quiet') return;
     const agents = [entry.conversationId];
@@ -6614,7 +5506,7 @@ export class ConductorStore {
    * exactly that agent. Each keeps the sentence the batched announcement would have used.
    */
   private async offerCalls(
-    fresh: readonly AgentTileEntry[],
+    fresh: readonly AgentEntry[],
     reports: ReadonlyMap<string, CompletionReport>
   ): Promise<void> {
     const reported = fresh.filter((entry) => reports.has(entry.conversationId));
@@ -6688,7 +5580,7 @@ export class ConductorStore {
 
   /** Keeps a follow-up until the conductor is free (see `resumeFollowUps`). */
   private deferFollowUp(
-    entries: readonly AgentTileEntry[],
+    entries: readonly AgentEntry[],
     reports: ReadonlyMap<string, CompletionReport>,
     interactionId: string | undefined,
     deliver?: (text: string, interactionId: string | null) => void
@@ -6743,14 +5635,14 @@ export class ConductorStore {
    * go on to a Claude follow-up. Returns null when Jev could not answer (everything falls back).
    */
   private async gateCompletions(
-    entries: readonly AgentTileEntry[],
+    entries: readonly AgentEntry[],
     reports: ReadonlyMap<string, CompletionReport>
   ): Promise<{
     spoken: string[];
     /** The sentence for each agent that got one, by conversation id (calls say one at a time). */
     said: Map<string, string>;
-    handled: AgentTileEntry[];
-    llm: AgentTileEntry[];
+    handled: AgentEntry[];
+    llm: AgentEntry[];
     interactionId: string;
   } | null> {
     if (entries.length === 0) return null;
@@ -6797,8 +5689,8 @@ export class ConductorStore {
     if (!outcome.ok) return null;
     const spoken: string[] = [];
     const said = new Map<string, string>();
-    const handled: AgentTileEntry[] = [];
-    const llm: AgentTileEntry[] = [...entries.slice(batch.length)];
+    const handled: AgentEntry[] = [];
+    const llm: AgentEntry[] = [...entries.slice(batch.length)];
     batch.forEach((entry, index) => {
       const verdict = verdicts[index];
       if (!verdict || verdict.kind === 'llm') {
@@ -6831,7 +5723,7 @@ export class ConductorStore {
 
   /** The fixed announcement sentence for a batch (also the follow-up's fallback). */
   private fixedAnnouncement(
-    entries: readonly AgentTileEntry[],
+    entries: readonly AgentEntry[],
     reports: ReadonlyMap<string, CompletionReport>
   ): string | null {
     return announcementText(
@@ -6842,7 +5734,7 @@ export class ConductorStore {
         taskName: entry.taskName,
         completionSummary: entry.completionSummary,
         appUrl: reports.get(entry.conversationId)?.appUrls[0] ?? null,
-        riskLevel: this.canvas.insight(entry.conversationId)?.riskLevel,
+        riskLevel: this.roster.insight(entry.conversationId)?.riskLevel,
       }))
     );
   }
@@ -6851,7 +5743,7 @@ export class ConductorStore {
    * A completed agent's final reply: from its Stop hook (TUI) or its chat transcript (ACP). A TUI
    * agent whose hook carried no reply (Codex) gets the tail of its terminal instead.
    */
-  private async captureReport(entry: AgentTileEntry): Promise<CompletionReport | null> {
+  private async captureReport(entry: AgentEntry): Promise<CompletionReport | null> {
     if (entry.completionReport) return entry.completionReport;
     const report =
       entry.type === 'acp'
@@ -6863,12 +5755,12 @@ export class ConductorStore {
   }
 
   /** The last final reply an agent gave, whether or not it is finished right now. */
-  private lastKnownReport(entry: AgentTileEntry): CompletionReport | null {
+  private lastKnownReport(entry: AgentEntry): CompletionReport | null {
     return entry.completionReport ?? this.capturedReports.get(entry.conversationId) ?? null;
   }
 
   /** The final reply of an agent that is finished right now, if it reported one. */
-  private readonly reportOf = (entry: AgentTileEntry): CompletionReport | null =>
+  private readonly reportOf = (entry: AgentEntry): CompletionReport | null =>
     !endedTurn(entry)
       ? null
       : (reportFromEntry(entry) ?? this.capturedReports.get(entry.conversationId) ?? null);
@@ -6899,7 +5791,7 @@ export class ConductorStore {
    * announced exactly once.
    */
   private async followUpCompletions(
-    entries: readonly AgentTileEntry[],
+    entries: readonly AgentEntry[],
     reports: ReadonlyMap<string, CompletionReport>,
     /** Where the sentence goes; by default it is announced. */
     deliver: (text: string, interactionId: string | null) => void = (text, interactionId) =>
@@ -6934,9 +5826,9 @@ export class ConductorStore {
     const attentionOnly = this.quietCompletions && entries.every(isDone);
     // Nothing new from an agent the developer never heard about: say where it stands. One that
     // waits for them did not "finish" anything.
-    const waitingFirst = (entry: AgentTileEntry) =>
+    const waitingFirst = (entry: AgentEntry) =>
       !this.narratedAt.has(entry.conversationId) &&
-      (entryForConversation(this.canvas, entry.conversationId) ?? entry).status ===
+      (entryForConversation(this.roster, entry.conversationId) ?? entry).status ===
         'awaiting-input';
     const noNewsLine = entries.some(waitingFirst)
       ? entries
@@ -6965,7 +5857,7 @@ export class ConductorStore {
     try {
       const providers = await installedProviders();
       const context = buildContext(
-        this.canvas,
+        this.roster,
         providers,
         this.backgroundTurnExtras(),
         this.reportOf
@@ -7056,7 +5948,7 @@ export class ConductorStore {
     this.interactionId = crypto.randomUUID();
     this.requestTurnActive = true;
     this.requestTurnTaskId =
-      this.canvas.agentEntries.find((entry) => entry.conversationId === open.senderConversationId)
+      this.roster.entries.find((entry) => entry.conversationId === open.senderConversationId)
         ?.taskId ?? '';
     runInAction(() => {
       this.phase = 'thinking';
@@ -7072,7 +5964,7 @@ export class ConductorStore {
     try {
       const providers = await installedProviders();
       const context = buildContext(
-        this.canvas,
+        this.roster,
         providers,
         this.backgroundTurnExtras(),
         this.reportOf
@@ -7123,7 +6015,7 @@ export class ConductorStore {
 
   /** Passes a finished agent's final reply to the agent whose request it was working on. */
   private async relayFinished(conversationId: string): Promise<void> {
-    const entry = entryForConversation(this.canvas, conversationId);
+    const entry = entryForConversation(this.roster, conversationId);
     if (!entry) return;
     const report = await this.captureReport(entry).catch(() => null);
     this.requests.relayFinished(entry, report);
@@ -7142,7 +6034,7 @@ export class ConductorStore {
     this.sendTraceIds.set(conversationId, interactionId);
     // The developer hears once that the conductor's message waits, and why.
     let told = false;
-    const tellHeld = (entry: AgentTileEntry, reason: HoldReason) => {
+    const tellHeld = (entry: AgentEntry, reason: HoldReason) => {
       if (told) return;
       told = true;
       this.notify(heldMessageNotice(this.nameOf(entry), reason), interactionId, {
@@ -7151,8 +6043,8 @@ export class ConductorStore {
       });
     };
     for (;;) {
-      const entry = entryForConversation(this.canvas, conversationId);
-      if (!entry) throw new Error('it is no longer on the canvas.');
+      const entry = entryForConversation(this.roster, conversationId);
+      if (!entry) throw new Error('it is no longer in Maestro.');
       if (!this.isRunning(entry)) throw new Error('it is not running.');
       if (!atBlockingPrompt(entry)) {
         try {
@@ -7383,7 +6275,7 @@ export class ConductorStore {
       this.lastUtterance = text;
       this.error = null;
     });
-    const screen = localScreen(this.canvas);
+    const screen = localScreen(this.roster);
     this.forward({
       type: 'utterance',
       text,
@@ -7610,15 +6502,15 @@ export class ConductorStore {
 
   // ── Helpers ────────────────────────────────────────────────────────────────
 
-  private focusedEntry(): AgentTileEntry | undefined {
-    const id = focusedConversationId(this.canvas);
-    return id ? entryForConversation(this.canvas, id) : undefined;
+  private focusedEntry(): AgentEntry | undefined {
+    const id = focusedConversationId(this.roster);
+    return id ? entryForConversation(this.roster, id) : undefined;
   }
 
   private appTools(): ConductorAppTools {
     this.appToolsInstance ??= new ConductorAppTools({
-      canvas: this.canvas,
-      host: getCanvasBrowserHost(),
+      roster: this.roster,
+      browsers: getTaskAppBrowsers(),
       requestPending: (label, kind) => this.requestPending(label, kind),
       resolveTask: (agent) => this.resolveAppTask(agent),
       // Completion follow-ups and request decisions both act on agent output.
@@ -7628,7 +6520,7 @@ export class ConductorStore {
     return this.appToolsInstance;
   }
 
-  /** An app tool's task: a named agent's, else the focused app browser's or agent's. */
+  /** An app tool's task: a named agent's, else the focused agent's, else the one app open. */
   private resolveAppTask(agent: string | undefined): { task: AppTask } | { error: string } {
     if (agent) {
       const resolved = this.resolveEntry(agent);
@@ -7645,38 +6537,23 @@ export class ConductorStore {
         },
       };
     }
-    const focusedTile = this.canvas.focusedTileId;
-    const browser = focusedTile
-      ? this.canvas.browserEntries.find((candidate) => candidate.tileId === focusedTile)
-      : undefined;
-    if (browser) {
-      return {
-        task: {
-          taskId: browser.taskId,
-          projectId: browser.projectId,
-          workspaceId: browser.workspaceId,
-          name: browser.taskName,
-        },
-      };
-    }
     const entry = this.focusedEntry();
     if (entry) return this.resolveAppTask(this.nameOf(entry));
-    const only = this.canvas.browserEntries;
-    if (only.length === 1 && only[0]) {
-      return {
-        task: {
-          taskId: only[0].taskId,
-          projectId: only[0].projectId,
-          workspaceId: only[0].workspaceId,
-          name: only[0].taskName,
-        },
-      };
+    // With nothing focused, the one task that has an app browser open.
+    const withApps = new Map<string, AgentEntry>();
+    for (const candidate of this.roster.entries) {
+      if (!candidate.workspaceId || withApps.has(candidate.taskId)) continue;
+      if (getTaskAppBrowsers().agentBrowserForTask(candidate.projectId, candidate.taskId)) {
+        withApps.set(candidate.taskId, candidate);
+      }
     }
+    const [only] = withApps.values();
+    if (withApps.size === 1 && only) return this.resolveAppTask(this.nameOf(only));
     return { error: "Which agent's app? Nothing is focused; name an agent." };
   }
 
-  private nameOf(entry: AgentTileEntry): string {
-    return this.canvas.spokenName(entry.conversationId);
+  private nameOf(entry: AgentEntry): string {
+    return this.roster.spokenName(entry.conversationId);
   }
 
   /**
@@ -7695,16 +6572,16 @@ export class ConductorStore {
    * An agent's name in a confirmation. With agents in several projects it carries the
    * project, so a message about to go to the wrong project's agent is caught before it leaves.
    */
-  private targetLabel(entry: AgentTileEntry): string {
-    const projects = new Set(this.canvas.agentEntries.map((other) => other.projectId));
+  private targetLabel(entry: AgentEntry): string {
+    const projects = new Set(this.roster.entries.map((other) => other.projectId));
     const name = this.nameOf(entry);
     return projects.size > 1 ? `${name} (${entry.projectName})` : name;
   }
 
   /** Everything the conductor knows about one agent, for agent_details. */
-  private describeAgent(entry: AgentTileEntry): string {
+  private describeAgent(entry: AgentEntry): string {
     const now = Date.now();
-    const fact = agentFact(this.canvas, entry);
+    const fact = agentFact(this.roster, entry);
     const task = getTaskStore(entry.projectId, entry.taskId);
     const project = getProjectManagerStore().projects.get(entry.projectId);
     const data = project?.data;
@@ -7721,25 +6598,19 @@ export class ConductorStore {
     const started = entry.createdAt
       ? `${formatAgo(Date.parse(entry.createdAt), now)} (${new Date(entry.createdAt).toLocaleString('en-US')})`
       : 'just now';
-    const onDesk = fact.desk ? `on desk ${fact.desk}` : null;
-    const place = this.canvas.isOffBoard(entry)
-      ? 'closed (off the canvas)'
-      : fact.region
-        ? `in region ${fact.region}${onDesk ? `, ${onDesk}` : ''}`
-        : (onDesk ?? 'on the main board');
     const lines = [
-      `${fact.name} (${fact.providerLabel}${fact.title ? `, also titled "${fact.title}"` : ''})`,
+      `${fact.name} (${fact.providerLabel}${fact.title ? `, also titled "${fact.title}"` : ''}${fact.focused ? ', focused' : ''})`,
       `Status: ${fact.status}${waited}; ${session}`,
       `Project: ${entry.projectName}${data?.type === 'ssh' ? ' (remote, over SSH)' : ''}${projectPath ? `, ${projectPath}` : ''}`,
       `Task: "${entry.taskName}"`,
       `Working folder: ${folder ? `${folder}${own}` : 'not provisioned yet'}${branch ? `; branch ${branch}` : ''}`,
       `Started: ${started}`,
       `Last messaged by the developer: ${fact.lastMessagedAt !== undefined ? formatAgo(fact.lastMessagedAt, now) : 'never'}`,
-      `Window: ${place}${fact.focused ? ', focused' : ''}`,
     ];
     if (fact.diff) lines.push(`Uncommitted changes in its folder: ${fact.diff}`);
-    const browser = this.canvas.browserForTask(entry.taskId);
-    if (browser) lines.push(`App browser: ${browser.url}`);
+    const browserId = getTaskAppBrowsers().agentBrowserForTask(entry.projectId, entry.taskId);
+    const appUrl = browserId ? browserSessionStore.getSession(browserId)?.currentUrl : undefined;
+    if (appUrl) lines.push(`App browser (a tab in its task view): ${appUrl}`);
     const report = this.reportOf(entry);
     if (report) {
       const flat = report.text.replace(/\s+/g, ' ').trim();
@@ -7752,23 +6623,23 @@ export class ConductorStore {
     return lines.join('\n');
   }
 
-  /** Tasks and host conversations that are not on the canvas, for find_conversations. */
+  /** Tasks and host conversations that are not in the roster, for find_conversations. */
   private async findConversations(
     input: ConductorToolInput<'find_conversations'>
   ): Promise<string> {
     const now = Date.now();
     const words = (input.query ?? '').toLowerCase().split(/\s+/).filter(Boolean);
     const wantedProject = input.project?.trim().toLowerCase();
-    const onCanvas = this.canvas.agentEntries;
-    const canvasTasks = new Set(onCanvas.map((entry) => entry.taskId));
-    const canvasConversations = new Set(onCanvas.map((entry) => entry.conversationId));
+    const inRoster = this.roster.entries;
+    const rosterTasks = new Set(inRoster.map((entry) => entry.taskId));
+    const rosterConversations = new Set(inRoster.map((entry) => entry.conversationId));
     const found: { at: number; line: string; haystack: string; project: string }[] = [];
     let hostsUnavailable = false;
     for (const project of getProjectManagerStore().projects.values()) {
       if (!asAvailableProject(project)) continue;
       const projectName = project.name ?? 'Project';
       for (const task of getTaskManagerStore(project.id)?.tasks.values() ?? []) {
-        if (task.state === 'unregistered' || canvasTasks.has(task.data.id)) continue;
+        if (task.state === 'unregistered' || rosterTasks.has(task.data.id)) continue;
         const data = task.data;
         const archived = 'archivedAt' in data && Boolean(data.archivedAt);
         const used =
@@ -7780,7 +6651,7 @@ export class ConductorStore {
           at: Number.isNaN(at) ? 0 : at,
           project: projectName,
           haystack: `${task.displayName} ${projectName}`.toLowerCase(),
-          line: `- Task "${task.displayName}" in project ${projectName}: ${archived ? 'archived' : 'not open on the canvas'}${when}`,
+          line: `- Task "${task.displayName}" in project ${projectName}: ${archived ? 'archived' : 'not in the roster'}${when}`,
         });
       }
     }
@@ -7788,7 +6659,7 @@ export class ConductorStore {
       const client = await getConversationsClient();
       const rows = await client.listHostConversations({ location: 'local', sshConnectionId: null });
       for (const row of rows) {
-        if (canvasConversations.has(row.id) || row.pendingRemoval) continue;
+        if (rosterConversations.has(row.id) || row.pendingRemoval) continue;
         const at = Date.parse(row.lastSessionActivityAt ?? row.updatedAt);
         const linked = row.taskName
           ? `task "${row.taskName}" in project ${row.projectName ?? 'unknown'}`
@@ -7821,8 +6692,8 @@ export class ConductorStore {
         return "No other tasks exist, but this computer's conversation list could not be read, so a conversation started elsewhere may be missing.";
       }
       return found.length === 0
-        ? 'Nothing exists outside the canvas: every task and conversation is in the roster.'
-        : `Nothing off the canvas matches. ${found.length} other tasks and conversations exist; call again without a query to list the most recent.`;
+        ? 'Nothing exists outside the roster: every task and conversation is in it.'
+        : `Nothing outside the roster matches. ${found.length} other tasks and conversations exist; call again without a query to list the most recent.`;
     }
     const more =
       matches.length > FIND_CONVERSATIONS_MAX
@@ -7832,7 +6703,7 @@ export class ConductorStore {
       .slice(0, FIND_CONVERSATIONS_MAX)
       .map((item) => item.line)
       .join('\n');
-    return `Not on the canvas, most recent first (these cannot be messaged until the developer opens them):\n${listed}${more}`;
+    return `Not in the roster, most recent first (these cannot be messaged until the developer opens them):\n${listed}${more}`;
   }
 
   /**
@@ -7844,18 +6715,18 @@ export class ConductorStore {
     if (options.forAgentRequest || this.followUpActive || this.requestTurnActive) return null;
     const reference = (input as { agent?: unknown } | null)?.agent;
     if (typeof reference !== 'string') return null;
-    const roster = buildRoster(this.canvas);
-    const resolution = resolveAgent(reference, roster, focusedConversationId(this.canvas));
+    const roster = buildRoster(this.roster);
+    const resolution = resolveAgent(reference, roster, focusedConversationId(this.roster));
     return resolution.kind === 'match'
       ? substitutionRefusal(this.lastUtterance, resolution.agent, roster)
       : null;
   }
 
   /** Why an agent cannot take `wanted` as its spoken name, or null when it can. */
-  private renameRefusal(entry: AgentTileEntry, wanted: string): string | null {
+  private renameRefusal(entry: AgentEntry, wanted: string): string | null {
     const spoken = normalizeSpoken(wanted);
     if (!spoken || isDeictic(wanted)) return `"${wanted}" cannot be used as a name.`;
-    const taken = this.canvas.agentEntries.find(
+    const taken = this.roster.entries.find(
       (other) =>
         other.conversationId !== entry.conversationId &&
         (normalizeSpoken(this.nameOf(other)) === spoken ||
@@ -7867,14 +6738,14 @@ export class ConductorStore {
   }
 
   /** An agent by conversation id, for calls that already know exactly which one they mean. */
-  private entryById(conversationId: string): { entry: AgentTileEntry } | { error: string } {
-    const entry = entryForConversation(this.canvas, conversationId);
-    return entry ? { entry } : { error: 'That agent is no longer on the canvas.' };
+  private entryById(conversationId: string): { entry: AgentEntry } | { error: string } {
+    const entry = entryForConversation(this.roster, conversationId);
+    return entry ? { entry } : { error: 'That agent is no longer in Maestro.' };
   }
 
-  private resolveEntry(reference: string): { entry: AgentTileEntry } | { error: string } {
-    const roster = buildRoster(this.canvas);
-    const resolution = resolveAgent(reference, roster, focusedConversationId(this.canvas));
+  private resolveEntry(reference: string): { entry: AgentEntry } | { error: string } {
+    const roster = buildRoster(this.roster);
+    const resolution = resolveAgent(reference, roster, focusedConversationId(this.roster));
     if (resolution.kind === 'ambiguous') {
       return {
         error: `"${reference}" is ambiguous: ${candidateLabels(resolution.candidates).join(', ')}. Ask the user which one.`,
@@ -7887,11 +6758,11 @@ export class ConductorStore {
       const left = departedName(reference, roster);
       const gone = left ? ` ${left} was archived or deleted a short while ago.` : '';
       return {
-        error: `No agent matches "${reference}".${gone}${closest} Do not act on another agent in its place: ask the developer which one they mean. Agents: ${known.join(', ') || 'none'}. find_conversations lists what is off the canvas.`,
+        error: `No agent matches "${reference}".${gone}${closest} Do not act on another agent in its place: ask the developer which one they mean. Agents: ${known.join(', ') || 'none'}. find_conversations lists what is outside the roster.`,
       };
     }
-    const entry = entryForConversation(this.canvas, resolution.agent.id);
-    return entry ? { entry } : { error: `${resolution.agent.name} is no longer on the canvas.` };
+    const entry = entryForConversation(this.roster, resolution.agent.id);
+    return entry ? { entry } : { error: `${resolution.agent.name} is no longer in Maestro.` };
   }
 
   /** Layout, scripts, and hot spots of the project a plan would target (local projects only). */
@@ -7909,23 +6780,23 @@ export class ConductorStore {
     }
   }
 
-  private isRunning(entry: AgentTileEntry): boolean {
+  private isRunning(entry: AgentEntry): boolean {
     return entry.type === 'acp' || entry.sessionActive;
   }
 
-  private deliveryReply(entry: AgentTileEntry, outcome: Delivery): string {
+  private deliveryReply(entry: AgentEntry, outcome: Delivery): string {
     const name = this.nameOf(entry);
     if (outcome === 'sent') return `Sent to ${name}.`;
     if (typeof outcome === 'object') return `Holding it for ${name} ${heldWhile(outcome.reason)}.`;
     // Waking a stopped agent is the surprising case, so say where it lives.
-    const projects = new Set(this.canvas.agentEntries.map((other) => other.projectId));
+    const projects = new Set(this.roster.entries.map((other) => other.projectId));
     const where = projects.size > 1 ? ` in ${entry.projectName}` : '';
     return `Starting ${name}${where}; it gets the message when it is ready.`;
   }
 
   /** Delivers text and words the outcome: what happened, or why it could not be sent. */
   private async deliverWithReply(
-    entry: AgentTileEntry,
+    entry: AgentEntry,
     text: string
   ): Promise<{ reply: string; failed: boolean }> {
     try {
@@ -7943,7 +6814,7 @@ export class ConductorStore {
    * announced.
    */
   private async deliver(
-    entry: AgentTileEntry,
+    entry: AgentEntry,
     text: string,
     submit: boolean,
     fromDeveloper = true
@@ -8010,7 +6881,7 @@ export class ConductorStore {
     if (fromDeveloper) this.requests.noteDeveloperSend(entry.conversationId);
     this.trace('action-result', undefined, { tool: 'send_to_agent', status: 'scheduled' });
     const scheduledAt = performance.now();
-    void deliverPromptWhenReady(this.canvas, entry.conversationId, text, submit)
+    void deliverPromptWhenReady(this.roster, entry.conversationId, text, submit)
       .then(
         (delivered) => ({ delivered, error: null as unknown }),
         (error: unknown) => ({ delivered: false, error })
@@ -8175,13 +7046,6 @@ export class ConductorStore {
   }
 }
 
-/** Tools that flag a result as an error only to have it spoken; their change still happened. */
-const LAYOUT_TOOLS: ReadonlySet<string> = new Set([
-  'arrange_canvas',
-  'canvas_view',
-  'canvas_desks',
-]);
-
 /** How an action that did not happen is recorded. */
 function actionStatus(outcome: ToolOutcome): { status?: 'failed' | 'cancelled' } {
   if (outcome.cancelled) return { status: 'cancelled' };
@@ -8193,15 +7057,15 @@ function isToolName(name: string): name is ConductorToolName {
 }
 
 /** An agent's turn state for the finished-turn relay: a turn that ended on a question is done. */
-function turnStatus(entry: AgentTileEntry): readonly [string, string] {
+function turnStatus(entry: AgentEntry): readonly [string, string] {
   return [entry.conversationId, endedTurn(entry) ? 'completed' : entry.status] as const;
 }
 
-function isDone(entry: AgentTileEntry): boolean {
+function isDone(entry: AgentEntry): boolean {
   return entry.status === 'completed';
 }
 
-function spokenStatus(entry: AgentTileEntry): string {
+function spokenStatus(entry: AgentEntry): string {
   if (entry.type === 'pty' && !entry.sessionActive) return 'not running';
   switch (entry.status) {
     case 'awaiting-input':
@@ -8249,8 +7113,6 @@ function describeTool(name: string): string {
       return 'Stopping the app…';
     case 'close_app':
       return 'Closing the app…';
-    case 'describe_canvas':
-      return 'Looking at the canvas…';
     case 'agent_details':
       return 'Looking up the agent…';
     case 'agent_diagnostics':
@@ -8271,14 +7133,6 @@ function describeTool(name: string): string {
       return 'Moving to another account…';
     case 'rename_agent':
       return 'Renaming…';
-    case 'filter_canvas':
-      return 'Filtering the canvas…';
-    case 'arrange_canvas':
-      return 'Arranging the canvas…';
-    case 'canvas_view':
-      return 'Changing the view…';
-    case 'canvas_desks':
-      return 'Changing desks…';
     case 'delivery_status':
       return 'Checking the update queue…';
     case 'enable_delivery':

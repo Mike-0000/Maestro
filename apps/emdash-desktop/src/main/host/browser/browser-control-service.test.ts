@@ -2,9 +2,9 @@ import { ok } from '@emdash/shared';
 import type { WebContents } from 'electron';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
-  DEFAULT_CANVAS_BROWSER_SETTINGS,
-  type CanvasBrowserSettings,
-} from '@core/features/canvas/contributions/settings';
+  DEFAULT_APP_BROWSER_SETTINGS,
+  type AppBrowserSettings,
+} from '@core/features/browser/contributions/settings';
 import type { BrowserEvent } from '@core/primitives/browser/api';
 import { BrowserControlService, CONTROL_LEASE_MS } from './browser-control-service';
 import type { BrowserBindingListener } from './browser-webcontents-registry';
@@ -37,7 +37,7 @@ function fakeContents(id: number, partition: string = ISOLATED) {
   };
 }
 
-function harness(settings: Partial<CanvasBrowserSettings> = {}) {
+function harness(settings: Partial<AppBrowserSettings> = {}) {
   let now = 1_000;
   const partitions = new Map<string, string>([
     ['b-iso', ISOLATED],
@@ -86,7 +86,7 @@ function harness(settings: Partial<CanvasBrowserSettings> = {}) {
     automation: automation as never,
     consoleBuffer,
     emit: (event) => events.push(event),
-    getSettings: async () => ({ ...DEFAULT_CANVAS_BROWSER_SETTINGS, ...settings }),
+    getSettings: async () => ({ ...DEFAULT_APP_BROWSER_SETTINGS, ...settings }),
     listDevServerUrls: () => ['http://localhost:5173/'],
     reservedPorts: () => [40111],
     now: () => now,
@@ -246,7 +246,7 @@ describe('BrowserControlService', () => {
     expect(h.automation.release).toHaveBeenCalled();
   });
 
-  describe('while the user drives the tile', () => {
+  describe('while the user drives the browser', () => {
     beforeEach(() => {
       h.service.setControl({ browserId: 'b-iso', control: 'user', ...identity });
     });
@@ -265,7 +265,7 @@ describe('BrowserControlService', () => {
       const acted = await h.service.act(agent, { browserId: 'b-iso', action: { kind: 'reload' } });
       expect(acted).toMatchObject({ success: false, error: { type: 'not-controllable' } });
       expect(h.automation.act).not.toHaveBeenCalled();
-      // Watching shows up in the tile's activity line but never takes the lease.
+      // Watching shows up in the browser's activity line but never takes the lease.
       const activity = h.events.filter((event) => event.type === 'automation');
       expect(activity.length).toBeGreaterThan(0);
       expect(activity.some((event) => 'leaseUntil' in event || event.action === 'lease')).toBe(
@@ -287,7 +287,7 @@ describe('BrowserControlService', () => {
       expect(h.automation.observe).not.toHaveBeenCalled();
     });
 
-    it('never offers a shared-profile tile to agents, even to watch', () => {
+    it('never offers a shared-profile browser to agents, even to watch', () => {
       expect(h.service.findTaskBrowser('t9', 'observe')).toBeNull();
     });
   });
@@ -301,7 +301,8 @@ describe('BrowserControlService', () => {
     });
 
     beforeEach(() => {
-      // An agent tile on the canvas, alive but off screen: the developer is not on that canvas.
+      // Another agent tab of the task (registered without a surface: the task view is the default),
+      // kept as a hidden page for agents while the developer is elsewhere.
       h.service.setControl({ browserId: 'b-iso', control: 'agents', ...identity });
     });
 
@@ -323,16 +324,16 @@ describe('BrowserControlService', () => {
       h.advance(10);
       h.show('b-iso');
       expect(h.service.findTaskBrowser('t1', 'control')).toBe('b-iso');
-      expect(h.service.describeTaskBrowser('t1')).toMatchObject({ surface: 'canvas' });
+      expect(h.service.describeTaskBrowser('t1')).toMatchObject({ surface: 'task-view' });
     });
 
-    it('is not swapped for a hidden agent tile while the developer drives the tab', () => {
+    it('is not swapped for a hidden agent page while the developer drives the tab', () => {
       h.service.setControl(tab('b-tab-iso', 'user'));
       h.bind('b-tab-iso');
       h.advance(10);
       h.show('b-tab-iso');
 
-      // Acting asks the developer to hand this tab over instead of driving the hidden tile.
+      // Acting asks the developer to hand this tab over instead of driving the hidden page.
       expect(h.service.findTaskBrowser('t1', 'control')).toBeNull();
       expect(h.service.findTaskBrowser('t1', 'observe')).toBe('b-tab-iso');
     });
@@ -379,17 +380,20 @@ describe('BrowserControlService', () => {
       });
     });
 
-    it('prefers a suspended canvas tile, which can come back, over a tab whose view is closed', () => {
+    it('without a live page, picks the browser the developer looked at last', () => {
       h.service.setControl(tab('b-tab-iso', 'agents'));
       h.bind('b-tab-iso');
       h.advance(10);
       h.show('b-tab-iso');
-      // The developer left the task view (the tab's page went away) and the tile is suspended.
+      // The developer left the task view (the tab's page went away) and no hidden page is kept.
       h.unbind('b-tab-iso');
       h.unbind('b-iso');
 
-      expect(h.service.findTaskBrowser('t1', 'control')).toBe('b-iso');
-      expect(h.service.describeTaskBrowser('t1')).toMatchObject({ surface: 'canvas' });
+      expect(h.service.findTaskBrowser('t1', 'control')).toBe('b-tab-iso');
+      expect(h.service.describeTaskBrowser('t1')).toMatchObject({
+        surface: 'task-view',
+        live: false,
+      });
     });
 
     it("tells agents no origins of a tab on the developer's own profile", () => {
@@ -401,7 +405,7 @@ describe('BrowserControlService', () => {
       expect(h.service.describeTaskBrowser('t1')?.allowedOrigins).toEqual([]);
       expect(h.service.describeBrowser('b-tab-shared')?.allowedOrigins).toEqual([]);
       expect(h.service.describeBrowser('b-iso')).toMatchObject({
-        surface: 'canvas',
+        surface: 'task-view',
         isolated: true,
       });
     });
@@ -512,13 +516,13 @@ describe('BrowserControlService', () => {
     expect(await pending).toEqual({ success: true, data: 'b-iso' });
   });
 
-  describe('opening an empty tile (no dev server yet)', () => {
+  describe('opening an empty browser (no dev server yet)', () => {
     async function openUnbound(fresh: Harness) {
       const pending = fresh.service.requestOpen(agent, null, 'control');
       await vi.advanceTimersByTimeAsync(0);
       const request = fresh.events.find((event) => event.type === 'open-request');
       if (request?.type !== 'open-request') throw new Error('no request');
-      // The renderer created the tile and handed it to agents; its webview is not attached yet.
+      // The renderer created the browser and handed it to agents; its webview is not attached yet.
       fresh.service.setControl({ browserId: 'b-iso', control: 'agents', ...identity });
       fresh.service.ackOpenRequest(request.requestId, 'b-iso');
       return pending;
@@ -532,7 +536,7 @@ describe('BrowserControlService', () => {
       vi.useRealTimers();
     });
 
-    it('reports the tile open only once its webview attaches, then observes it', async () => {
+    it('reports the browser open only once its webview attaches, then observes it', async () => {
       const fresh = harness({ agentControl: true });
       const pending = openUnbound(fresh);
       let settled = false;
@@ -547,7 +551,7 @@ describe('BrowserControlService', () => {
       expect(fresh.automation.observe).toHaveBeenCalledTimes(1);
     });
 
-    it('does not claim agents can use a tile whose page never comes up', async () => {
+    it('does not claim agents can use a browser whose page never comes up', async () => {
       const fresh = harness({ agentControl: true });
       const pending = openUnbound(fresh);
       await vi.advanceTimersByTimeAsync(10_000);
@@ -675,7 +679,7 @@ describe('BrowserControlService', () => {
       expect(on.consoleBuffer.push).toHaveBeenCalledTimes(2);
     });
 
-    it('holds an agent lease to the task origins even on a tile with approvals', async () => {
+    it('holds an agent lease to the task origins even on a browser with approvals', async () => {
       const on = harness({ conductorPublicWeb: true });
       const contents = on.bind('b-iso');
       on.service.setControl(control);

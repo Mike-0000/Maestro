@@ -11,7 +11,6 @@ describe('viewCatalog', () => {
     expect(viewCatalog.defs.map(({ id }) => id)).toEqual([
       'home',
       'automations',
-      'canvas',
       'clients',
       'project',
       'task',
@@ -62,7 +61,6 @@ describe('viewCatalog', () => {
     ).toEqual({
       home: 'home_viewed',
       automations: 'automations_viewed',
-      canvas: 'canvas_viewed',
       clients: 'clients_viewed',
       project: 'project_viewed',
       task: 'task_viewed',

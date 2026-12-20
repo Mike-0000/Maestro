@@ -4,9 +4,6 @@ import { passOnboarding } from './explore.mjs';
 export default async function commands({ page, shot, log }) {
   await passOnboarding(page);
   await page.waitForTimeout(4000);
-  await page.keyboard.press('Control+Shift+A');
-  await page.waitForTimeout(2500);
-  log('after Ctrl+Shift+A, canvas visible:', await page.locator('.react-flow').isVisible());
   await page.keyboard.press('Control+Shift+J');
   await page.waitForTimeout(1000);
   await page.keyboard.press('Control+K');

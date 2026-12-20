@@ -1,15 +1,7 @@
-import {
-  Clock,
-  FolderInput,
-  LayoutDashboard,
-  MessageSquareShare,
-  MonitorSmartphone,
-  Settings,
-} from 'lucide-react';
+import { Clock, FolderInput, MessageSquareShare, MonitorSmartphone, Settings } from 'lucide-react';
 import { observer } from 'mobx-react-lite';
 import React from 'react';
 import { automationsViewDef } from '@core/features/automations/contributions/views';
-import { canvasViewDef } from '@core/features/canvas/contributions/views';
 import { ClaudeUsageIndicator } from '@core/features/claude-accounts/contributions/browser/claude-usage-indicator';
 import { CodexUsageIndicator } from '@core/features/claude-accounts/contributions/browser/codex-usage-indicator';
 import { OmpUsageIndicator } from '@core/features/claude-accounts/contributions/browser/omp-usage-indicator';
@@ -86,17 +78,6 @@ export const LeftSidebar: React.FC = observer(function LeftSidebar() {
         <SidebarFooter>
           <SidebarMenu>
             <SidebarSearchTrigger />
-            <SidebarMenuButton
-              isActive={isCurrentView(currentView, 'canvas')}
-              onClick={() => navigate(canvasViewDef())}
-              aria-label="Canvas"
-              className="w-full justify-between"
-            >
-              <span className="flex min-w-0 items-center gap-2">
-                <LayoutDashboard className="size-4 shrink-0" />
-                <span className="truncate">Canvas</span>
-              </span>
-            </SidebarMenuButton>
             {/* Clients belong to this computer: a client window has none to open. */}
             {isClientMode() ? null : (
               <SidebarMenuButton

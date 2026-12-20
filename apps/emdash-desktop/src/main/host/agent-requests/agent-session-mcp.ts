@@ -15,7 +15,7 @@ import { openFileSessionTool } from './open-file-tool';
 import { showMarkdownSessionTool } from './show-markdown-tool';
 
 /**
- * The loopback MCP servers Maestro hands to a local agent session: the canvas browser tools when
+ * The loopback MCP servers Maestro hands to a local agent session: the app browser tools when
  * agent control is on, and the conductor's request tool. ACP sessions take the registrations as
  * they are; terminal agents get them through a private config file and token env vars.
  */
@@ -39,7 +39,7 @@ type ResolvedServer = { server: SessionMcpServer; tokenEnvVar: string };
 
 /**
  * Browser tools first (only while agent control is on), then the conductor. The conductor server
- * does not depend on the canvas browser settings: the window's conductor refuses requests when
+ * does not depend on the app browser settings: the window's conductor refuses requests when
  * its own setting is off. One server failing to register does not cost the session the other.
  */
 async function resolveServers(context: AgentSessionContext): Promise<ResolvedServer[]> {

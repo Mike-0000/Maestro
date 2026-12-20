@@ -454,7 +454,7 @@ describe('ReviewService review fixes', () => {
     await service.submit(ref, review.id, feedback);
     expect(send.mock.calls[0]?.[0]).toMatchObject({ conversationId: 'c1', taskId: 't1' });
 
-    // After a restart only the stored scope is known; the messenger checks it against the canvas.
+    // After a restart only the stored scope is known; the messenger checks it against the roster.
     await makeService().redeliver(ref, review.id);
     expect(send.mock.calls[1]?.[0]).toMatchObject({
       conversationId: 'someone-else',

@@ -104,7 +104,7 @@ describe('ActivityLedger', () => {
           {
             tool: 'spawn_agent',
             input: { project: 'chorus', provider: 'claude', prompt: 'Fix the cancel button.' },
-            outcome: 'Created task "Fix cancel button"; it will appear on the canvas as Tango 3.',
+            outcome: 'Created task "Fix cancel button"; the agent is named Tango 3.',
           },
           {
             tool: 'send_to_agent',

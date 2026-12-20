@@ -69,7 +69,7 @@ interface WorkspaceContentLayoutProps {
 }
 
 export function WorkspaceContentLayout({ titlebarSlot, mainPanel }: WorkspaceContentLayoutProps) {
-  // The bottom padding keeps views (terminals, task views, the canvas) clear of the floating
+  // The bottom padding keeps views (terminals, task views, settings) clear of the floating
   // conductor HUD's resting bar; `useHudLayoutReserve` in the conductor HUD sets the property
   // (HUD_RESERVE_PROPERTY) and leaves it unset when no HUD is mounted. The sidebar is not padded:
   // the bar sits over the content area only, centred on it, and never covers the sidebar.

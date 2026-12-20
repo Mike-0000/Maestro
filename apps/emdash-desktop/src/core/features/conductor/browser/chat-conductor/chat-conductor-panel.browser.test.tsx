@@ -13,16 +13,16 @@ import { finishTask } from './view/finish-task';
 import { StatusStrip } from './view/status-strip';
 
 const fixture = vi.hoisted(() => ({
-  canvas: { agentEntries: [] as unknown[] },
+  roster: { entries: [] as unknown[] },
   navigated: [] as unknown[],
 }));
 
-vi.mock('@core/features/canvas/contributions/browser/app-stores', () => ({
-  getCanvasStore: () => fixture.canvas,
+vi.mock('@core/features/agent-roster/contributions/browser/app-stores', () => ({
+  getAgentRosterStore: () => fixture.roster,
 }));
 vi.mock('../roster', () => ({
-  entryForConversation: (canvas: { agentEntries: { conversationId: string }[] }, id: string) =>
-    canvas.agentEntries.find((entry) => entry.conversationId === id),
+  entryForConversation: (roster: { entries: { conversationId: string }[] }, id: string) =>
+    roster.entries.find((entry) => entry.conversationId === id),
 }));
 vi.mock('@core/primitives/navigation/browser/navigation-selectors', () => ({
   getNavigation: () => ({ navigate: (ref: unknown) => fixture.navigated.push(ref) }),

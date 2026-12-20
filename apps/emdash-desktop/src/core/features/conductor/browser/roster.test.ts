@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type {
-  AgentTileEntry,
-  CanvasStore,
-} from '@core/features/canvas/api/browser/stores/canvas-store';
+  AgentEntry,
+  AgentRosterStore,
+} from '@core/features/agent-roster/api/browser/stores/agent-roster-store';
 import type { WorkbenchView } from '../api/focus';
 import {
   agentFact,
@@ -20,10 +20,21 @@ vi.mock('@core/primitives/logging/browser/logger', () => ({
   log: { warn: vi.fn(), error: vi.fn(), info: vi.fn(), debug: vi.fn() },
 }));
 vi.mock('./spawn', () => ({ agentMetadata: vi.fn(async () => []) }));
+const tabs = vi.hoisted(() => ({
+  byTask: new Map<string, { browserId: string; isolated: boolean; control: string }[]>(),
+  urls: new Map<string, string>(),
+}));
+vi.mock('@core/features/browser/api/browser/task-view-browser-tabs', () => ({
+  listTaskViewBrowserTabs: (_projectId: string, taskId: string) => tabs.byTask.get(taskId) ?? [],
+}));
+vi.mock('@core/features/browser/api/browser/browser-session-store', () => ({
+  browserSessionStore: {
+    getSession: (id: string) => (tabs.urls.has(id) ? { currentUrl: tabs.urls.get(id) } : undefined),
+  },
+}));
 
-function agent(id: string, taskId: string, projectId = 'p1'): AgentTileEntry {
+function agent(id: string, taskId: string, projectId = 'p1'): AgentEntry {
   return {
-    tileId: `agent:${id}`,
     conversationId: id,
     taskId,
     projectId,
@@ -40,41 +51,29 @@ function agent(id: string, taskId: string, projectId = 'p1'): AgentTileEntry {
     linesDeleted: 0,
     createdAt: null,
     lastInteractedAt: null,
-  } as unknown as AgentTileEntry;
+  } as unknown as AgentEntry;
 }
 
 const NAMES: Record<string, string> = { a: 'Atlas', b: 'Bravo', c: 'Cedar' };
 
-function fakeCanvas(overrides: Partial<Record<keyof CanvasStore, unknown>> = {}): CanvasStore {
+function fakeRoster(
+  overrides: Partial<Record<keyof AgentRosterStore, unknown>> = {}
+): AgentRosterStore {
   const entries = [agent('a', 't1'), agent('b', 't2', 'p2'), agent('c', 't2', 'p2')];
   return {
-    agentEntries: entries,
-    visibleAgentEntries: entries,
-    visibleBrowserEntries: [],
+    entries,
+    entry: (conversationId: string) =>
+      entries.find((candidate) => candidate.conversationId === conversationId),
     projectOptions: [
       { id: 'p1', name: 'chorus' },
       { id: 'p2', name: 'website' },
     ],
-    projectFilter: null,
-    regionEntries: [],
-    layoutWindows: [],
-    selection: [],
-    lastChange: null,
-    focusedTileId: null,
-    focusedRegionId: null,
-    multiCanvas: false,
-    stageActive: false,
-    location: { kind: 'board', regionScope: null },
     spokenName: (id: string) => NAMES[id] ?? id,
     formerNamesOf: () => [],
     departedNames: [],
-    entryForTile: (tileId: string) => entries.find((entry) => entry.tileId === tileId),
-    isOffBoard: () => false,
     waitingSince: () => undefined,
-    regionOf: () => null,
-    windowName: (id: string) => id,
     ...overrides,
-  } as unknown as CanvasStore;
+  } as unknown as AgentRosterStore;
 }
 
 function show(view: WorkbenchView): void {
@@ -91,97 +90,67 @@ function taskView(taskId: string, activeChatId: string | null, projectId = 'p2')
   };
 }
 
-afterEach(() => show({ kind: 'canvas' }));
+afterEach(() => {
+  show({ kind: 'other', viewId: 'none' });
+  tabs.byTask.clear();
+  tabs.urls.clear();
+});
 
 describe('the focused agent', () => {
   it('follows the view on screen from one turn to the next', () => {
-    const canvas = fakeCanvas({ focusedTileId: 'agent:a' });
-    expect(focusedConversationId(canvas)).toBe('a');
+    const roster = fakeRoster();
+    expect(focusedConversationId(roster)).toBeNull();
 
-    // The developer opens Bravo's chat in the task view: the canvas focus no longer counts.
+    // The developer opens Bravo's chat in the task view.
     show(taskView('t2', 'b'));
-    expect(currentFocus(canvas)).toMatchObject({ agentId: 'b', surface: 'task-view' });
+    expect(currentFocus(roster)).toMatchObject({ agentId: 'b', surface: 'task-view' });
 
-    // They switch to Cedar's tab, then to settings, then back to the canvas.
+    // They switch to Cedar's tab, then to settings.
     show(taskView('t2', 'c'));
-    expect(focusedConversationId(canvas)).toBe('c');
+    expect(focusedConversationId(roster)).toBe('c');
     show({ kind: 'other', viewId: 'settings' });
-    expect(focusedConversationId(canvas)).toBeNull();
-    show({ kind: 'canvas' });
-    expect(focusedConversationId(canvas)).toBe('a');
+    expect(focusedConversationId(roster)).toBeNull();
   });
 
   it('is not picked between the agents of a task whose view shows a file', () => {
-    const canvas = fakeCanvas({ focusedTileId: 'agent:a' });
+    const roster = fakeRoster();
     show(taskView('t2', null));
-    expect(focusedConversationId(canvas)).toBeNull();
+    expect(focusedConversationId(roster)).toBeNull();
     show(taskView('t1', null, 'p1'));
-    expect(focusedConversationId(canvas)).toBe('a');
-  });
-
-  it('is the window on the stage, not the one focused on the board underneath', () => {
-    const canvas = fakeCanvas({
-      focusedTileId: 'agent:a',
-      stageActive: true,
-      stageTileIds: ['agent:b', 'agent:c'],
-      stageSaved: { order: [], trees: {}, soloTileId: 'agent:c' },
-    });
-    expect(currentFocus(canvas)).toMatchObject({ agentId: 'c', surface: 'stage' });
-  });
-
-  it('drops a canvas focus on an agent the project filter took off the board', () => {
-    const canvas = fakeCanvas({ focusedTileId: 'agent:a', isOffBoard: () => true });
-    expect(focusedConversationId(canvas)).toBeNull();
-  });
-
-  it('notes a focused window that is outside the region in view', () => {
-    const canvas = fakeCanvas({
-      focusedTileId: 'agent:a',
-      focusedRegionId: 'region:r',
-      windowName: () => 'Backend',
-    });
-    expect(currentFocus(canvas).why).toContain('outside region Backend');
-    const inside = fakeCanvas({
-      focusedTileId: 'agent:a',
-      focusedRegionId: 'region:r',
-      regionOf: (id: string) => (id === 'agent:a' ? 'region:r' : null),
-      windowName: () => 'Backend',
-    });
-    expect(currentFocus(inside).why).toBe('its window is focused, in region Backend');
+    expect(focusedConversationId(roster)).toBe('a');
   });
 });
 
 describe('other titles', () => {
-  /** A canvas whose agents carry the given spoken names and conversation titles. */
-  function titled(agents: Record<string, { name: string; title: string }>): CanvasStore {
+  /** A roster whose agents carry the given spoken names and conversation titles. */
+  function titled(agents: Record<string, { name: string; title: string }>): AgentRosterStore {
     const entries = Object.entries(agents).map(([id, { title }]) => ({
       ...agent(id, `t-${id}`),
       conversationTitle: title,
     }));
-    return fakeCanvas({
-      agentEntries: entries,
-      visibleAgentEntries: entries,
+    return fakeRoster({
+      entries,
       spokenName: (id: string) => agents[id]?.name ?? id,
     });
   }
-  const titles = (canvas: CanvasStore) =>
-    Object.fromEntries(buildRoster(canvas).map((entry) => [entry.name, entry.title]));
+  const titles = (roster: AgentRosterStore) =>
+    Object.fromEntries(buildRoster(roster).map((entry) => [entry.name, entry.title]));
 
   it('carries the names an agent was renamed from, and the names of agents that left', () => {
-    const canvas = fakeCanvas({
+    const roster = fakeRoster({
       // Atlas was called Backend, and before that Bravo, which another agent is called now.
       formerNamesOf: (id: string) => (id === 'a' ? ['Backend', 'bravo'] : []),
       departedNames: ['Zulu'],
     });
-    const roster = buildRoster(canvas);
-    expect(roster.find((entry) => entry.name === 'Atlas')?.formerly).toEqual(['Backend']);
-    expect(roster.find((entry) => entry.name === 'Bravo')?.formerly).toBeUndefined();
-    expect(roster.departed).toEqual(['Zulu']);
-    expect(buildContext(canvas, [])).toContain('- Atlas (Claude, until just now called "Backend")');
+    const built = buildRoster(roster);
+    expect(built.find((entry) => entry.name === 'Atlas')?.formerly).toEqual(['Backend']);
+    expect(built.find((entry) => entry.name === 'Bravo')?.formerly).toBeUndefined();
+    expect(built.departed).toEqual(['Zulu']);
+    expect(buildContext(roster, [])).toContain('- Atlas (Claude, until just now called "Backend")');
   });
 
   it('offers a title only when saying it could mean no other agent', () => {
-    const canvas = titled({
+    const roster = titled({
       a: { name: 'Kilo 3', title: 'Vesper 3' },
       // Another agent is really called Atlas 3, and "Atlas" alone means that one.
       b: { name: 'Jasper 3', title: 'Atlas' },
@@ -189,7 +158,7 @@ describe('other titles', () => {
       // Lima's title is somebody's name, however it is written.
       d: { name: 'Lima', title: 'kilo-3' },
     });
-    expect(titles(canvas)).toEqual({
+    expect(titles(roster)).toEqual({
       'Kilo 3': 'Vesper 3',
       'Jasper 3': undefined,
       'Atlas 3': undefined,
@@ -198,64 +167,79 @@ describe('other titles', () => {
   });
 
   it('drops a title that two agents share', () => {
-    const canvas = titled({
+    const roster = titled({
       a: { name: 'Bravo', title: 'Vesper' },
       b: { name: 'Cedar', title: 'vesper' },
     });
-    expect(titles(canvas)).toEqual({ Bravo: undefined, Cedar: undefined });
+    expect(titles(roster)).toEqual({ Bravo: undefined, Cedar: undefined });
   });
 
   it('answers to the part of its title before a colon when that names it alone', () => {
-    const canvas = titled({
+    const roster = titled({
       a: { name: 'Sparrow', title: 'LAND: Add social features' },
       b: { name: 'Cedar', title: 'Shop: checkout' },
       c: { name: 'Kilo', title: 'shop: refunds' },
       d: { name: 'Lima', title: 'Cedar: notes' },
     });
-    const byName = Object.fromEntries(buildRoster(canvas).map((entry) => [entry.name, entry]));
-    expect(titleAlias(canvas, canvas.agentEntries[0]!)).toBe('LAND');
+    const byName = Object.fromEntries(buildRoster(roster).map((entry) => [entry.name, entry]));
+    expect(titleAlias(roster, roster.entries[0]!)).toBe('LAND');
     expect(byName.Sparrow?.formerly).toEqual(['LAND']);
     // Shared by two titles, or another agent's name: no alias.
-    expect(titleAlias(canvas, canvas.agentEntries[1]!)).toBeUndefined();
-    expect(titleAlias(canvas, canvas.agentEntries[2]!)).toBeUndefined();
-    expect(titleAlias(canvas, canvas.agentEntries[3]!)).toBeUndefined();
+    expect(titleAlias(roster, roster.entries[1]!)).toBeUndefined();
+    expect(titleAlias(roster, roster.entries[2]!)).toBeUndefined();
+    expect(titleAlias(roster, roster.entries[3]!)).toBeUndefined();
     expect(byName.Cedar?.formerly).toBeUndefined();
   });
 
   it('warns the conductor about names that differ only by number', () => {
-    const canvas = titled({
+    const roster = titled({
       a: { name: 'Atlas', title: '' },
       b: { name: 'Atlas 3', title: '' },
       c: { name: 'Bravo', title: '' },
     });
-    expect(buildContext(canvas, [])).toContain(
+    expect(buildContext(roster, [])).toContain(
       'Names that differ only by number (different agents; ask when the number is unclear): Atlas / Atlas 3'
     );
-    expect(buildContext(fakeCanvas(), [])).not.toContain('differ only by number');
+    expect(buildContext(fakeRoster(), [])).not.toContain('differ only by number');
   });
 });
 
 describe('buildContext', () => {
   it('states the focus, its surface, and the project of the view on screen', () => {
-    const canvas = fakeCanvas({ focusedTileId: 'agent:a' });
-    const onCanvas = buildContext(canvas, []);
-    expect(onCanvas).toContain('Focused agent: Atlas (canvas: its window is focused)');
-    expect(onCanvas).toContain('- Atlas (Claude, focused)');
-    expect(onCanvas).toContain('Canvas view: the whole board.');
+    const roster = fakeRoster();
+    const nowhere = buildContext(roster, []);
+    expect(nowhere).toContain('Focused agent: none (none view: no agent is in front)');
+    expect(nowhere).not.toMatch(/roster|desk|region/i);
 
     show(taskView('t2', 'b'));
-    const inTaskView = buildContext(canvas, []);
+    const inTaskView = buildContext(roster, []);
     expect(inTaskView).toContain('Focused agent: Bravo (task view: its chat is the active tab)');
     expect(inTaskView).toContain('- Bravo (Claude, focused)');
     expect(inTaskView).not.toContain('- Atlas (Claude, focused)');
     expect(inTaskView).toContain("website (the focused agent's project)");
-    expect(inTaskView).toContain('Canvas view (not on screen now): the whole board.');
+    expect(inTaskView).not.toMatch(/roster|desk|region/i);
 
     show(taskView('t2', null));
-    const onFile = buildContext(canvas, []);
+    const onFile = buildContext(roster, []);
     expect(onFile).toContain('Focused agent: none (task view:');
     expect(onFile).toContain('Bravo, Cedar');
     expect(onFile).toContain('website (its view is on screen)');
+  });
+
+  it("lists each task's app browser tabs, and who may use them", () => {
+    tabs.byTask.set('t2', [
+      { browserId: 'b1', isolated: true, control: 'agents' },
+      { browserId: 'b2', isolated: false, control: 'user' },
+    ]);
+    tabs.urls.set('b1', 'http://localhost:3000/');
+    const context = buildContext(fakeRoster(), []);
+    expect(context).toContain('App browsers (tabs in their task views):');
+    expect(context).toContain(
+      '- task "task t2" (Bravo, Cedar): http://localhost:3000/; agents may use it'
+    );
+    expect(context).toContain('- task "task t2" (Bravo, Cedar): about:blank; user only');
+    tabs.byTask.clear();
+    expect(buildContext(fakeRoster(), [])).not.toContain('App browsers');
   });
 });
 
@@ -267,10 +251,10 @@ describe('a working agent waiting on subagents', () => {
   });
 
   it('reads that way in the per-turn context', () => {
-    const canvas = fakeCanvas();
-    expect(agentFact(canvas, { ...agent('a', 't1'), backgroundAgents: 6 }).status).toBe(
+    const roster = fakeRoster();
+    expect(agentFact(roster, { ...agent('a', 't1'), backgroundAgents: 6 }).status).toBe(
       'working, waiting on 6 sub-agents'
     );
-    expect(agentFact(canvas, agent('b', 't2')).status).toBe('working');
+    expect(agentFact(roster, agent('b', 't2')).status).toBe('working');
   });
 });

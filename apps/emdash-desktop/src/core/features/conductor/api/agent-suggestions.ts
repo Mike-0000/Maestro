@@ -49,7 +49,7 @@ function rank(query: string, provider: SuggestableProvider): number | null {
 }
 
 /**
- * "Open Claude agent on the canvas" suggestions for what the user has typed so far. Partial names
+ * "Start a Claude agent" suggestions for what the user has typed so far. Partial names
  * match ("cl" offers Claude and Cline), and so do abbreviations ("omp" offers Oh My Pi).
  */
 export function suggestAgents(
@@ -68,6 +68,6 @@ export function suggestAgents(
     .slice(0, MAX_SUGGESTIONS)
     .map(({ provider }) => ({
       providerId: provider.id,
-      label: `Open ${provider.label} agent on the canvas`,
+      label: `Start ${/^[aeiou]/i.test(provider.label) ? 'an' : 'a'} ${provider.label} agent`,
     }));
 }

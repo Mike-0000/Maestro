@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type {
-  AgentTileEntry,
-  CanvasStore,
-} from '@core/features/canvas/api/browser/stores/canvas-store';
+  AgentEntry,
+  AgentRosterStore,
+} from '@core/features/agent-roster/api/browser/stores/agent-roster-store';
 import { deliverPromptWhenReady } from './deferred-prompt';
 import { DeliveryHeldError } from './delivery-lane';
 
@@ -30,9 +30,12 @@ vi.mock('@core/primitives/logging/browser/logger', () => ({
   log: { warn: vi.fn(), error: vi.fn(), info: vi.fn(), debug: vi.fn() },
 }));
 
-function canvasWith(entry: Partial<AgentTileEntry> | null): CanvasStore {
+function rosterWith(entry: Partial<AgentEntry> | null): AgentRosterStore {
   const entries = entry ? [{ conversationId: 'conv-1', type: 'pty', ...entry }] : [];
-  return { agentEntries: entries, visibleAgentEntries: entries } as unknown as CanvasStore;
+  return {
+    entries,
+    entry: (id: string) => entries.find((e) => e.conversationId === id),
+  } as unknown as AgentRosterStore;
 }
 
 beforeEach(() => {
@@ -43,7 +46,7 @@ afterEach(() => vi.useRealTimers());
 
 describe('deliverPromptWhenReady', () => {
   it('types the prompt once the session is listed as running', async () => {
-    const delivery = deliverPromptWhenReady(canvasWith({ sessionActive: true }), 'conv-1', 'go');
+    const delivery = deliverPromptWhenReady(rosterWith({ sessionActive: true }), 'conv-1', 'go');
     await vi.advanceTimersByTimeAsync(4_000);
     expect(await delivery).toBe(true);
     expect(mocks.sendToAgent).toHaveBeenCalledOnce();
@@ -52,7 +55,7 @@ describe('deliverPromptWhenReady', () => {
 
   it('asks the host before giving up on a session the list never showed', async () => {
     mocks.sendToLiveSession.mockResolvedValueOnce(true);
-    const delivery = deliverPromptWhenReady(canvasWith({ sessionActive: false }), 'conv-1', 'go');
+    const delivery = deliverPromptWhenReady(rosterWith({ sessionActive: false }), 'conv-1', 'go');
     await vi.advanceTimersByTimeAsync(121_000);
     expect(await delivery).toBe(true);
     expect(mocks.sendToAgent).not.toHaveBeenCalled();
@@ -65,13 +68,13 @@ describe('deliverPromptWhenReady', () => {
   });
 
   it('reports failure when the host has no session either', async () => {
-    const delivery = deliverPromptWhenReady(canvasWith({ sessionActive: false }), 'conv-1', 'go');
+    const delivery = deliverPromptWhenReady(rosterWith({ sessionActive: false }), 'conv-1', 'go');
     await vi.advanceTimersByTimeAsync(121_000);
     expect(await delivery).toBe(false);
   });
 
-  it('reports failure for an agent that left the canvas', async () => {
-    const delivery = deliverPromptWhenReady(canvasWith(null), 'conv-1', 'go');
+  it('reports failure for an agent that left the roster', async () => {
+    const delivery = deliverPromptWhenReady(rosterWith(null), 'conv-1', 'go');
     await vi.advanceTimersByTimeAsync(121_000);
     expect(await delivery).toBe(false);
     expect(mocks.sendToLiveSession).not.toHaveBeenCalled();
@@ -80,7 +83,7 @@ describe('deliverPromptWhenReady', () => {
   it('passes on a paste Codex did not take, so the prompt is not sent twice', async () => {
     const notStarted = new mocks.CodexNotStartedError("Pasted into echo, but Codex didn't start");
     mocks.sendToAgent.mockRejectedValueOnce(notStarted);
-    const delivery = deliverPromptWhenReady(canvasWith({ sessionActive: true }), 'conv-1', 'go');
+    const delivery = deliverPromptWhenReady(rosterWith({ sessionActive: true }), 'conv-1', 'go');
     const failed = expect(delivery).rejects.toBe(notStarted);
     await vi.advanceTimersByTimeAsync(4_000);
     await failed;
@@ -90,7 +93,7 @@ describe('deliverPromptWhenReady', () => {
   it('passes on a prompt held too long for the developer typing there', async () => {
     const held = new DeliveryHeldError('unsent-text', 'echo');
     mocks.sendToLiveSession.mockRejectedValueOnce(held);
-    const delivery = deliverPromptWhenReady(canvasWith({ sessionActive: false }), 'conv-1', 'go');
+    const delivery = deliverPromptWhenReady(rosterWith({ sessionActive: false }), 'conv-1', 'go');
     const failed = expect(delivery).rejects.toBe(held);
     await vi.advanceTimersByTimeAsync(121_000);
     await failed;
@@ -98,7 +101,7 @@ describe('deliverPromptWhenReady', () => {
 
   it('still resolves false on any other failure', async () => {
     mocks.sendToAgent.mockRejectedValueOnce(new Error('The agent did not accept input (gone).'));
-    const delivery = deliverPromptWhenReady(canvasWith({ sessionActive: true }), 'conv-1', 'go');
+    const delivery = deliverPromptWhenReady(rosterWith({ sessionActive: true }), 'conv-1', 'go');
     await vi.advanceTimersByTimeAsync(4_000);
     expect(await delivery).toBe(false);
   });
@@ -106,7 +109,7 @@ describe('deliverPromptWhenReady', () => {
   it('passes on a prompt left unsent because the developer was typing there', async () => {
     const left = new mocks.DeliveryLeftUnsentError("Left in echo's input");
     mocks.sendToAgent.mockRejectedValueOnce(left);
-    const delivery = deliverPromptWhenReady(canvasWith({ sessionActive: true }), 'conv-1', 'go');
+    const delivery = deliverPromptWhenReady(rosterWith({ sessionActive: true }), 'conv-1', 'go');
     const failed = expect(delivery).rejects.toBe(left);
     await vi.advanceTimersByTimeAsync(4_000);
     await failed;

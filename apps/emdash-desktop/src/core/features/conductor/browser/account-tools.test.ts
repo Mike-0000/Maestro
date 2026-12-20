@@ -1,8 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type {
-  AgentTileEntry,
-  CanvasStore,
-} from '@core/features/canvas/api/browser/stores/canvas-store';
+  AgentEntry,
+  AgentRosterStore,
+} from '@core/features/agent-roster/api/browser/stores/agent-roster-store';
 import { DEFAULT_CONDUCTOR_SETTINGS, type ConductorStatus } from '../api/contract';
 import { ConductorStore, type ConductorVoicePort } from './conductor-store';
 import type * as Roster from './roster';
@@ -32,8 +32,8 @@ vi.mock('../api/browser/client', () => ({
     getStatus: vi.fn(),
   }),
 }));
-vi.mock('@core/features/canvas/contributions/browser/app-stores', () => ({
-  getCanvasBrowserHost: vi.fn(),
+vi.mock('@core/features/browser/contributions/browser/app-stores', () => ({
+  getTaskAppBrowsers: vi.fn(),
 }));
 vi.mock('@core/features/browser/api/browser/client', () => ({ getBrowserClient: vi.fn() }));
 vi.mock('@core/features/agents/api/browser/client', () => ({ getAgentsClient: vi.fn() }));
@@ -76,24 +76,23 @@ vi.mock('./spawn', () => ({
   spawnAgentTask: mocks.spawnAgentTask,
   startAgentSession: vi.fn(async () => false),
 }));
-vi.mock('./focus-spawned-agent', () => ({ focusSpawnedAgent: vi.fn(() => () => {}) }));
 vi.mock('./roster', async (importOriginal) => ({
   ...(await importOriginal<typeof Roster>()),
   installedProviders: vi.fn(async () => []),
   currentProject: vi.fn(() => null),
-  buildContext: vi.fn(() => '(canvas)'),
+  buildContext: vi.fn(() => '(context)'),
 }));
 
 const team = { id: 'c1', label: 'Team' };
 const work = { id: 'a1', label: 'Work' };
 
 function setup() {
-  const canvas = {
-    agentEntries: [],
-    visibleAgentEntries: [],
+  const roster = {
+    entries: [],
+    entry: () => undefined,
     claimSpokenName: () => 'Atlas',
     releaseSpokenName: vi.fn(),
-  } as unknown as CanvasStore;
+  } as unknown as AgentRosterStore;
   const voice = {
     muted: false,
     say: vi.fn(),
@@ -103,7 +102,7 @@ function setup() {
     setTraceHandler: vi.fn(),
     setVocabularyProvider: vi.fn(),
   } as ConductorVoicePort;
-  const store = new ConductorStore(canvas, voice);
+  const store = new ConductorStore(roster, voice);
   store.status = {
     configured: true,
     jevReady: false,
@@ -115,14 +114,14 @@ function setup() {
 }
 
 /** A store whose roster resolves every name to this agent. */
-function withAgent(store: ConductorStore, entry: Partial<AgentTileEntry>) {
+function withAgent(store: ConductorStore, entry: Partial<AgentEntry>) {
   const agent = {
     conversationId: 'conv-9',
     taskId: 'task-9',
     providerId: 'codex',
     status: 'idle',
     ...entry,
-  } as AgentTileEntry;
+  } as AgentEntry;
   store['resolveEntry'] = vi.fn(() => ({ entry: agent }));
   store['nameOf'] = vi.fn(() => 'Atlas');
   return agent;
@@ -230,7 +229,7 @@ describe('spawn_agent on an account', () => {
 describe('move_agent_account', () => {
   it('moves a codex agent to a ChatGPT account through its task port', async () => {
     const { store, requestPending } = setup();
-    withAgent(store, { providerId: 'codex', status: 'working' } as Partial<AgentTileEntry>);
+    withAgent(store, { providerId: 'codex', status: 'working' } as Partial<AgentEntry>);
     const outcome = await store['executeTool']('move_agent_account', {
       agent: 'Atlas',
       account: 'Team',
@@ -249,7 +248,7 @@ describe('move_agent_account', () => {
 
   it('moves an oh-my-pi agent to another ChatGPT account through its task port', async () => {
     const { store, requestPending } = setup();
-    withAgent(store, { providerId: 'oh-my-pi' } as Partial<AgentTileEntry>);
+    withAgent(store, { providerId: 'oh-my-pi' } as Partial<AgentEntry>);
     await store['executeTool']('move_agent_account', { agent: 'Atlas', account: 'Plus' });
     expect(requestPending.mock.calls[0]![0]).toBe('Move Atlas to the Plus ChatGPT account');
     expect(mocks.restart).toHaveBeenCalledWith('conv-9', { account: 'Plus' }, expect.any(Function));
@@ -257,7 +256,7 @@ describe('move_agent_account', () => {
 
   it('still takes claude_account for a Claude agent', async () => {
     const { store, requestPending } = setup();
-    withAgent(store, { providerId: 'claude' } as Partial<AgentTileEntry>);
+    withAgent(store, { providerId: 'claude' } as Partial<AgentEntry>);
     await store['executeTool']('move_agent_account', { agent: 'Atlas', claude_account: 'Work' });
     expect(requestPending.mock.calls[0]![0]).toBe('Move Atlas to the Work Claude account');
     expect(mocks.restart).toHaveBeenCalledWith('conv-9', { account: 'Work' }, expect.any(Function));
@@ -267,7 +266,7 @@ describe('move_agent_account', () => {
     // The voice tool moves through the same restartChatAgent as the chat conductor, which
     // refuses the account (see session-control.test.ts); the refusal reaches the model as is.
     const { store } = setup();
-    withAgent(store, { providerId: 'claude' } as Partial<AgentTileEntry>);
+    withAgent(store, { providerId: 'claude' } as Partial<AgentEntry>);
     const refusal =
       'Work 2 is at 99% of its weekly limit (resets in 17 hr): pick another account or ask the developer. Nothing was changed.';
     mocks.restart.mockRejectedValueOnce(new Error(refusal));
@@ -280,7 +279,7 @@ describe('move_agent_account', () => {
 
   it('passes despite_limit on to the move (left out otherwise, as above)', async () => {
     const { store } = setup();
-    withAgent(store, { providerId: 'claude' } as Partial<AgentTileEntry>);
+    withAgent(store, { providerId: 'claude' } as Partial<AgentEntry>);
     await store['executeTool']('move_agent_account', {
       agent: 'Atlas',
       account: 'Work 2',
@@ -297,7 +296,7 @@ describe('move_agent_account', () => {
 describe('agent_diagnostics', () => {
   it("diagnoses the agent from its conversation's provider, accounts and session", async () => {
     const { store } = setup();
-    withAgent(store, { providerId: 'codex' } as Partial<AgentTileEntry>);
+    withAgent(store, { providerId: 'codex' } as Partial<AgentEntry>);
     mocks.conversations.set('conv-9', {
       data: { codexAccountId: 'c1', sessionId: 'thread-9', model: 'gpt-5.5-codex' },
     });
@@ -318,7 +317,7 @@ describe('agent_diagnostics', () => {
 
   it("passes an oh-my-pi agent's preferred account to the diagnostics", async () => {
     const { store } = setup();
-    withAgent(store, { providerId: 'oh-my-pi' } as Partial<AgentTileEntry>);
+    withAgent(store, { providerId: 'oh-my-pi' } as Partial<AgentEntry>);
     mocks.conversations.set('conv-9', { data: { ompAccountId: 'f'.repeat(64) } });
     await store['executeTool']('agent_diagnostics', { agent: 'Atlas' });
     expect(mocks.describeConversationDiagnostics).toHaveBeenCalledWith(

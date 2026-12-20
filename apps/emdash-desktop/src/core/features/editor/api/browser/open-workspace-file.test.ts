@@ -3,19 +3,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ViewOnScreen } from '@core/features/markdown-viewer/api/placement';
 
 const mocks = vi.hoisted(() => ({
-  view: { kind: 'canvas' } as ViewOnScreen,
+  view: { kind: 'other' } as ViewOnScreen,
   navigate: vi.fn(),
-  openDoc: vi.fn(),
-  isDocOnScreen: vi.fn(),
   openFileInTaskEditor: vi.fn(),
   composition: {} as unknown,
   handle: { current: null as unknown },
   whenPaneLayoutRestored: vi.fn(),
 }));
 
-vi.mock('@core/features/canvas/contributions/browser/app-stores', () => ({
-  getCanvasStore: () => ({ openDoc: mocks.openDoc, isDocOnScreen: mocks.isDocOnScreen }),
-}));
 vi.mock('@core/features/markdown-viewer/api/browser/open-markdown-doc', () => ({
   viewOnScreen: () => mocks.view,
 }));
@@ -52,10 +47,8 @@ function composition() {
 
 beforeEach(() => {
   vi.clearAllMocks();
-  mocks.view = { kind: 'canvas' };
+  mocks.view = { kind: 'other' };
   mocks.handle = observable({ current: composition() as unknown }, { current: observable.ref });
-  mocks.openDoc.mockReturnValue('doc:1');
-  mocks.isDocOnScreen.mockReturnValue(true);
   mocks.openFileInTaskEditor.mockResolvedValue(true);
   // Navigating puts the task's view on screen, as the app does.
   mocks.navigate.mockImplementation((ref: { params: { projectId: string; taskId: string } }) => {
@@ -67,36 +60,8 @@ beforeEach(() => {
 afterEach(() => vi.useRealTimers());
 
 describe('openWorkspaceFile', () => {
-  it('opens an editor window beside the agent, at the line, while the canvas is on screen', async () => {
-    const result = await openWorkspaceFile(file, { conversationId: 'c1', line: 3 });
-
-    expect(mocks.openDoc).toHaveBeenCalledWith({
-      ...file,
-      title: '.env.local',
-      kind: 'file',
-      conversationId: 'c1',
-      line: 3,
-    });
-    expect(result).toEqual({ placement: { surface: 'canvas' }, opened: true });
-    expect(mocks.navigate).not.toHaveBeenCalled();
-    expect(mocks.openFileInTaskEditor).not.toHaveBeenCalled();
-  });
-
-  it("titles the canvas window with the real file name, not the request's title", async () => {
-    await openWorkspaceFile({ ...file, path: '/repo/.git/hooks/pre-commit' });
-    expect(mocks.openDoc).toHaveBeenCalledWith(
-      expect.objectContaining({ path: '/repo/.git/hooks/pre-commit', title: 'pre-commit' })
-    );
-  });
-
-  it('reports a canvas window that is not on screen as not opened', async () => {
-    mocks.isDocOnScreen.mockReturnValue(false);
-    expect((await openWorkspaceFile(file)).opened).toBe(false);
-  });
-
-  it("falls back to the file's task view when its task has no place on the canvas", async () => {
-    mocks.openDoc.mockReturnValue(null);
-    const result = await openWorkspaceFile(file, { line: 2 });
+  it("goes to the file's task view, at the line, from a view that holds no agent windows", async () => {
+    const result = await openWorkspaceFile(file, { conversationId: 'c1', line: 2, reveal: false });
 
     expect(mocks.navigate).toHaveBeenCalledWith({
       viewId: 'task',
@@ -117,16 +82,36 @@ describe('openWorkspaceFile', () => {
     const result = await openWorkspaceFile(file);
 
     expect(mocks.navigate).not.toHaveBeenCalled();
-    expect(mocks.openDoc).not.toHaveBeenCalled();
     expect(mocks.openFileInTaskEditor).toHaveBeenCalledWith('p1', 't1', '/repo/.env.local', {
       target: 'right',
     });
     expect(result.opened).toBe(true);
   });
 
-  it("goes to the file's own task when another task is on screen", async () => {
+  it('leaves a file an agent presents in its own task view while another task is on screen', async () => {
     mocks.view = { kind: 'task', projectId: 'p1', taskId: 't9' };
-    const result = await openWorkspaceFile(file);
+    const result = await openWorkspaceFile(file, { reveal: false });
+
+    expect(mocks.navigate).not.toHaveBeenCalled();
+    expect(mocks.openFileInTaskEditor).toHaveBeenCalledWith('p1', 't1', '/repo/.env.local', {
+      target: 'right',
+    });
+    // Opened in its own task's view, though that view is not on screen.
+    expect(result).toEqual({
+      placement: {
+        surface: 'task',
+        projectId: 'p1',
+        taskId: 't1',
+        navigate: false,
+        elsewhere: true,
+      },
+      opened: true,
+    });
+  });
+
+  it("takes the developer to the file's own task when they asked for it", async () => {
+    mocks.view = { kind: 'task', projectId: 'p1', taskId: 't9' };
+    const result = await openWorkspaceFile(file, { reveal: true });
 
     expect(mocks.navigate).toHaveBeenCalledWith({
       viewId: 'task',
@@ -194,7 +179,7 @@ describe('openWorkspaceFile', () => {
   it('reports not opened when the developer left the task view while it opened', async () => {
     mocks.view = { kind: 'other' };
     mocks.openFileInTaskEditor.mockImplementation(async () => {
-      mocks.view = { kind: 'canvas' };
+      mocks.view = { kind: 'task', projectId: 'p2', taskId: 't5' };
       return true;
     });
     const result = await openWorkspaceFile(file);

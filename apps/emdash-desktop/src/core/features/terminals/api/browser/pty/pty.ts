@@ -12,7 +12,6 @@ import { cssColorToHex, cssVar } from '@core/primitives/styling/browser/cssVars'
 import { disposeTerminalOutput } from '../../../../../../shared/browser/terminal-output';
 import { decodeOsc52ClipboardData } from '../../../browser/pty/pty-clipboard';
 import { ensureXtermHost } from '../../../browser/pty/xterm-host';
-import { attachWebglRenderer } from './canvas-webgl';
 import { PtySizeSync, type PtyGrid } from './pty-size-sync';
 import { installTerminalQueryGuard } from './terminal-query-guard';
 import { getCellMetrics } from './xterm-cell-metrics';
@@ -41,11 +40,6 @@ export interface SessionTheme {
 
 export type FrontendPtyConnector = {
   connect(terminal: Terminal): Promise<() => void> | (() => void);
-  /**
-   * Streams the session's output into another, read-only terminal: the retained output first,
-   * then live. Independent of `connect`; several mirrors may be open at once.
-   */
-  mirror?(terminal: Terminal): Promise<() => void> | (() => void);
   sendInput?(data: string): void;
   resize?(cols: number, rows: number): void;
 };
@@ -150,8 +144,6 @@ export class FrontendPty {
   readonly ownedContainer: HTMLDivElement;
   private theme?: SessionTheme;
   private offData: (() => void) | null = null;
-  private webglRefCount = 0;
-  private detachWebgl: (() => void) | null = null;
   /** Who sizes this PTY among the host's viewers; see `PtySizeSync`. */
   private readonly sizeSync: PtySizeSync;
   private readonly queryGuard: { dispose(): void };
@@ -199,9 +191,8 @@ export class FrontendPty {
       theme: buildTheme(theme),
     });
 
-    // Keep xterm on its DOM renderer by default: CanvasAddon repaints the full
-    // canvas on resize, which makes panel/sidebar transitions visibly flicker.
-    // Canvas live tiles opt into WebGL via enableWebgl().
+    // Keep xterm on its DOM renderer: a canvas or WebGL renderer repaints the full
+    // surface on resize, which makes panel/sidebar transitions visibly flicker.
 
     const webLinksAddon = new WebLinksAddon((event, uri) => {
       if (!isPrimaryMouseButton(event)) return;
@@ -298,16 +289,6 @@ export class FrontendPty {
     this.offData?.();
     this.offData = null;
     this.offData = await this.connector.connect(this.terminal);
-  }
-
-  /** True when the session's output can be streamed into a second terminal. */
-  get canMirror(): boolean {
-    return this.connector.mirror !== undefined;
-  }
-
-  /** Streams this session's output into `terminal` (see `mountTerminalMirror`). */
-  async connectMirror(terminal: Terminal): Promise<() => void> {
-    return (await this.connector.mirror?.(terminal)) ?? (() => {});
   }
 
   sendInput(data: string): void {
@@ -431,23 +412,6 @@ export class FrontendPty {
   }
 
   /**
-   * Opt-in WebGL renderer for canvas live tiles. Task-view terminals stay on
-   * the DOM renderer. Ref-counted so a shared FrontendPty can be shown in both.
-   */
-  enableWebgl(): () => void {
-    this.webglRefCount += 1;
-    if (this.webglRefCount === 1 && !this.detachWebgl) {
-      this.detachWebgl = attachWebglRenderer(this.terminal);
-    }
-    return () => {
-      this.webglRefCount = Math.max(0, this.webglRefCount - 1);
-      if (this.webglRefCount > 0) return;
-      this.detachWebgl?.();
-      this.detachWebgl = null;
-    };
-  }
-
-  /**
    * Append ownedContainer to a visible mount target.
    * If targetDims are provided the terminal is resized BEFORE the appendChild
    * to eliminate the flash caused by a post-mount resize.
@@ -505,9 +469,6 @@ export class FrontendPty {
     FrontendPty.bySession.delete(this.sessionId);
     this.offData?.();
     this.offData = null;
-    this.detachWebgl?.();
-    this.detachWebgl = null;
-    this.webglRefCount = 0;
     this.sizeSync.dispose();
     this.queryGuard.dispose();
     disposeTerminalOutput(this.terminal);

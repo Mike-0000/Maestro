@@ -1,10 +1,14 @@
-# Voice-driven agent canvas for Windows, built on emdash
+# Voice-driven agent conductor for Windows, built on emdash
 
 Working name: **Chorus** (placeholder; don't ship with "CNVS" or "emdash" branding).
 Base: fork of `generalaction/emdash` @ `95838289` (2026-09-24), Apache-2.0.
 Plan version: v4 (revision log and self-scores at the end). Implementation status: §11.
-Next: voice-controlled canvas organization (regions, full-screen stages, layout undo) is planned
-in [canvas-organization.md](canvas-organization.md).
+
+> **The canvas was removed (2026-12).** The original plan below (§1 to §10, kept as written) put
+> every agent on an infinite canvas (§5.1). That surface, with its regions, desks, stages, tiles,
+> sticky notes and canvas-only conductor tools, is gone: each agent lives in its own task view,
+> and `show_markdown`, `open_file`, media review and the app browser open there. See §11 for what
+> exists now and [app-browser-security.md](app-browser-security.md) for the app browser.
 
 ---
 
@@ -107,7 +111,7 @@ Principles:
 
 ## 5. Workstreams in detail
 
-### 5.1 Canvas slice (`src/core/features/canvas/`)
+### 5.1 Canvas slice (`src/core/features/canvas/`) (historical; removed 2026-12)
 
 **Library: `@xyflow/react` (React Flow, MIT).** Rejected: tldraw (production use needs a paid license key; its whiteboard model fights DOM-heavy nodes) and a custom canvas (weeks spent rebuilding selection, minimap and viewport math).
 
@@ -323,7 +327,7 @@ and TypeSafe APIs.
 | Area | What exists | Verified by |
 |------|-------------|-------------|
 | Fork/rebrand | App id `dev.chorus.app`, name, userData dir, generated Chorus icons, UI strings, NOTICE, updater and signing disabled | packaged `Chorus.exe`; `smoke` step |
-| Canvas | Board of every agent across projects; live xterm at zoom 1, throttled preview, glyph LOD, live-tile budget; notes (drop on an agent to send); task frames with diff stats, "Review changes", and group drag; minimap; project filter; hide/show; spoken-name rename; resume; open-on-launch; Shift+Esc back to canvas; palette commands and `Ctrl+Shift+A` / `Ctrl+Shift+J` | `canvas`, `frames`, `note-drop`, `commands` steps |
+| Agents | Every agent in its own task view (the canvas was removed in 2026-12); spoken names (`agents.names` memento, kept by the agent roster); attention queue and "Jump to Next Agent Needing You" (`Ctrl+Shift+J`); files, docs, media reviews and app browsers open as tabs in the agent's own task view | `commands`, `create-task` steps |
 | Voice | AudioWorklet capture; OpenAI / Deepgram (keyterm, live streaming partials) / local whisper.cpp / OpenRouter audio model; vocabulary biasing; Right-Ctrl hold-to-talk, Shift dictation, global toggle, click-to-talk; hands-free with speech onset, pre-roll, and a wake phrase; TTS with barge-in; first-run voice setup | `voice`, `voice-e2e`, `voice-handsfree` (fake mic bursts) |
 | Conductor | Grammar fast path (**200-utterance routing eval: 200/200**); Jev routing, triage, and plan review; Claude (Anthropic API or OpenRouter) tool loop with 12 tools; cancel window / explicit confirmation; plans with overlap/cycle/provider validation, Jev sizes and cost estimate, approval, `sequential_after`, conflict radar; project context pack in plan mode; archive tool; auto-resume on send; audit log + history; token budget | unit tests (mock APIs); `conductor`, `jev-routing` steps |
 | Providers | One-switch "Use OpenRouter for everything" (conductor, STT, and Jev via OpenRouter's System One API); TypeSafe direct optional | unit tests; `jev-routing` step with only an OpenRouter key |
@@ -332,7 +336,7 @@ and TypeSafe APIs.
 
 ### Deviations from the plan (and why)
 
-- **No new Drizzle tables.** Canvas state is an app memento (`canvas.board`, v2); conductor and
+- **No new Drizzle tables.** Spoken names are an app memento (`agents.names`); conductor and
   voice settings, usage, and the turn log are JSON(L) files under `userData/chorus`. Avoids
   migration collisions with a fast-moving upstream.
 - **Conductor tools execute in the renderer** through the existing stores; keys, model calls, STT,
@@ -342,17 +346,16 @@ and TypeSafe APIs.
   provider (default `anthropic/claude-opus-5`).
 - **Jev (TypeSafe System One)** was added for the fast typed decisions the plan assigned to
   regexes or to Claude: routing, permission risk, attention urgency, plan review and sizing.
-- **Plans render in the HUD**, not as canvas nodes; **task frames** combine the planned GroupTile
-  and DiffTile (diff review opens the existing Changes panel).
-- **Esc stays with the agent** (it interrupts TUIs); Shift+Esc returns focus to the canvas.
-  Attention cycling is `Ctrl+Shift+J` because `Ctrl+Tab` belongs to tabs.
+- **Plans render in the HUD**; diff review opens the existing Changes panel.
+- **Esc stays with the agent** (it interrupts TUIs). Attention cycling is `Ctrl+Shift+J`
+  because `Ctrl+Tab` belongs to tabs.
 - **The built-in worktree root is unchanged** (changing it touches 11 upstream tests); Windows
   users get a one-click switch to `~\chorus\wt` instead.
 
 ### Needs a decision before building
 
 - **Agents that survive quitting** need a detached PTY-host process (P5 in §7): a large change in
-  the high-risk PTY area. Today agents stop on quit and resume from the canvas.
+  the high-risk PTY area. Today agents stop on quit and resume from their tasks.
 - **Signed installer** needs a code-signing certificate (e.g. Azure Trusted Signing account).
 
 ### Not measured yet

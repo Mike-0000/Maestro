@@ -17,7 +17,6 @@ model that can read, message, start, and plan across your agents.
 | Click to talk | The mic button in the floating HUD, then **Send** (or click the mic again) |
 | Cancel while listening | **Esc**, or the × next to **Send** |
 | Type instead of talking | The keyboard button in the HUD |
-| Open the canvas | **Ctrl + Shift + A** |
 | Jump to the agent that has waited longest | **Ctrl + Shift + J** |
 
 Pausing never ends a recording: it runs until you release the hold key, press the toggle shortcut
@@ -83,52 +82,42 @@ With [remote access](../../agents/architecture/remote-access.md) on, the web app
 voice mode: hold the mic to talk, tap to toggle, or type. Your words are transcribed by this
 computer's speech-to-text engine and handled by the same conductor, so every command below
 works, including the countdowns and confirmations. Replies are shown and spoken on the phone,
-not on this computer. Commands that move windows act on this computer's canvas.
+not on this computer. Commands that open an agent's task view act on this computer's screen.
 
 ## Built-in commands (instant, no API key needed)
 
-- "Focus Claude 2" / "go to Codex 1" / "show me the codex one"
-- "Show all" / "zoom out"
-- "Next" / "who needs me" (jumps to the agent that has waited longest)
+- "Focus Claude 2" / "go to Codex 1" / "show me the codex one" (opens that agent's chat in its
+  task view)
+- "Next" / "who needs me" (opens the task view of the agent that has waited longest)
 - "Tell Claude 1 to run the tests" / "Codex 2, fix the lint errors"
 - "Stop Claude 1" (interrupts)
 - "What is Codex 1 doing" (reads its last line)
 - "Send it" (presses Enter in the focused agent, after dictation)
-- "Take a note: …"
 - "Mute" / "unmute"
 - "Yes" / "no" (confirm or cancel the pending action or plan; "stop", "wait", "hold on", and
   "scratch that" also cancel)
 - "Help" / "what can I say"
 
-### Windows and agents
+### Agents
 
 | Say | What happens |
 | --- | --- |
-| "Close" / "close this" / "hide it" | Closes the focused window (or cancels a pending action) |
-| "Close Atlas" / "dismiss the Bravo window" / "get rid of Bravo" | Closes that agent's window |
-| "Close all" / "close the others" / "close the finished ones" | Closes several windows (countdown first) |
-| "Reopen" / "bring it back" | Reopens what you closed last ("undo" does too; see below) |
-| "Reopen Atlas" / "bring Atlas back" / "go to Atlas" | Reopens that agent's window and focuses it |
-| "Reopen all" / "show hidden windows" | Reopens every closed window |
 | "Allow Atlas" / "deny Bravo" | Answers that agent's permission prompt (confirm first) |
 | "Shut down Atlas" / "kill Atlas" | Ends the agent's session; the conversation is kept (confirm first) |
 | "Archive Atlas" | Archives the agent's task (confirm first) |
 
-**Close only hides the window:** the agent keeps running and stays addressable by name, and the
-canvas's "show hidden" button or "reopen" brings it back. Stopping the current step is "stop
-Atlas" / "interrupt Atlas"; ending the session is "shut down"; archiving is separate again.
-"Delete Atlas" asks which of close or archive you meant. Polite lead-ins work ("can you close
-Atlas", "please close Bravo"), and a name the grammar cannot place goes to the conductor rather
-than closing the wrong window.
+Stopping the current step is "stop Atlas" / "interrupt Atlas"; ending the session is "shut down";
+archiving is separate again. Polite lead-ins work ("can you stop Atlas", "please archive Bravo"),
+and a name the grammar cannot place goes to the conductor rather than reaching the wrong agent.
 
-Agent names are the spoken names on each tile ("Atlas", "Bravo", or "Claude 1"). Double-click a
-name to rename it. Common mishearings ("clod two", "codecs", "at less", "brave oh") are corrected
+Agent names are the agents' spoken names ("Atlas", "Bravo", or "Claude 1"); "rename Atlas to
+Backend" changes one. Common mishearings ("clod two", "codecs", "at less", "brave oh") are corrected
 automatically; a close-but-ambiguous name gets a "which one?" instead of a guess. "Atlas's
-window" and "the Bravo terminal" work too.
+chat" and "the Bravo terminal" work too.
 
 How a name finds its agent:
 
-- An agent's own name always wins, whether its window is open or closed. "Atlas 3" is the agent
+- An agent's own name always wins. "Atlas 3" is the agent
   called Atlas 3, never an agent that only has those words in its title or task.
 - The number is part of the name. "Atlas 3" is never Atlas or Atlas 2: if no agent has the name
   (it was archived, or the number was misheard), nothing is sent and the conductor asks which
@@ -141,7 +130,7 @@ How a name finds its agent:
 - When you talk to one agent, nothing reaches the one beside it: with "tell Atlas 3 ...", "send
   that to Atlas 3", or "what's Atlas 3 doing", an action headed for Atlas is refused, and the
   other way round. A name you only mention ("rebase onto Atlas 3's branch") changes nothing.
-- An agent has one name everywhere. When the canvas names or renames an agent, the
+- An agent has one name everywhere. When Maestro names or renames an agent, the
   conversation's title in the task view becomes that name, unless someone wrote the title
   themselves. A written title works as a second name when it is that agent's alone. A title
   from before is only replaced when it would send you to a different agent.
@@ -158,93 +147,12 @@ How a name finds its agent:
   name whose word no other agent uses: Atlas 3 becomes Atlas. It shows what it will rename
   with the usual countdown. Names never change by themselves.
 
-Sending text, interrupting, or closing several windows shows a 1.5-second countdown in the HUD;
+Sending text or interrupting shows a 1.5-second countdown in the HUD;
 press **Esc** or say "no" to cancel. Answering a permission prompt, shutting down, and archiving
 always need an explicit "yes" (or **Enter**). Enter only confirms when it is pressed outside a
 terminal or text field, and not in the instant the action appears, so typing into an agent never
 approves something by accident. For the same reason, Chorus refuses to type a message into a
 terminal agent that is showing a permission prompt; say "allow" or "deny" instead.
-
-### Organizing the canvas
-
-Windows can be grouped into named **regions** (sub-canvases) that nest, and any region or set of
-windows can go on the **stage**: tiled full screen, live, without moving anything on the board.
-
-A sub-canvas is a workspace. Going into one zooms it to fill the screen, and every window in it
-runs live (terminals interactive, browsers awake) for as long as you are there. A new sub-canvas
-made by voice opens by itself. A **tiled** sub-canvas splits its space between its windows with
-no gaps or overlap: four windows make quadrants, and a browser gets more room than a terminal.
-When windows join or leave, the split redraws. When the app window resizes, a sub-canvas that
-fills the screen resizes with it. If you size or place it yourself, it keeps your layout.
-
-| Say | What happens |
-| --- | --- |
-| "Group Atlas and Bravo as Review" / "make a region called Docs with Cedar" | New region around those windows |
-| "Put these in a new group called Sprint" | Groups the selected windows |
-| "Move Cedar into Backend" / "take Atlas out of the region" | Moves windows between regions |
-| "Put Cedar next to Atlas" / "move the browser to the top right" / "move Atlas a bit left" | Places windows |
-| "Make Atlas bigger" / "make the browser half the screen" / "make Cedar the same size as Atlas" | Resizes |
-| "Put Atlas and Bravo side by side" / "tidy up" / "swap Atlas and Cedar" | Lines windows up |
-| "Put these four agents in quadrants" / "tile them" / "tile this" | Tiles the windows, or the sub-canvas you are in |
-| "Make the browser larger" / "give Atlas more room" | In a tiled sub-canvas, shifts space between its windows |
-| "Organize by status" (task, project, provider) / "organize the Review region by task" | One region per group (previewed first) |
-| "Rename Review to QA" / "make Backend green" / "collapse Review" / "ungroup Backend" | Edits a region |
-| "Full screen Review" / "put Atlas and Bravo on the stage" / "just Atlas" / "exit full screen" | The stage |
-| "Open Backend" / "switch to the new one" / "this one" / "switch back" | Goes into a sub-canvas (fills the screen) |
-| "Next sub-canvas" / "previous sub-canvas" | Steps between sub-canvases at the same level |
-| "Leave this sub-canvas" / "exit" / "main canvas" | Out one level, or all the way to the main canvas |
-| "Go to Backend" / "go back" / "up a level" / "go home" | Moves around the canvas |
-| "What's in Review" / "list regions" / "where is Cedar" | Answers out loud |
-| "Undo" / "redo" | Reverts or re-applies the last layout change |
-
-"These" means the selection, "them" what the last change touched, and "here" or "this one"
-the region you are in. "The new one" is the sub-canvas made most recently, and "the other one" is
-the one you were in before. A count must match: "these four agents" with three selected is asked
-about, not guessed. So is "the new one" before any sub-canvas exists. Layout changes are shown, not spoken (turn on spoken confirmations in the canvas layout
-settings), and the HUD shows **Undo** for a few seconds after each one. Anything the grammar
-cannot place ("arrange my review agents so the failing one is biggest") goes to the conductor,
-which has the same abilities through its `arrange_canvas` tool. Rearranging never closes, stops,
-or types into an agent.
-
-### Desks (Canvas Pro)
-
-Canvas Pro shows the canvas as **desks**: each desk is one screen of windows, only one shows at a
-time, and you swap between them. Windows on the other desks keep running. A desk is a top-level
-region shown alone, so everything in "Organizing the canvas" still works inside one; a region
-made there sits on the desk in view. Say "desktop" or "space" if you prefer; both mean desk.
-
-Only the first row works on the classic canvas. The rest need Canvas Pro, and there the phrases
-are instant, with no API key.
-
-| Say | What happens |
-| --- | --- |
-| "Switch to Canvas Pro" / "go back to the classic canvas" | Changes the mode. Entering Pro puts loose windows on a desk called Main (one undo step); leaving it turns the desks back into regions on one board |
-| "New desk" / "new desk called Review with Atlas and Bravo" | Makes a desk and switches to it ("… and stay here" does not switch) |
-| "Put Atlas and Bravo on a new desk called Pairing" | The same, said the other way round |
-| "Make a desk for everything that needs me" | A **gathering desk**, called Triage unless you name it: while it shows, every window that needs you appears on it. Also "… for the failed ones", "… that is working", "… that are done" |
-| "Switch to the Review desk" / "open Review" / "go to Review" | Swaps to that desk |
-| "Next desk" / "previous desk" | Steps through the desks in order, wrapping at the ends |
-| "Desk 2" / "the second desk" / "the new desk" | By its place in the order, or the newest one |
-| "The other desk" / "switch back" | The desk you were on before |
-| "Put Cedar on the Frontend desk" / "move Atlas here" | Moves windows to a desk for good ("… and follow" or "… and take me there" also switches to it) |
-| "Bring Atlas here" / "bring Atlas and Bravo over" | Shows windows from another desk on this one **without moving them**. They go home when you change desk |
-| "Send it back" / "send them back" / "send Atlas back" | Sends visitors home now |
-| "Keep it here" / "keep them here" | Makes visitors live on this desk |
-| "Rename this desk to Home" / "rename the Review desk to QA" | Renames a desk |
-| "Move this desk left" (right, first, last) / "put the Review desk first" | Changes the order of the desks |
-| "Remove the Review desk" / "close this desk" / "delete desk 3" | Removes the desk; its windows go to the desk before it. Nothing is closed, and the last desk stays. Previewed first when the desk has windows on it |
-| "List desks" / "what's on the Review desk" / "which desk am I on" | Answers out loud |
-
-"Focus Atlas", "next" (the agent that needs you), "reopen Bravo", and "show the app" switch to the
-desk the window is on first. There is no main canvas above a desk: "leave" inside a region goes
-back to the desk, and on a desk it says which one you are on. A change you can see is not spoken;
-one that happens on a desk you cannot see ("put Atlas on the Review desk" from a third desk) is.
-Every desk change that moves windows is one **Undo** step.
-
-Anything else about desks ("put the failing ones on their own desk and call it Fire", "remove
-Scratch and send its windows to Review") goes to the conductor, which has the same abilities
-through its `canvas_desks` tool. On the classic canvas that tool only answers that desks are part
-of Canvas Pro. The conductor never switches the canvas mode unless you ask.
 
 ## The conductor
 
@@ -287,16 +195,13 @@ instead of guessed or refused:
 
 - the local date and time;
 - each agent, newest first: name, provider, status and how long it has waited, task, project,
-  when it started, when you last messaged it, its region, and any other title it goes by (an
+  when it started, when you last messaged it, and any other title it goes by (an
   agent started from your phone keeps the name it got there);
 - the focused agent and where that reading comes from (see below);
 - the newest agent in each project, who has waited longest, and the current project ("this
   project" is the focused agent's project, else the project of the task or project view on
-  screen, else the one the canvas is filtered to);
-- closed windows, app browsers, regions, the selection, and the last layout change;
-- in Canvas Pro: the mode, the desks in order with the one in view marked, how many windows each
-  has and what they are up to, what a gathering desk gathers, which desk each agent is on, and
-  the windows visiting the desk in view;
+  screen);
+- the app browsers;
 - the conductor's recent activity: the last few things sent and started, with the exact text,
   including commands the built-in grammar handled without the model.
 
@@ -309,15 +214,12 @@ target before anything leaves. Focus is read from whatever is on screen, on ever
 
 | On screen | Focused agent |
 | --- | --- |
-| The canvas | The window you clicked or asked to focus. A window the project filter hid does not count. |
-| The stage (full screen) | The only agent on the stage, else the pane you clicked. A window focused on the board underneath does not count. |
-| A task view (outside the canvas) | The chat that is the active tab, else the only chat showing, else the task's only agent. |
+| A task view | The chat that is the active tab, else the only chat showing, else the task's only agent. |
 | Anything else (settings, home, a project) | None |
 
-The conductor asks instead of guessing when nothing is focused, when the stage or a task view
-shows several agents and none is in front, and when the focused window is outside the
-sub-canvas that fills the screen. Saying "focus Atlas" focuses Atlas's window on the canvas;
-while a task view is on screen, the chat in front stays the focused agent.
+The conductor asks instead of guessing when nothing is focused, and when a task view shows
+several agents and none is in front. Saying "focus Atlas" opens Atlas's chat in its task view,
+which makes it the focused agent.
 
 So these work:
 
@@ -330,11 +232,10 @@ So these work:
 | "That message was supposed to go to Echo" | Resends the exact earlier text to Echo |
 | "What did I tell Lima earlier?" | Read back from the recent activity (`recent_activity`) |
 | "Where is Lima working?" / "when did I start Atlas?" | Folder, branch, timing (`agent_details`) |
-| "I started an agent from my phone and can't see it" | Looks through archived tasks and conversations that are not on the canvas (`find_conversations`) |
+| "I started an agent from my phone and can't see it" | Looks through archived tasks and conversations that are not in the roster (`find_conversations`) |
 | "Send what I copied to Atlas" | Reads the clipboard (`read_clipboard`; Maestro must be the focused window) |
 | "Rename Atlas to Backend" | Changes the spoken name |
 | "Simplify the agent names" / "drop the numbers from the names" | Atlas 3 becomes Atlas wherever no other agent uses the word |
-| "Only show the Chorus project" / "show all projects" | Filters the canvas |
 
 "The latest agent in Chorus" and "Atlas in ACE COMBAT 8" also work in the instant commands
 ("tell the latest agent in Chorus to run the tests"). With agents in more than one project, the
@@ -414,7 +315,7 @@ Chorus announces failures that used to be silent:
 - an agent that did not start;
 - "Codex didn't start; press Enter";
 - a message left in an agent's input because you were typing there;
-- a failed reply to an agent that left the canvas.
+- a failed reply to an agent that was archived or deleted.
 
 Codex's notify hook sends no reply text, and neither does any hook without
 `last_assistant_message`. For these terminal agents Chorus reads the last 2,000 characters of the
@@ -481,8 +382,8 @@ Nothing is pasted over your text or onto a permission prompt. Your own sends go 
 
 Off by default. Turn it on with **Let the conductor read project files** in Settings → Voice &
 Conductor → Code checks. Once it is on, the conductor can look things up in a project before it
-writes a prompt, a plan, or an answer, so a name you use for part of the project ("the desk
-switcher", "the mirror") is placed before an agent is briefed. It decides for itself when a
+writes a prompt, a plan, or an answer, so a name you use for part of the project ("the voice
+router", "the mirror") is placed before an agent is briefed. It decides for itself when a
 request needs it, and you can ask outright: "check the code first", "look it up before you write
 the prompt". Those words always reach the conductor's model, never the fast router, so it can
 look before anything is started.
@@ -492,7 +393,7 @@ It has two ways to look:
 | Lookup | What it does | Wait | Works on |
 | --- | --- | --- | --- |
 | **Find in project** | Where a name appears: the files whose path contains it, and the files that mention it most. Names and counts only, never file contents | Under a second | Every project: this computer, WSL, SSH |
-| **Code check** | A read-only Claude Code process answers up to three questions ("what does the desk switcher do, and where?") with the files and lines it rests on | 10 to 20 seconds | Projects on this computer, and WSL projects made with **Run in WSL**, through their Windows copy |
+| **Code check** | A read-only Claude Code process answers up to three questions ("what does the voice router do, and where?") with the files and lines it rests on | 10 to 20 seconds | Projects on this computer, and WSL projects made with **Run in WSL**, through their Windows copy |
 
 A code check runs in a contained process: it cannot write or run commands, cannot read outside
 the project (and the extra folders you add) or any secret file, and runs no project hooks. While
@@ -521,9 +422,8 @@ Off by default. Turn it on with **Calls from agents** in Settings → Voice & Co
 
 With calls on, agents reach you **one at a time**. A finished agent, an agent's question, a
 request that needs your yes or no, and a permission prompt each become a call from exactly one
-agent. Maestro says it (or only shows it, with **Show on screen**), marks that agent's window with a green
-ring, and keeps the call "on the line" for a few seconds. The ring is a mark, not focus: nothing
-moves on the canvas.
+agent. Maestro says it (or only shows it, with **Show on screen**) and keeps the call "on the line" for a
+few seconds. Nothing moves on screen: the call never opens the agent's task view by itself.
 
 While a call is on the line, **pick it up** and speak. What you say goes to that caller without
 naming it:
@@ -554,7 +454,7 @@ sent there, not to the window in front, unless you have moved to another window 
 picked up with **Type** goes back on the line when nothing was typed for a minute; a sound that
 opens the hands-free microphone does not use it up. **Skip** stays on the call card while you
 answer. A second sentence said while the first still waits its turn is for the same caller. If
-the caller's window closes while you are speaking to it, your words go nowhere.
+the caller's chat closes while you are speaking to it, your words go nowhere.
 
 Steering needs no pick-up:
 
@@ -571,8 +471,8 @@ questions, then finished agents). A call you do not pick up lapses and the next 
 agent still shows as waiting, so "next" and "who needs me" work as before. An agent that calls
 more than four times in a minute is shown, not spoken. A tap with no call on the line starts
 [dictation to the open agent](#dictation-to-the-open-agent) instead. With no call on the line or waiting, "skip",
-"later" and "not now" are ordinary words again and go to the conductor. An agent that leaves the
-canvas takes its calls with it.
+"later" and "not now" are ordinary words again and go to the conductor. An agent that is archived or
+deleted takes its calls with it.
 
 With calls on, **confirmations are read aloud** in a spoken turn, by the computer's own voice, so
 you are not left waiting on a prompt you cannot see. A send is read out too ("Send to Atlas: …")
@@ -596,8 +496,7 @@ Always on, with or without calls:
   there: "No, stop!", "stop it", "cancel that", "no, don't send that", "hang on". With nothing
   pending and the conductor idle, "stop it" is still a command for the agent in front. Other
   words said during one of the conductor's countdowns drop the rest of that turn too, then take
-  their own turn. "No" to a yes-or-no question answers that question only, and "no" to a note
-  you dropped by hand cancels the note, not the conductor's turn.
+  their own turn. "No" to a yes-or-no question answers that question only.
 - **Allowing a permission prompt** checks that the last 60 lines of the terminal are still what
   you were asked about, character for character apart from an agent's working line ("… esc to
   interrupt") and spinner lines. If the agent moved on to a different prompt, or its terminal
@@ -620,8 +519,7 @@ settings); OpenRouter does not carry realtime sessions.
 
 While it is on, one realtime voice session (OpenAI's Realtime API, over WebRTC) takes the
 conductor's place. The voice model hears you directly, answers aloud, and acts on your agents
-with the conductor's own tools: it messages, starts, stops and reads agents, makes plans, and
-arranges the canvas. It is not a voice in front of the text conductor; it is the conductor. A
+with the conductor's own tools: it messages, starts, stops and reads agents, and makes plans. It is not a voice in front of the text conductor; it is the conductor. A
 small dot next to the microphone button shows it: green when open, with a ring while it hears
 you, amber while connecting, red when it is wanted but not connected. The line is billed for every
 minute it is open, so after a quiet spell (20 seconds by default, see below) it closes and
@@ -696,7 +594,7 @@ replaced by a fresh one that starts from a short summary. The settings show toda
 
 What the line remembers: a request stays in the conversation as you said it only while it is
 open (the model asked something, or only read and answered). Once a turn acts (starts or
-messages an agent, moves the canvas), that exchange is replaced by one line per turn saying what
+messages an agent, opens a task view), that exchange is replaced by one line per turn saying what
 you asked, what was done, and what you were told. The text of a brief that was delivered is not
 kept there, so it cannot leak into the next brief; "send that to Echo instead" still works from
 the recent activity in the state.
@@ -820,11 +718,11 @@ Chorus posts 16 kHz mono WAV to `/inference`.
 Turn on **Hands-free** in Settings → Voice & Conductor. The mic stays open; when you start
 speaking, Chorus records (including the moment before you started) until you pause. Only
 utterances that begin with the wake phrase run: "Chorus, focus Claude 1" (a greeting first is
-fine: "hey Chorus, close Atlas"; common mishearings such as "courses" also count, but only as a
+fine: "hey Chorus, stop Atlas"; common mishearings such as "courses" also count, but only as a
 whole word). Everything else is ignored (the HUD shows what it ignored). Every utterance is transcribed, so this uses more STT.
 
 For 10 seconds after the conductor answers a command, your next utterance runs without the wake
-phrase, so "Chorus, switch to the chorus desk" can be followed by "now close the finished ones".
+phrase, so "Chorus, focus Atlas" can be followed by "now tell it to run the tests".
 The 10 seconds start when the spoken reply ends. Only one utterance is taken this way: the one
 after it needs the wake phrase again.
 
@@ -850,8 +748,8 @@ questions answered in parallel) reads:
 
 - **Who it is for:** a command, an answer to Chorus's last question, a correction of the last
   action, talk with Chorus, cancel, or a speech-to-text artifact.
-- **Each slot of the action:** the intent (focus, status, interrupt, close, reopen, send, start
-  an agent, plan, and non-direct ones such as kill, archive, delivery, and layout), the target
+- **Each slot of the action:** the intent (focus, status, interrupt, send, start an agent, plan,
+  and non-direct ones such as kill, archive and delivery), the target
   agent, the project, the provider, and how many new agents.
 - **One joint pick** from up to 255 fully bound actions ("send_verbatim · Maple 2", "spawn ·
   Codex in Chorus"). Chorus acts only when this pick matches the one composed from the separate
@@ -868,16 +766,16 @@ What happens next:
 
 | Reading | Result |
 | --- | --- |
-| Confident navigation (focus, status, reopen, overview, next) | Runs directly |
-| Confident close or interrupt | Runs behind the usual cancel window |
+| Confident navigation (focus, status, next) | Runs directly |
+| Confident interrupt | Runs behind the usual cancel window |
 | Confident send or start, with **Send your exact words** on | Your words go to the agent unchanged, behind the countdown |
 | Two similar live names split the vote ("Maple" or "Maple 2") | Chorus asks "Maple or Maple 2?"; answer "the first" or the name |
 | Speech-to-text artifact ("I'm sorry, I can't hear any audio") | Dropped: "I didn't catch that." |
 | Anything else | Claude handles it, with Jev's reading as hints; plan mode only when Jev expects several agents |
 
 Thresholds come from **Confidence to act** (default 0.8): navigation acts at 0.1 below it,
-close and interrupt at it, and sends and starts at 0.05 above it. Kill, archive, permission
-answers, closing many windows, delivery, and composed messages ("write Delta a better prompt")
+interrupt at it, and sends and starts at 0.05 above it. Kill, archive, permission
+answers, delivery, and composed messages ("write Delta a better prompt")
 always go to Claude. Jev also refuses to act when more than 15% of its intent probability is on a
 destructive action.
 
@@ -906,7 +804,7 @@ This is part of **Report what finished agents said**.
 ### Triage and plan review
 
 - **Triage:** when an agent starts waiting, Jev rates how urgently it needs you (the "next" order)
-  and how risky its permission request is (shown on the tile and in the confirmation).
+  and how risky its permission request is (shown in the confirmation).
 - **Plan review:** plans whose parallel subtasks would likely edit the same code, or whose prompts
   are vague, go back to Claude to fix. Subtasks get a size and the plan a rough token estimate.
 

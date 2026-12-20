@@ -1,5 +1,5 @@
 import { comparer, reaction } from 'mobx';
-import type { CanvasStore } from '@core/features/canvas/api/browser/stores/canvas-store';
+import type { AgentRosterStore } from '@core/features/agent-roster/api/browser/stores/agent-roster-store';
 import {
   remoteConductorCommandSchema,
   type RemoteConductorCommand,
@@ -32,7 +32,7 @@ function targetId(target: object, epoch: number): string {
 /** The conductor's heads-up display, in the shape paired devices mirror. */
 export function conductorSnapshot(
   conductor: ConductorStore,
-  canvas: CanvasStore,
+  roster: AgentRosterStore,
   brain: Pick<RemoteConductorSnapshot, 'viewerId' | 'epoch' | 'channel'>
 ): RemoteConductorSnapshot {
   const plan = conductor.plans.plan;
@@ -67,9 +67,7 @@ export function conductorSnapshot(
           })),
         }
       : null,
-    agentNames: buildRoster(canvas)
-      .filter((agent) => !agent.hidden)
-      .map((agent) => agent.name),
+    agentNames: buildRoster(roster).map((agent) => agent.name),
     vocabulary: conductor.vocabulary().slice(0, VOCABULARY_LIMIT),
   };
 }
@@ -118,7 +116,7 @@ export function runRemoteConductorCommand(
 /** Only this lease's brain can publish the HUD or acknowledge a command through its inbox. */
 export function startRemoteVoiceBridge(
   conductor: ConductorStore,
-  canvas: CanvasStore,
+  roster: AgentRosterStore,
   role = brainRole
 ): () => void {
   const channel = crypto.randomUUID();
@@ -134,7 +132,7 @@ export function startRemoteVoiceBridge(
     () => {
       const { epoch, viewerId } = role;
       if (epoch === null || !role.isBrain) return null;
-      return conductorSnapshot(conductor, canvas, { channel, viewerId, epoch });
+      return conductorSnapshot(conductor, roster, { channel, viewerId, epoch });
     },
     (snapshot) => {
       if (!snapshot) return;

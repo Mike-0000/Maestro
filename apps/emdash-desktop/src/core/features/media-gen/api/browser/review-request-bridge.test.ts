@@ -7,8 +7,8 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock('@emdash/ui/react/primitives', () => ({ toast: mocks.toast }));
-vi.mock('@core/features/canvas/contributions/browser/app-stores', () => ({
-  getCanvasStore: () => ({ spokenName: () => 'Nova' }),
+vi.mock('@core/features/agent-roster/contributions/browser/app-stores', () => ({
+  getAgentRosterStore: () => ({ spokenName: () => 'Nova' }),
 }));
 vi.mock('@core/primitives/logging/browser/logger', () => ({ log: { warn: vi.fn() } }));
 vi.mock('./client', () => ({ getMediaGenClient: vi.fn() }));

@@ -367,7 +367,7 @@ export class CallDesk {
     this.pump();
   }
 
-  /** Forgets everything an agent has waiting (its window was closed or it left the canvas). */
+  /** Forgets everything an agent has waiting (it left the roster). */
   forget(conversationId: string): void {
     this.waiting = this.waiting.filter((call) => call.conversationId !== conversationId);
     if (this.stayWith === conversationId) this.stayWith = null;

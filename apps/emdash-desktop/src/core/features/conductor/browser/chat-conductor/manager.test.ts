@@ -1,6 +1,6 @@
 import { observable, runInAction } from 'mobx';
 import { describe, expect, it, vi } from 'vitest';
-import type { CanvasStore } from '@core/features/canvas/api/browser/stores/canvas-store';
+import type { AgentRosterStore } from '@core/features/agent-roster/api/browser/stores/agent-roster-store';
 import type { ConductorStatus } from '../../api/contract';
 import { CHAT_DISPLAY_CHANNEL, CHAT_INDEX_CHANNEL } from '../../api/view-relay';
 import { buildChatConductorDisplay } from '../view/chat-mirror-session';
@@ -29,7 +29,7 @@ vi.mock('../../api/browser/client', () => ({
 }));
 vi.mock('./agent-port', () => ({
   chatName: () => 'Chat',
-  createTaskAgentPort: (_canvas: unknown, taskId: string) => ({
+  createTaskAgentPort: (_roster: unknown, taskId: string) => ({
     chats: () =>
       ['conv-atlas', 'conv-bravo', 'conv-cid']
         .filter((id) => (taskId === 'task-login' ? id !== 'conv-cid' : id === 'conv-cid'))
@@ -68,11 +68,12 @@ function setup() {
     { status: { chatConductorReady: true } as unknown as ConductorStatus | null },
     { status: observable.ref }
   );
-  const canvas = {
-    agentEntries: ENTRIES,
+  const roster = {
+    entries: ENTRIES,
+    entry: (id: string) => ENTRIES.find((entry) => entry.conversationId === id),
     spokenName: () => 'Agent',
-  } as unknown as CanvasStore;
-  const manager = new ChatConductorManager(canvas, conductor);
+  } as unknown as AgentRosterStore;
+  const manager = new ChatConductorManager(roster, conductor);
   const login = manager.session('task-login');
   const docs = manager.session('task-docs');
   const setReady = (ready: boolean) =>
@@ -103,8 +104,12 @@ describe('a deleted task', () => {
       { status: { chatConductorReady: true } as unknown as ConductorStatus | null },
       { status: observable.ref }
     );
-    const canvas = { agentEntries: entries, spokenName: () => 'Agent' } as unknown as CanvasStore;
-    const manager = new ChatConductorManager(canvas, conductor);
+    const roster = {
+      entries,
+      entry: (id: string) => entries.find((entry) => entry.conversationId === id),
+      spokenName: () => 'Agent',
+    } as unknown as AgentRosterStore;
+    const manager = new ChatConductorManager(roster, conductor);
     manager.activate();
     const login = manager.session('task-login');
     const docs = manager.session('task-docs');
@@ -255,8 +260,12 @@ describe('with several viewers', () => {
       },
       { status: observable.ref }
     );
-    const canvas = { agentEntries: ENTRIES, spokenName: () => 'Agent' } as unknown as CanvasStore;
-    const manager = new ChatConductorManager(canvas, conductor, hub.link(viewerId));
+    const roster = {
+      entries: ENTRIES,
+      entry: (id: string) => ENTRIES.find((entry) => entry.conversationId === id),
+      spokenName: () => 'Agent',
+    } as unknown as AgentRosterStore;
+    const manager = new ChatConductorManager(roster, conductor, hub.link(viewerId));
     manager.activate();
     return manager;
   }

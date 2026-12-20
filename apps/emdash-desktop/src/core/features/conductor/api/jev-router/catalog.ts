@@ -1,4 +1,3 @@
-import type { CloseScope } from '../grammar';
 import { normalizeSpoken, type RosterAgent } from '../resolver';
 import type { ConversationSnapshot } from './context';
 
@@ -15,7 +14,7 @@ type IntentRubric = { what: string; not_for?: string; examples?: string[] };
 export const INTENT_RUBRICS = {
   focus: {
     what: 'Show, open, bring up, zoom to, or switch to one specific agent',
-    not_for: 'starting a new agent, or reopening a window the user closed earlier',
+    not_for: 'starting a new agent',
     examples: ['bring up the codex one', 'show me Maple 2', 'go to Tango'],
   },
   status: {
@@ -29,25 +28,8 @@ export const INTENT_RUBRICS = {
   },
   interrupt: {
     what: 'Interrupt or cancel the step one specific agent is working on right now',
-    not_for: 'closing its window or ending its session',
+    not_for: 'ending its session',
     examples: ['stop Delta, it is going the wrong way', 'interrupt the claude agent'],
-  },
-  close: {
-    what: "Hide or dismiss one specific agent's window; the agent keeps running",
-    not_for: 'shutting an agent down, archiving it, or stopping its work',
-    examples: ['close Echo', 'hide that window'],
-  },
-  close_many: {
-    what: 'Hide several agent windows at once: all of them, the others, or the finished ones',
-    examples: ['close all the windows', 'hide the finished ones'],
-  },
-  reopen: {
-    what: 'Bring back an agent window that was closed or hidden',
-    examples: ['reopen Tango', 'bring all the closed windows back'],
-  },
-  overview: {
-    what: 'Show every agent at once; zoom out to the whole board',
-    examples: ['show me everything', 'zoom out'],
   },
   next: {
     what: 'Go to whichever agent is waiting for the user',
@@ -111,9 +93,6 @@ export const INTENT_RUBRICS = {
     what: "Start, stop, open, or screenshot an agent's running app or dev server",
     examples: ['open the app Harbor built', 'start the dev server'],
   },
-  canvas_layout: {
-    what: 'Arrange the canvas: regions, sizes, positions, the stage, pages',
-  },
   project_question: {
     what: 'A question about the project, code, conflicts, or notes that Chorus should answer',
   },
@@ -133,8 +112,6 @@ export const AGENT_INTENTS: ReadonlySet<RouterIntent> = new Set([
   'status',
   'summarize_agent',
   'interrupt',
-  'close',
-  'reopen',
   'kill',
   'archive',
   'permission_allow',
@@ -149,18 +126,13 @@ export const DESTRUCTIVE_INTENTS: ReadonlySet<RouterIntent> = new Set([
   'archive',
   'permission_allow',
   'permission_deny',
-  'close_many',
 ]);
 
 /** Risk class of the intents Jev may execute directly; anything absent needs Claude. */
 export const DIRECT_CLASS: Partial<Record<RouterIntent, 'navigate' | 'guarded' | 'write'>> = {
   focus: 'navigate',
   status: 'navigate',
-  overview: 'navigate',
   next: 'navigate',
-  reopen: 'navigate',
-  close: 'guarded',
-  close_many: 'guarded',
   interrupt: 'guarded',
   send_verbatim: 'write',
   spawn_blank: 'write',
@@ -240,7 +212,7 @@ export function mentionedAgents(utterance: string, roster: readonly RosterAgent[
 
 /**
  * Agents worth a slot in the joint catalog, most likely first: context referents, agents the
- * utterance names, visible agents, then closed ones.
+ * utterance names, then the rest of the roster.
  */
 export function salientAgents(input: RouterInput, limit: number): RosterAgent[] {
   const ordered: (RosterAgent | null)[] = [
@@ -249,8 +221,7 @@ export function salientAgents(input: RouterInput, limit: number): RosterAgent[] 
     sentinelReferent(SENTINEL.lastMessaged, input),
     sentinelReferent(SENTINEL.justStarted, input),
     sentinelReferent(SENTINEL.justReported, input),
-    ...input.roster.filter((agent) => !agent.hidden),
-    ...input.roster.filter((agent) => agent.hidden),
+    ...input.roster,
   ];
   const seen = new Set<string>();
   const result: RosterAgent[] = [];
@@ -293,9 +264,7 @@ export function providerRubric(provider: ProviderOption): IntentRubric {
 
 export type CatalogAction =
   | { readonly intent: RouterIntent; readonly agent: string }
-  | { readonly intent: 'overview' | 'next' }
-  | { readonly intent: 'close_many'; readonly scope: CloseScope }
-  | { readonly intent: 'reopen_all' }
+  | { readonly intent: 'next' }
   | { readonly intent: 'spawn'; readonly providerId: string; readonly projectId: string }
   | { readonly intent: 'llm'; readonly bucket: RouterIntent };
 
@@ -304,8 +273,6 @@ export const CATALOG_AGENT_VERBS = [
   'focus',
   'status',
   'interrupt',
-  'close',
-  'reopen',
   'send_verbatim',
   'kill',
   'archive',
@@ -318,7 +285,6 @@ const LLM_BUCKETS: [RouterIntent, string][] = [
   ['summarize_agent', "Chorus has to read and explain an agent's work"],
   ['plan_multi', 'Several agents or a plan'],
   ['project_question', 'A question for Chorus about the project or the agents'],
-  ['canvas_layout', 'Arranging the canvas'],
   ['app', "An agent's app or dev server"],
   ['delivery', 'Merging, pushing, or delivering work'],
   ['conversation', 'Talking with Chorus, not a command'],
@@ -329,8 +295,6 @@ export const catalogKey = {
   agent: (intent: RouterIntent, agent: string) => `${intent} · ${agent}`,
   spawn: (provider: ProviderOption, project: ProjectOption) =>
     `spawn · ${provider.label} in ${project.name}`,
-  closeMany: (scope: CloseScope) => `close_many · ${scope}`,
-  reopenAll: 'reopen · all closed windows',
   llm: (bucket: RouterIntent) => `other · ${bucket}`,
 };
 
@@ -357,21 +321,7 @@ export function buildCatalog(input: RouterInput): Catalog {
     actions.set(key, action);
   };
 
-  add('overview', INTENT_RUBRICS.overview.what, { intent: 'overview' });
   add('next', INTENT_RUBRICS.next.what, { intent: 'next' });
-  add(catalogKey.closeMany('all'), 'Hide every agent window', {
-    intent: 'close_many',
-    scope: 'all',
-  });
-  add(catalogKey.closeMany('others'), 'Hide every window except the focused one', {
-    intent: 'close_many',
-    scope: 'others',
-  });
-  add(catalogKey.closeMany('done'), 'Hide the windows of agents that finished', {
-    intent: 'close_many',
-    scope: 'done',
-  });
-  add(catalogKey.reopenAll, 'Bring every closed agent window back', { intent: 'reopen_all' });
   for (const [bucket, what] of LLM_BUCKETS) {
     add(catalogKey.llm(bucket), what, { intent: 'llm', bucket });
   }

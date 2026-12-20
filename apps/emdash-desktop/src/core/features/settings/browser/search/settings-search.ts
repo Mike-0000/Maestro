@@ -81,14 +81,6 @@ export const SETTINGS_SEARCH_INDEX: SettingsSearchEntry[] = [
     description: 'Model, reasoning effort, plans, calls from agents, and the daily token budget.',
     keywords: ['model', 'effort', 'plan', 'budget', 'tokens', 'calls', 'answer', 'pick up'],
   },
-  {
-    id: 'spawn-windows-in-a-project-sub-canvas',
-    // The id keeps the old label's slug, so links to this entry still resolve.
-    label: "Open new windows in their project's region",
-    tab: 'chorus',
-    description: 'New agents and browsers go to a region named after their project.',
-    keywords: ['canvas', 'region', 'sub-canvas', 'subcanvas', 'project', 'spawn', 'group'],
-  },
   // Media generation
   {
     id: 'media-generation',

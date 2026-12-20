@@ -175,7 +175,6 @@ function createWebBrowserController(): Controller {
     stopLease: () => unavailable,
     forgetControl: () => unavailable,
     ackOpenRequest: () => unavailable,
-    capturePreview: () => null,
     events: createEventStreamHost(browserContract.events),
   });
 }

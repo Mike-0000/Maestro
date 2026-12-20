@@ -1,5 +1,5 @@
 import { Toaster } from '@emdash/ui/react/primitives';
-import { BrowserSurfaceHost } from '@core/features/canvas/browser/browser-surface-host';
+import { BackgroundAppBrowserHost } from '@core/features/browser/contributions/browser/background-app-browser-host';
 import { ConductorHud } from '@core/features/conductor/browser/hud/conductor-hud';
 import { TaskWindowsHost } from '@core/features/tasks/contributions/browser/task-windows-host';
 import { LeftSidebar } from '@core/features/workbench/browser/sidebar/left-sidebar';
@@ -29,7 +29,7 @@ export function Workspace() {
           </WrapView>
         }
       />
-      <BrowserSurfaceHost />
+      <BackgroundAppBrowserHost />
       <ConductorHud />
       <TaskWindowsHost />
       <Toaster />

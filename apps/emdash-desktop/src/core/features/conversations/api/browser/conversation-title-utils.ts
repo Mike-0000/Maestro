@@ -75,8 +75,8 @@ export function nextDefaultConversationTitle(
 let avoidanceSource: (() => readonly string[]) | null = null;
 
 /**
- * Lets the canvas, which knows every agent's spoken name, say which names new default titles
- * should avoid. Returns the function that removes the source again.
+ * Lets the agent roster, which knows every agent's spoken name, say which names new default
+ * titles should avoid. Returns the function that removes the source again.
  */
 export function setDefaultTitleAvoidance(source: () => readonly string[]): () => void {
   avoidanceSource = source;
@@ -85,7 +85,7 @@ export function setDefaultTitleAvoidance(source: () => readonly string[]): () =>
   };
 }
 
-/** The `avoid` argument for `nextDefaultConversationTitle`: empty until the canvas is up. */
+/** The `avoid` argument for `nextDefaultConversationTitle`: empty until the agent roster is up. */
 export function defaultTitleAvoidance(): readonly string[] {
   try {
     return avoidanceSource?.() ?? [];

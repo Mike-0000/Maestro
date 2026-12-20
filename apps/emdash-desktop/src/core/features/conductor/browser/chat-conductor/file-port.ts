@@ -1,4 +1,4 @@
-import type { CanvasStore } from '@core/features/canvas/api/browser/stores/canvas-store';
+import type { AgentRosterStore } from '@core/features/agent-roster/api/browser/stores/agent-roster-store';
 import { getEditorClient } from '@core/features/editor/api/browser/client';
 import { openWorkspaceFile } from '@core/features/editor/api/browser/open-workspace-file';
 import { filePlacementPhrase } from '@core/features/editor/api/file-placement';
@@ -13,12 +13,12 @@ import type { TaskFilePort } from './session';
  * the task's workspace (inside it or its project, a text file), then opened in an editor in the
  * view the developer is looking at, beside the chat's agent.
  */
-export function createTaskFilePort(canvas: CanvasStore, taskId: string): TaskFilePort {
+export function createTaskFilePort(roster: AgentRosterStore, taskId: string): TaskFilePort {
   return {
     async open({ conversationId, path, line, create }) {
       const entry =
-        canvas.agentEntries.find((candidate) => candidate.conversationId === conversationId) ??
-        canvas.agentEntries.find((candidate) => candidate.taskId === taskId);
+        roster.entries.find((candidate) => candidate.conversationId === conversationId) ??
+        roster.entries.find((candidate) => candidate.taskId === taskId);
       const provisioned = entry ? asProvisioned(getTaskStore(entry.projectId, taskId)) : null;
       if (!entry || !provisioned) {
         throw new Error("The task's folder is not ready yet, so no file can be opened.");
@@ -41,7 +41,7 @@ export function createTaskFilePort(canvas: CanvasStore, taskId: string): TaskFil
           path: checked.data.path,
           title: name,
         },
-        { conversationId, ...(line ? { line } : {}) }
+        line ? { line } : {}
       );
       if (!result.opened) {
         throw new Error(`Maestro could not bring an editor for ${name} on screen.`);

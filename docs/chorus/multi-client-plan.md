@@ -6,6 +6,14 @@ architecture as built is documented in `agents/architecture/client-mode.md` ("Ma
 `agents/architecture/remote-access.md`. Paths are relative to `apps/emdash-desktop/src/` unless they
 start with `packages/`, `agents/` or `docs/`.
 
+> **The canvas was removed (2026-12).** Everything below about the canvas (`canvas.board`,
+> `canvas.view`, the composed board handle, tiles, desks, regions, the note-drop reaction and the
+> brain-only canvas writers) is history. What remains: the agents' spoken names live in the shared
+> `agents.names` memento, written only by the brain; every agent is shown in its own task view,
+> whose navigation and pane layout are device-scoped like the other mementos listed in 1.10. The
+> end-to-end script checks the brain's new task and conversation in both views' sidebars and task
+> tabs instead of on the canvas.
+
 Goal: the host's own window, desktop clients (`--maestro-client`) and browsers at `/app/` are all
 live at once against one host. Every one shows the same agents, terminals and conductor, and can
 type to agents and type or talk to the conductor. Nobody is kicked off. Exactly one renderer (the
@@ -565,13 +573,12 @@ and live together with the host window listed and holding the lease; no reload a
 over"; typed conductor input in one browser forwarded once and the brain's reply (the no-API-key
 answer) shown in both, one distinct reply; a terminal created in one browser listed in the other
 without reload, typing in either reaching the shell, the driver following the last typist, the
-PTY taking the active window's size and the other keeping it scaled; panning one canvas not
-moving the other; closing one browser leaving the other working with its terminal. The one
+PTY taking the active window's size and the other keeping it scaled; closing one browser leaving the other working with its terminal. The one
 failure: in the narrower browser the task's main column is laid out at the driver's terminal
 width (about 1195 px in a 1000 px window), so the right part of the agent's TUI and of the
 terminal drawer is cut off at the window edge. Not covered by the script: a desktop client (the
 lease handover and host-window reload), a renderer crash, an ACP chat and a concurrent permission
-answer, moving a tile, a spoken reply, and a conductor turn with an API key (the turn log is not
+answer, a spoken reply, and a conductor turn with an API key (the turn log is not
 written for the no-key answer, so "one turn" counts mirrored replies).
 
 The plan's scenario, for reference:
@@ -591,7 +598,6 @@ The plan's scenario, for reference:
    - an ACP chat streams in all three; answering a permission in two at once shows no error;
    - typed conductor input in context 2 shows its reply in all three, and exactly one turn ran
      (one `runTurn` in the host log);
-   - panning the canvas in context 1 does not move context 2; moving a tile does;
    - closing context 1 leaves context 2 and its tunnels working;
    - lease handover: start the host with `MAESTRO_HOST_SERVICE=1`, attach a desktop client: it
      becomes `holder`, the host window reloads once and is a view; quit the client: the host
@@ -606,8 +612,6 @@ The plan's scenario, for reference:
   demotion reload, open agent requests and the finished-turn watch list kept on the host.
 - The realtime talk line from a view (audio on the view, turn logic on the brain).
 - Waiting for remote speech to finish, and call pick-up timing on a non-brain device.
-- "Where I am looking" for automatic canvas placement and gathering desks taken from the active
-  viewer instead of the brain; field-level merging of `canvas.board`.
 - In-place demotion.
 - The conductor log panel (`recentTrace`) in views; live refresh of conductor and voice settings
   across viewers.

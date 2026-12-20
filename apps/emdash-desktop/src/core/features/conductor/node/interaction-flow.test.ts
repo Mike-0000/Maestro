@@ -2,7 +2,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { CanvasStore } from '@core/features/canvas/api/browser/stores/canvas-store';
+import type { AgentRosterStore } from '@core/features/agent-roster/api/browser/stores/agent-roster-store';
 import type { TraceEvent } from '../api/contract';
 import { ConductorStore, type ConductorVoicePort } from '../browser/conductor-store';
 import { InteractionDiagnostics } from './diagnostics';
@@ -64,35 +64,23 @@ describe('one voice command', () => {
         });
       },
     };
-    const addNote = vi.fn();
-    const canvas = {
-      agentEntries: [],
-      focusedTileId: null,
-      noteDrop: null,
+    const roster = {
+      entries: [],
+      entry: () => undefined,
       attentionEntries: [],
       insights: new Map(),
-      addNote,
-      layoutWindows: [],
-      regionEntries: [],
-      selection: [],
-      lastChange: null,
-      stageActive: false,
-      visibleTileIds: () => new Set<string>(),
-      regionOf: () => null,
-      currentRegion: () => null,
-    } as unknown as CanvasStore;
-    const store = new ConductorStore(canvas, voice);
+    } as unknown as AgentRosterStore;
+    const store = new ConductorStore(roster, voice);
     store.activate();
     const id = crypto.randomUUID();
-    const heard = 'Take a note: trace works';
+    const heard = 'What can I say?';
     trace({ interactionId: id, at: new Date().toISOString(), kind: 'stt-final', text: heard });
     await transcript(heard, 'command', id);
     const events = await store.recentTrace();
-    expect(addNote).toHaveBeenCalledWith('trace works');
     expect(events.every((event) => event.interactionId === id)).toBe(true);
     expect(events.find((event) => event.kind === 'stt-final')?.text).toBe(heard);
-    expect(events.find((event) => event.kind === 'route')?.detail?.intent).toBe('note');
-    expect(events.find((event) => event.kind === 'reply')?.text).toBe('Noted.');
+    expect(events.find((event) => event.kind === 'route')?.detail?.intent).toBe('help');
+    expect(events.find((event) => event.kind === 'reply')?.text).toContain('Try "focus Atlas"');
     expect(events.find((event) => event.kind === 'speech')?.detail?.status).toBe('started');
     store.dispose();
   });

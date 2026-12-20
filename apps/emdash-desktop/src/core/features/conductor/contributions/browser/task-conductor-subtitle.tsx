@@ -1,8 +1,8 @@
 import { computed, type IComputedValue } from 'mobx';
 import { observer } from 'mobx-react-lite';
 import { useMemo } from 'react';
-import type { AgentTileEntry } from '@core/features/canvas/api/browser/stores/canvas-store';
-import { getCanvasStore } from '@core/features/canvas/contributions/browser/app-stores';
+import type { AgentEntry } from '@core/features/agent-roster/api/browser/stores/agent-roster-store';
+import { getAgentRosterStore } from '@core/features/agent-roster/contributions/browser/app-stores';
 import { cn } from '@core/primitives/styling/browser/cn';
 import { taskSubtitle, type TaskSubtitleChat } from '../../api/task-subtitle';
 import { getChatConductorManager } from './app-stores';
@@ -12,7 +12,7 @@ import { getChatConductorManager } from './app-stores';
  * the branch it is on. Renders nothing when there is nothing to say, so the row's title centres.
  *
  * Live, and per row: the row observes only a computed of its own subtitle string, so it
- * re-renders when that string changes, not on every agent change elsewhere. The canvas's agent
+ * re-renders when that string changes, not on every agent change elsewhere. The roster's agent
  * entries are grouped by task once per change (`chatsByTask`), not filtered and sorted per row.
  */
 export const TaskConductorSubtitle = observer(function TaskConductorSubtitle({
@@ -47,29 +47,29 @@ export const TaskConductorSubtitle = observer(function TaskConductorSubtitle({
   );
 });
 
-type CanvasStore = ReturnType<typeof getCanvasStore>;
+type RosterStore = ReturnType<typeof getAgentRosterStore>;
 
-/** One grouping per canvas store, rebuilt only when its agent entries change. */
+/** One grouping per roster store, rebuilt only when its agent entries change. */
 const groupings = new WeakMap<
-  CanvasStore,
+  RosterStore,
   IComputedValue<ReadonlyMap<string, readonly TaskSubtitleChat[]>>
 >();
 
-/** Every task's chats, newest first, from one pass over the canvas's agent entries. */
+/** Every task's chats, newest first, from one pass over the roster's agent entries. */
 function chatsByTask(): ReadonlyMap<string, readonly TaskSubtitleChat[]> {
-  const canvas = getCanvasStore();
-  let grouping = groupings.get(canvas);
+  const roster = getAgentRosterStore();
+  let grouping = groupings.get(roster);
   if (!grouping) {
-    grouping = computed(() => groupChats(canvas.agentEntries));
-    groupings.set(canvas, grouping);
+    grouping = computed(() => groupChats(roster.entries));
+    groupings.set(roster, grouping);
   }
   return grouping.get();
 }
 
 function groupChats(
-  entries: readonly AgentTileEntry[]
+  entries: readonly AgentEntry[]
 ): ReadonlyMap<string, readonly TaskSubtitleChat[]> {
-  const byTask = new Map<string, AgentTileEntry[]>();
+  const byTask = new Map<string, AgentEntry[]>();
   for (const entry of entries) {
     const list = byTask.get(entry.taskId);
     if (list) list.push(entry);
@@ -82,7 +82,7 @@ function groupChats(
   return chats;
 }
 
-function subtitleChat(entry: AgentTileEntry): TaskSubtitleChat {
+function subtitleChat(entry: AgentEntry): TaskSubtitleChat {
   return {
     status: entry.status,
     completionSummary: entry.completionSummary,
@@ -93,7 +93,7 @@ function subtitleChat(entry: AgentTileEntry): TaskSubtitleChat {
 }
 
 /** When the developer last sent the chat something, else when its task was made. */
-function lastTouched(entry: AgentTileEntry): number {
+function lastTouched(entry: AgentEntry): number {
   const at = Date.parse(entry.lastInteractedAt ?? entry.createdAt ?? '');
   return Number.isNaN(at) ? 0 : at;
 }

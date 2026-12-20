@@ -8,7 +8,6 @@ import type {
   BrowserConsoleEntry,
   BrowserDataClearKind,
   BrowserEvent,
-  BrowserImage,
   BrowserObservation,
   BrowsingDataKind,
 } from '@core/primitives/browser/api';
@@ -81,7 +80,7 @@ export const browserContract = defineContract({
     data: z.array(z.custom<BrowserConsoleEntry>()),
     error: z.custom<BrowserAutomationError>(),
   }),
-  /** Who may drive a canvas browser; `agents` requires an isolated per-task partition. */
+  /** Who may drive a task's app browser; `agents` requires an isolated per-task partition. */
   setControl: fallible({
     input: z.object({
       browserId: z.string(),
@@ -98,12 +97,12 @@ export const browserContract = defineContract({
     data: z.void(),
     error: z.custom<BrowserAutomationError>(),
   }),
-  /** Ends a model's control lease (the tile's Stop button). */
+  /** Ends a model's control lease (the browser's Stop button). */
   stopLease: procedure({
     input: z.object({ browserId: z.string() }),
     output: z.custom<BrowserActionResult>(),
   }),
-  /** The renderer closed a canvas browser for good. */
+  /** The renderer closed a task's app browser for good. */
   forgetControl: procedure({
     input: z.object({ browserId: z.string() }),
     output: z.custom<BrowserActionResult>(),
@@ -116,11 +115,6 @@ export const browserContract = defineContract({
       denial: z.enum(['disabled', 'declined', 'consent-pending']).optional(),
     }),
     output: z.custom<BrowserActionResult>(),
-  }),
-  /** Small preview for a suspended or off-screen tile; user-facing, no model involved. */
-  capturePreview: procedure({
-    input: z.object({ browserId: z.string(), maxEdge: z.number().int().min(160).max(960) }),
-    output: z.custom<BrowserImage | null>(),
   }),
   events: eventStream({ key: z.void(), event: z.custom<BrowserEvent>() }),
 });

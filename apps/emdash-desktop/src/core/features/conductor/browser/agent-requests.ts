@@ -1,4 +1,4 @@
-import type { AgentTileEntry } from '@core/features/canvas/api/browser/stores/canvas-store';
+import type { AgentEntry } from '@core/features/agent-roster/api/browser/stores/agent-roster-store';
 import type { CompletionReport } from '@core/primitives/agents/api/completion-report';
 import { log } from '@core/primitives/logging/browser/logger';
 import {
@@ -58,11 +58,11 @@ export type RequestSayOptions = {
 export interface AgentRequestHost {
   /** Whether the developer lets agents send requests at all. */
   enabled(): boolean;
-  entryFor(conversationId: string): AgentTileEntry | undefined;
-  sender(entry: AgentTileEntry): RequestSender;
-  /** The agent on the canvas with exactly this Maestro name, whatever its case. */
-  agentNamed(name: string): AgentTileEntry | undefined;
-  /** The Maestro names of the agents on the canvas. */
+  entryFor(conversationId: string): AgentEntry | undefined;
+  sender(entry: AgentEntry): RequestSender;
+  /** The agent in Maestro with exactly this Maestro name, whatever its case. */
+  agentNamed(name: string): AgentEntry | undefined;
+  /** The Maestro names of the agents in Maestro. */
   agentNames(): string[];
   installedProviders(): Promise<readonly { id: string; name: string }[]>;
   /** True when the conductor can take a model turn now: idle, nothing pending or queued. */
@@ -80,7 +80,7 @@ export interface AgentRequestHost {
    */
   act(
     action: RequestAction,
-    context: { from: AgentTileEntry; targetId?: string }
+    context: { from: AgentEntry; targetId?: string }
   ): Promise<ToolOutcome>;
   /** Says a sentence to the developer (and shows it). */
   /**
@@ -187,7 +187,7 @@ const refuse = (message: string): AgentRequestAck => ({ accepted: false, message
  * permission request or a dialog), where it could be read as their answer.
  */
 export function atBlockingPrompt(
-  agent: Pick<AgentTileEntry, 'type' | 'status' | 'notificationType'>
+  agent: Pick<AgentEntry, 'type' | 'status' | 'notificationType'>
 ): boolean {
   return (
     agent.type === 'pty' &&
@@ -379,7 +379,7 @@ export class AgentRequestDesk {
     if (!this.host.entryFor(from)) {
       return {
         ack: refuse(
-          'Maestro does not show this conversation on its canvas, so the conductor cannot answer it.'
+          'Maestro does not list this conversation among its agents, so the conductor cannot answer it.'
         ),
       };
     }
@@ -392,7 +392,7 @@ export class AgentRequestDesk {
       const names = this.host.agentNames();
       return {
         ack: refuse(
-          `No agent named "${named}" is on the canvas. ${names.length > 0 ? `Agents: ${names.join(', ')}.` : 'There are no other agents.'}`
+          `No agent named "${named}" is in Maestro. ${names.length > 0 ? `Agents: ${names.join(', ')}.` : 'There are no other agents.'}`
         ),
       };
     }
@@ -681,7 +681,7 @@ export class AgentRequestDesk {
     const entry = this.host.entryFor(request.from.conversationId);
     if (!entry) {
       this.close(open);
-      return refused('The agent that asked is no longer on the canvas.');
+      return refused('The agent that asked is no longer in Maestro.');
     }
     const sender = this.host.sender(entry);
     const by = inRequestTurn ? 'conductor' : 'developer';
@@ -764,7 +764,7 @@ export class AgentRequestDesk {
     if (open.targetId && !target) {
       open.verdict = 'The agent it named is gone.';
       this.settle(open, { status: 'failed', detail: 'The agent you named is no longer there.' });
-      return refused('The agent the request named is no longer on the canvas.');
+      return refused('The agent the request named is no longer in Maestro.');
     }
     const action = spec.action?.(payload, {
       sender,
@@ -854,7 +854,7 @@ export class AgentRequestDesk {
 
   /**
    * One sentence for the developer's return: what agents asked that nobody answered. Each is told
-   * once, and only while its agent is still on the canvas. Null when there is nothing to tell.
+   * once, and only while its agent is still in Maestro. Null when there is nothing to tell.
    */
   takeMissed(): string | null {
     const cutoff = this.now() - MISSED_QUESTION_MS;
@@ -878,7 +878,7 @@ export class AgentRequestDesk {
   }
 
   /** An agent finished a turn: when its work was asked for by other agents, pass the reply on. */
-  relayFinished(entry: AgentTileEntry, report: CompletionReport | null): void {
+  relayFinished(entry: AgentEntry, report: CompletionReport | null): void {
     const watches = this.watches.get(entry.conversationId);
     if (!watches) return;
     this.watches.delete(entry.conversationId);
@@ -1083,7 +1083,7 @@ export class AgentRequestDesk {
       .send(request.from.conversationId, requestReplyText(request, outcome))
       .catch((error: unknown) => {
         log.warn('conductor: replying to an agent request failed', { error, id: request.id });
-        // Said even when the agent has left the canvas: that is often why it did not arrive.
+        // Said even when the agent has left Maestro: that is often why it did not arrive.
         const entry = this.host.entryFor(request.from.conversationId);
         const name = entry ? this.host.sender(entry).name : open.senderName;
         this.host.say(`${name} did not get my answer to its request: ${reason(error)}`, undefined, {
@@ -1106,8 +1106,8 @@ export class AgentRequestDesk {
     }
   }
 
-  /** The agents this agent started through its own spawn_agent requests, still on the canvas. */
-  private spawnedBy(requesterId: string): AgentTileEntry[] {
+  /** The agents this agent started through its own spawn_agent requests, still in Maestro. */
+  private spawnedBy(requesterId: string): AgentEntry[] {
     return (this.spawned.get(requesterId) ?? []).flatMap(
       (conversationId) => this.host.entryFor(conversationId) ?? []
     );
@@ -1137,7 +1137,7 @@ export class AgentRequestDesk {
     const allowed = own.map((entry) => this.host.sender(entry).name);
     return {
       ok: false,
-      error: `Nothing was stopped and the request is still open: stop_agents may name only agents this agent started through its own spawn_agent requests, and ${others.map((name) => `"${name}"`).join(', ')} ${others.length === 1 ? 'is' : 'are'} not one. ${allowed.length > 0 ? `It started: ${allowed.join(', ')}.` : 'It started none that are still on the canvas.'} Answer without stop_agents, or name only those.`,
+      error: `Nothing was stopped and the request is still open: stop_agents may name only agents this agent started through its own spawn_agent requests, and ${others.map((name) => `"${name}"`).join(', ')} ${others.length === 1 ? 'is' : 'are'} not one. ${allowed.length > 0 ? `It started: ${allowed.join(', ')}.` : 'It started none that are still in Maestro.'} Answer without stop_agents, or name only those.`,
     };
   }
 

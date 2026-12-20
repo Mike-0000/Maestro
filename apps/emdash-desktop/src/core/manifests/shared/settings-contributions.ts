@@ -1,9 +1,9 @@
 import { defaultAgentSettingsContribution } from '@core/features/agents/contributions/settings';
 import {
+  appBrowserSettingsContribution,
   browserPreviewSettingsContribution,
   browserSettingsContribution,
 } from '@core/features/browser/contributions/settings';
-import { canvasBrowserSettingsContribution } from '@core/features/canvas/contributions/settings';
 import { codexAccountsSettingsContribution } from '@core/features/claude-accounts/contributions/codex-settings';
 import { ompAccountsSettingsContribution } from '@core/features/claude-accounts/contributions/omp-settings';
 import { claudeAccountsSettingsContribution } from '@core/features/claude-accounts/contributions/settings';
@@ -46,7 +46,7 @@ export const appSettingsSchemaContributions = {
   terminal: terminalSettingsContribution,
   browserPreview: browserPreviewSettingsContribution,
   browser: browserSettingsContribution,
-  canvasBrowser: canvasBrowserSettingsContribution,
+  canvasBrowser: appBrowserSettingsContribution,
   claudeAccounts: claudeAccountsSettingsContribution,
   codexAccounts: codexAccountsSettingsContribution,
   ompAccounts: ompAccountsSettingsContribution,

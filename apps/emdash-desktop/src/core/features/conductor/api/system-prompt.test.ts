@@ -10,6 +10,11 @@ describe('CONDUCTOR_SYSTEM_PROMPT', () => {
     expect(CONDUCTOR_SYSTEM_PROMPT).not.toMatch(/\$\{/);
   });
 
+  it('speaks of task views, never of a canvas, desks, regions or tiles', () => {
+    expect(CONDUCTOR_SYSTEM_PROMPT).not.toMatch(/canvas|\bdesks?\b|\bregions?\b|\btiles?\b/i);
+    expect(CONDUCTOR_RULES).toContain("Each agent is a chat in its task's view");
+  });
+
   it('lets the report-back promise follow the Announcements line, mode by mode', () => {
     expect(CONDUCTOR_RULES).toContain(
       'The one exception is reporting back on an agent you started, and only as far as the Announcements line in the context says'

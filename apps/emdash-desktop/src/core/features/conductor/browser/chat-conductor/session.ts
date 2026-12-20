@@ -341,7 +341,7 @@ export interface TaskBrowserPort {
 
 /** A file the developer is asked to edit, as the conductor's `open_file` names it. */
 export type TaskFileRequest = {
-  /** The chat whose agent the file is for; a canvas window opens beside it. */
+  /** The chat whose agent the file is for. */
   conversationId: string;
   /** Absolute, or relative to the task's folder. */
   path: string;

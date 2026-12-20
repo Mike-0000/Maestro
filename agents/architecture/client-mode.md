@@ -32,7 +32,7 @@ telemetry off (`client-config.ts`).
 
 The profile slug rules, `clientUserDataDirName`, the switch and the `client-connection.json` schema
 live in `core/primitives/client-mode/api/client-profile.ts`, shared with the local app's
-**Clients** view (a left-sidebar entry between Canvas and Automations, hidden in client mode;
+**Clients** view (a left-sidebar entry above Automations, hidden in client mode;
 `core/features/client-profiles/browser/clients-page.tsx`). Its `clientProfiles` domain
 (`core/features/client-profiles/`) lists the profile directories in appData, shows each saved host
 URL without touching the encrypted token, and starts a profile by spawning
@@ -186,9 +186,8 @@ one viewer, the **brain**, runs the conductor's autonomous work, and every other
 - **Per-device presentation.** Device-scoped mementos (`defineMemento({ scope: 'device' })`) are
   stored as `<id>` for the host window and `<id>@<deviceId>` for a client, which starts from the
   host's value without writing it: navigation, history, sidebar, panel layouts, pane layout, task
-  chrome, terminal and diff selection, project view and chrome, and `canvas.view` (camera,
-  location, panes, project filter) over the shared `canvas.board`. The board's automatic writers
-  run only on the brain.
+  chrome, terminal and diff selection, and project view and chrome. The agents' spoken names
+  (`agents.names`) are shared by every viewer and written only by the brain.
 - **Terminals.** Each PTY has one size **driver** recorded on the host (`claimPtySize`,
   `releasePtySize`, the `ptySize` live model). The active viewer, or the first to size an
   unclaimed PTY, drives; other viewers keep the PTY's size and scale the grid down to fit, and

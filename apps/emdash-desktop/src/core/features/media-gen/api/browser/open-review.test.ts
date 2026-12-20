@@ -1,12 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
-  view: { viewId: 'canvas', params: {} as Record<string, string> },
+  view: { viewId: 'home', params: {} as Record<string, string> },
   navigate: vi.fn(),
   openTaskTabBeside: vi.fn(),
 }));
 
-vi.mock('@core/features/canvas/contributions/views', () => ({ canvasViewDef: { id: 'canvas' } }));
 vi.mock('@core/features/tasks/contributions/views', () => ({
   taskViewDef: Object.assign(
     (params: { projectId: string; taskId: string }) => ({ viewId: 'task', params }),
@@ -38,15 +37,15 @@ function show(viewId: string, params: Record<string, string> = {}): void {
 
 beforeEach(() => {
   vi.clearAllMocks();
-  show('canvas');
+  show('home');
   mocks.openTaskTabBeside.mockResolvedValue(true);
 });
 
 afterEach(() => vi.useRealTimers());
 
 describe('viewOnScreen', () => {
-  it('names the canvas, a task view, and everything else', () => {
-    expect(viewOnScreen()).toEqual({ kind: 'canvas' });
+  it('names a task view, and everything else', () => {
+    expect(viewOnScreen()).toEqual({ kind: 'other' });
     show('task', { projectId: 'p1', taskId: 't1' });
     expect(viewOnScreen()).toEqual({ kind: 'task', projectId: 'p1', taskId: 't1' });
     show('task', { projectId: 'p1' });
@@ -67,7 +66,6 @@ describe('placeReview', () => {
 
   it('offers it anywhere else unless the developer asked for it', () => {
     for (const view of [
-      { kind: 'canvas' },
       { kind: 'other' },
       { kind: 'task', projectId: 'p1', taskId: 't2' },
     ] as const) {

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import type { CanvasStore } from '@core/features/canvas/api/browser/stores/canvas-store';
+import type { AgentRosterStore } from '@core/features/agent-roster/api/browser/stores/agent-roster-store';
 import { deliverPromptWhenReady } from './deferred-prompt';
 import { PlanStore, type Plan, type PlannedSubtask } from './plan-store';
 import { spawnAgentTask, startAgentSession } from './spawn';
@@ -46,7 +46,7 @@ function subtask(title: string, state: PlannedSubtask['state'], error?: string):
 }
 
 function storeWith(subtasks: PlannedSubtask[]): PlanStore {
-  const store = new PlanStore({} as CanvasStore, { notify: vi.fn() });
+  const store = new PlanStore({} as AgentRosterStore, { notify: vi.fn() });
   const plan: Plan = {
     id: 'plan-1',
     goal: 'Replayable modes',
@@ -90,12 +90,11 @@ describe('PlanStore.startSummary', () => {
 describe('PlanStore delivering a deferred brief', () => {
   function startingStore() {
     const notify = vi.fn();
-    const canvas = {
+    const roster = {
       claimSpokenName: () => 'Xenon',
       releaseSpokenName: vi.fn(),
-      joinRegionOnArrival: vi.fn(),
-    } as unknown as CanvasStore;
-    const store = new PlanStore(canvas, { notify });
+    } as unknown as AgentRosterStore;
+    const store = new PlanStore(roster, { notify });
     const task = { ...subtask('Endless', 'pending'), owned_paths: ['src/modes/'] };
     store.plan = {
       id: 'plan-1',

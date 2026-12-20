@@ -1,9 +1,9 @@
 import type Anthropic from '@anthropic-ai/sdk';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type {
-  AgentTileEntry,
-  CanvasStore,
-} from '@core/features/canvas/api/browser/stores/canvas-store';
+  AgentEntry,
+  AgentRosterStore,
+} from '@core/features/agent-roster/api/browser/stores/agent-roster-store';
 import { DEFAULT_CONDUCTOR_SETTINGS, type ConductorStatus } from '../api/contract';
 import { ConductorStore, type ConductorVoicePort } from './conductor-store';
 import type * as Roster from './roster';
@@ -28,8 +28,8 @@ vi.mock('./investigation-client', () => ({
   runInvestigation: vi.fn(),
   runProjectLookup: vi.fn(),
 }));
-vi.mock('@core/features/canvas/contributions/browser/app-stores', () => ({
-  getCanvasBrowserHost: () => ({}),
+vi.mock('@core/features/browser/contributions/browser/app-stores', () => ({
+  getTaskAppBrowsers: () => ({}),
 }));
 vi.mock('@core/features/browser/api/browser/client', () => ({ getBrowserClient: vi.fn() }));
 vi.mock('@core/features/agents/api/browser/client', () => ({ getAgentsClient: vi.fn() }));
@@ -78,9 +78,8 @@ const ATTENTION_ONLY =
   'Announcements: only agents that need the developer; a finished agent with nothing for them is shown, not spoken.';
 const OFF = 'Announcements: off; nothing is spoken when an agent finishes or needs the developer.';
 
-function agent(): AgentTileEntry {
+function agent(): AgentEntry {
   return {
-    tileId: 'tile-atlas',
     conversationId: 'conv-atlas',
     taskId: 'task-atlas',
     projectId: 'proj',
@@ -101,45 +100,24 @@ function agent(): AgentTileEntry {
     linesDeleted: 0,
     createdAt: null,
     lastInteractedAt: null,
-  } as unknown as AgentTileEntry;
+  } as unknown as AgentEntry;
 }
 
-function fakeCanvas(entries: AgentTileEntry[]): CanvasStore {
+function fakeRoster(entries: AgentEntry[]): AgentRosterStore {
   return {
-    agentEntries: entries,
-    visibleAgentEntries: entries,
+    entries,
+    entry: (conversationId: string) =>
+      entries.find((candidate) => candidate.conversationId === conversationId),
     attentionEntries: [],
-    browserEntries: [],
-    visibleBrowserEntries: [],
     projectOptions: [{ id: 'proj', name: 'demo' }],
-    projectFilter: 'proj',
-    regionEntries: [],
-    layoutWindows: [],
-    selection: [],
-    lastChange: null,
-    focusedTileId: null,
-    focusedRegionId: null,
-    multiCanvas: false,
-    stageActive: false,
-    currentRegion: () => null,
-    previousRegionId: null,
-    newestRegionId: null,
-    visibleTileIds: () => entries.map((entry) => entry.tileId),
-    location: { kind: 'board', regionScope: null },
-    noteDrop: null,
     insights: new Map(),
     spokenName: () => 'Atlas',
     formerNamesOf: () => [],
-    isOffBoard: () => false,
     waitingSince: () => undefined,
-    regionOf: () => null,
-    windowName: (id: string) => id,
-    entryForTile: () => undefined,
     insight: () => undefined,
     setInsight: vi.fn(),
     addNote: vi.fn(),
-    browserForTask: () => undefined,
-  } as unknown as CanvasStore;
+  } as unknown as AgentRosterStore;
 }
 
 function voice(): ConductorVoicePort {
@@ -161,7 +139,7 @@ function setup(settings: Partial<ConductorStatus['settings']> = {}) {
     investigator: { state: 'unavailable', reason: 'off' },
     settings: { ...DEFAULT_CONDUCTOR_SETTINGS, completionFollowUp: false, ...settings },
   } as unknown as ConductorStatus;
-  const store = new ConductorStore(fakeCanvas([agent()]), voice());
+  const store = new ConductorStore(fakeRoster([agent()]), voice());
   store.status = mocks.status as ConductorStatus;
   return store;
 }

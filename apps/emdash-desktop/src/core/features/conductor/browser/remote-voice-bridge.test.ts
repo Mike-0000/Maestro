@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import type { CanvasStore } from '@core/features/canvas/api/browser/stores/canvas-store';
+import type { AgentRosterStore } from '@core/features/agent-roster/api/browser/stores/agent-roster-store';
 import { getRemoteAccessClient } from '@core/features/remote-access/api/browser/client';
 import { BrainRole } from '@core/features/viewers/api/browser/brain-role';
 import { onBrainCommand } from '@core/features/viewers/api/browser/relay';
@@ -15,7 +15,7 @@ import { startWhenBrain } from './view/brain-work';
 vi.mock('./roster', () => ({
   buildRoster: () => [
     { id: 'c1', name: 'Atlas', providerLabel: 'Claude', taskName: 'Fix build' },
-    { id: 'c2', name: 'Bravo', providerLabel: 'Codex', taskName: 'Docs', hidden: true },
+    { id: 'c2', name: 'Bravo', providerLabel: 'Codex', taskName: 'Docs' },
   ],
 }));
 vi.mock('@core/features/viewers/api/browser/relay', () => ({
@@ -43,11 +43,11 @@ function conductor(overrides: Partial<ConductorStore> = {}): ConductorStore {
   } as unknown as ConductorStore;
 }
 
-const canvas = {} as CanvasStore;
+const roster = {} as AgentRosterStore;
 const brain = { viewerId: 'me', epoch: 2, channel: crypto.randomUUID() };
 
 describe('conductorSnapshot', () => {
-  it('mirrors the heads-up display and names only the visible agents', () => {
+  it('mirrors the heads-up display and names every agent', () => {
     const snapshot = conductorSnapshot(
       conductor({
         phase: 'acting',
@@ -65,7 +65,7 @@ describe('conductorSnapshot', () => {
           armedAt: 5,
         },
       }),
-      canvas,
+      roster,
       brain
     );
 
@@ -86,7 +86,7 @@ describe('conductorSnapshot', () => {
         durationMs: 30_000,
       },
       plan: null,
-      agentNames: ['Atlas'],
+      agentNames: ['Atlas', 'Bravo'],
       vocabulary: ['Atlas', 'Bravo'],
     });
   });
@@ -102,7 +102,7 @@ describe('conductorSnapshot', () => {
           },
         },
       } as never),
-      canvas,
+      roster,
       brain
     );
 
@@ -117,7 +117,7 @@ describe('conductorSnapshot', () => {
   it('caps the vocabulary sent for speech-to-text', () => {
     const words = Array.from({ length: 300 }, (_, index) => `word${index}`);
     expect(
-      conductorSnapshot(conductor({ vocabulary: () => words }), canvas, brain).vocabulary
+      conductorSnapshot(conductor({ vocabulary: () => words }), roster, brain).vocabulary
     ).toHaveLength(200);
   });
 });
@@ -146,7 +146,7 @@ describe('runRemoteConductorCommand', () => {
     };
     const confirmPending = vi.fn();
     const store = conductor({ pending, confirmPending });
-    const targetId = conductorSnapshot(store, canvas, brain).pending!.targetId!;
+    const targetId = conductorSnapshot(store, roster, brain).pending!.targetId!;
     const answer = { type: 'respond', epoch: 2, decision: 'yes', targetId } as const;
     expect(runRemoteConductorCommand(store, { type: 'utterance', epoch: 2, text: 'yes' })).toBe(
       false
@@ -154,11 +154,11 @@ describe('runRemoteConductorCommand', () => {
     store.pending = { ...pending };
     expect(runRemoteConductorCommand(store, answer)).toBe(false);
     store.pending = { ...pending, startedAt: now - 31_000 };
-    const expired = conductorSnapshot(store, canvas, brain).pending!.targetId!;
+    const expired = conductorSnapshot(store, roster, brain).pending!.targetId!;
     expect(runRemoteConductorCommand(store, { ...answer, targetId: expired })).toBe(false);
     expect(confirmPending).not.toHaveBeenCalled();
     store.pending = { ...pending };
-    const current = conductorSnapshot(store, canvas, brain).pending!.targetId!;
+    const current = conductorSnapshot(store, roster, brain).pending!.targetId!;
     expect(runRemoteConductorCommand(store, { ...answer, targetId: current })).toBe(true);
     expect(confirmPending).toHaveBeenCalledOnce();
   });
@@ -168,11 +168,11 @@ describe('runRemoteConductorCommand', () => {
     const proposal = { goal: 'Build', status: 'proposed', subtasks: [] };
     const plans = { plan: proposal, approve };
     const store = conductor({ plans } as never);
-    const targetId = conductorSnapshot(store, canvas, brain).plan!.targetId!;
+    const targetId = conductorSnapshot(store, roster, brain).plan!.targetId!;
     const answer = { type: 'respond', decision: 'yes', targetId, epoch: 2 } as const;
     plans.plan = { ...proposal };
     expect(runRemoteConductorCommand(store, answer)).toBe(false);
-    const current = conductorSnapshot(store, canvas, brain).plan!.targetId!;
+    const current = conductorSnapshot(store, roster, brain).plan!.targetId!;
     expect(runRemoteConductorCommand(store, { ...answer, targetId: current })).toBe(true);
     plans.plan.status = 'running';
     expect(runRemoteConductorCommand(store, { ...answer, targetId: current })).toBe(false);
@@ -191,7 +191,7 @@ describe('with several viewers', () => {
     const role = new BrainRole({ viewerId: 'me', released: async () => {}, reload: vi.fn() });
     const unregister = startWhenBrain(
       (work) => role.whenBrain(work),
-      [() => startRemoteVoiceBridge(conductor(), canvas, role)]
+      [() => startRemoteVoiceBridge(conductor(), roster, role)]
     );
     role.applyState({ ...EMPTY_VIEWERS_STATE, epoch: 1, holder: 'other' });
     await new Promise((resolve) => setTimeout(resolve, 0));

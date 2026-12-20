@@ -191,7 +191,7 @@ export function announcedKey(entry: {
 }
 
 /**
- * The agent states already announced, kept across restarts. After a restart the canvas loads its
+ * The agent states already announced, kept across restarts. After a restart the roster loads its
  * agents after the conductor started, so an agent that finished long ago looked newly finished
  * and was announced again on every start. A state stays known while the agent stays in it; once
  * it moves to any other state, the next announcement of that state is news again.

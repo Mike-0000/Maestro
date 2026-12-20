@@ -65,11 +65,7 @@ export function answersMaestro(text: string, floor: MaestroFloor): boolean {
   if ((floor.pending || floor.busy) && isPureStop(text)) return true;
   if (!floor.pending) return false;
   const command = parseCommand(text, [], null);
-  return (
-    command?.kind === 'confirm' ||
-    command?.kind === 'reject' ||
-    (command?.kind === 'close' && command.agent === null)
-  );
+  return command?.kind === 'confirm' || command?.kind === 'reject';
 }
 
 /** "send it", "submit", "press enter": what sends dictated words that are waiting. */
