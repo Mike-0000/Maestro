@@ -34,34 +34,37 @@ describe('vibe add-on', () => {
       VIBE_TIERS.map((tier) => [tier.name, `${tier.modelName} ${tier.effort}/${tier.proEffort}`])
     );
     expect(tiers).toEqual({
-      'vibe-architect': 'Fable 5.2 medium/high',
-      'vibe-planner': 'Opus 5.5 medium/high',
-      'vibe-builder': 'Opus 5.5 medium/high',
-      'vibe-engineer': 'Opus 5.5 medium/high',
-      'vibe-designer': 'Opus 5.5 medium/high',
-      'vibe-runner': 'Sonnet 5.5 low/medium',
+      'vibe-architect': 'Opus 5.6 high/xhigh',
+      'vibe-planner': 'Opus 5.6 medium/high',
+      'vibe-builder': 'Opus 5.6 medium/high',
+      'vibe-engineer': 'Opus 5.6 medium/high',
+      'vibe-designer': 'Opus 5.6 medium/xhigh',
+      'vibe-runner': 'Sonnet 5.6 low/medium',
     });
     expect(VIBE_TIERS.map((tier) => tier.name)).toContain(VIBE_DEFAULT_TIER);
   });
 
-  it('runs the designer on Opus normally and on Fable in pro mode, every other tier unchanged', () => {
+  it('runs every tier on the same model in every mode', () => {
     const proModels = Object.fromEntries(
       VIBE_TIERS.map((tier) => [tier.name, `${proModelNameOf(tier)} ${proModelOf(tier)}`])
     );
     expect(proModels).toEqual({
-      'vibe-architect': 'Fable 5.2 fable',
-      'vibe-planner': 'Opus 5.5 opus',
-      'vibe-builder': 'Opus 5.5 opus',
-      'vibe-engineer': 'Opus 5.5 opus',
-      'vibe-designer': 'Fable 5.2 fable',
-      'vibe-runner': 'Sonnet 5.5 sonnet',
+      'vibe-architect': 'Opus 5.6 opus',
+      'vibe-planner': 'Opus 5.6 opus',
+      'vibe-builder': 'Opus 5.6 opus',
+      'vibe-engineer': 'Opus 5.6 opus',
+      'vibe-designer': 'Opus 5.6 opus',
+      'vibe-runner': 'Sonnet 5.6 sonnet',
     });
-    const designer = fileAt('agents/vibe-designer.md');
-    expect(frontmatter(designer).model).toBe('opus');
-    expect(designer).toContain('In pro and extreme mode the director runs you on Fable 5.2.');
-    expect(fileAt('skills/vibe/SKILL.md')).toContain(
-      '| `vibe-designer` | Opus 5.5: `opus`, `low` | Opus 5.5: `opus`, `medium` | ' +
-        'Fable 5.2: `fable`, `high` | Fable 5.2: `fable`, `xhigh` |'
+    const skill = fileAt('skills/vibe/SKILL.md');
+    expect(skill).not.toContain('fable');
+    expect(skill).toContain(
+      '| `vibe-architect` | Opus 5.6: `opus`, `medium` | Opus 5.6: `opus`, `high` | ' +
+        'Opus 5.6: `opus`, `xhigh` | Opus 5.6: `opus`, `max` |'
+    );
+    expect(skill).toContain(
+      '| `vibe-designer` | Opus 5.6: `opus`, `low` | Opus 5.6: `opus`, `medium` | ' +
+        'Opus 5.6: `opus`, `xhigh` | Opus 5.6: `opus`, `max` |'
     );
   });
 
@@ -85,11 +88,11 @@ describe('vibe add-on', () => {
       ])
     );
     expect(efforts).toEqual({
-      'vibe-architect': 'low/medium/high/xhigh',
+      'vibe-architect': 'medium/high/xhigh/max',
       'vibe-planner': 'low/medium/high/xhigh',
       'vibe-builder': 'low/medium/high/xhigh',
       'vibe-engineer': 'low/medium/high/xhigh',
-      'vibe-designer': 'low/medium/high/xhigh',
+      'vibe-designer': 'low/medium/xhigh/max',
       'vibe-runner': 'low/low/medium/high',
     });
     for (const tier of VIBE_TIERS) {
@@ -137,12 +140,13 @@ describe('vibe add-on', () => {
     expect(frontmatter(fileAt('agents/vibe-runner.md')).description).toContain(
       '(Sonnet, low effort; low in light mode, medium in pro mode, high in extreme mode)'
     );
-    expect(frontmatter(fileAt('agents/vibe-designer.md')).description).toContain(
-      'xhigh in extreme mode, pro and extreme on Fable)'
-    );
+    expect(frontmatter(fileAt('agents/vibe-architect.md'))).toMatchObject({
+      model: 'opus',
+      effort: 'high',
+    });
   });
 
-  it('is a newer version than the release before light and extreme mode', () => {
-    expect(vibeAddon.version).toBeGreaterThanOrEqual(5);
+  it('is a newer version than the release that still ran tiers on Fable', () => {
+    expect(vibeAddon.version).toBeGreaterThanOrEqual(7);
   });
 });

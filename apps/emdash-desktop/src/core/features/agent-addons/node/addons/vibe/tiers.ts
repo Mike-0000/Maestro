@@ -49,10 +49,10 @@ export const VIBE_TIERS: readonly VibeTier[] = [
   {
     name: 'vibe-architect',
     role: 'Architect',
-    model: 'fable',
-    modelName: 'Fable 5.2',
-    effort: 'medium',
-    proEffort: 'high',
+    model: 'opus',
+    modelName: 'Opus 5.6',
+    effort: 'high',
+    proEffort: 'xhigh',
     routing:
       'High-level and intense planning: architecture, system design with real trade-offs, ' +
       'splitting a large feature into workstreams, plans for risky or wide changes',
@@ -70,7 +70,7 @@ export const VIBE_TIERS: readonly VibeTier[] = [
     name: 'vibe-planner',
     role: 'Planner',
     model: 'opus',
-    modelName: 'Opus 5.5',
+    modelName: 'Opus 5.6',
     effort: 'medium',
     proEffort: 'high',
     routing:
@@ -89,7 +89,7 @@ export const VIBE_TIERS: readonly VibeTier[] = [
     name: 'vibe-builder',
     role: 'Builder',
     model: 'opus',
-    modelName: 'Opus 5.5',
+    modelName: 'Opus 5.6',
     effort: 'medium',
     proEffort: 'high',
     routing:
@@ -109,7 +109,7 @@ export const VIBE_TIERS: readonly VibeTier[] = [
     name: 'vibe-engineer',
     role: 'Engineer',
     model: 'opus',
-    modelName: 'Opus 5.5',
+    modelName: 'Opus 5.6',
     effort: 'medium',
     proEffort: 'high',
     routing:
@@ -128,11 +128,9 @@ export const VIBE_TIERS: readonly VibeTier[] = [
     name: 'vibe-designer',
     role: 'Designer',
     model: 'opus',
-    modelName: 'Opus 5.5',
-    proModel: 'fable',
-    proModelName: 'Fable 5.2',
+    modelName: 'Opus 5.6',
     effort: 'medium',
-    proEffort: 'high',
+    proEffort: 'xhigh',
     routing:
       'Front-end design: anything that invents new UI, layout, CSS, styles, theme tokens, ' +
       'motion, or visual polish, and reviews of how a UI looks',
@@ -150,7 +148,7 @@ export const VIBE_TIERS: readonly VibeTier[] = [
     name: 'vibe-runner',
     role: 'Runner',
     model: 'sonnet',
-    modelName: 'Sonnet 5.5',
+    modelName: 'Sonnet 5.6',
     effort: 'low',
     proEffort: 'medium',
     routing:
