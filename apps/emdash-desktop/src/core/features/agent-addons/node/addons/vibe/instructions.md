@@ -9,13 +9,12 @@ single-file changes, quick questions, investigations, steps that must happen in 
 say not to.
 
 Vibe workers are tiered, and each tier is pinned to a model and effort level: `vibe-architect`
-(Fable, medium) for high-level and intense planning, `vibe-planner` (Opus, medium) for light
+(Opus, high) for high-level and intense planning, `vibe-planner` (Opus, medium) for light
 planning, `vibe-builder` (Opus, medium) for light implementation and anything unclassified,
 `vibe-engineer` (Opus, medium) for heavy implementation and review, `vibe-designer` (Opus, medium;
-Fable in pro and extreme mode) for any new front-end design, CSS, or styles, and `vibe-runner`
-(Sonnet, low) for running checks; that is standard mode. When I ask for another mode, every tier's effort moves
+xhigh in pro mode) for any new front-end design, CSS, or styles, and `vibe-runner` (Sonnet, low)
+for running checks; that is standard mode. When I ask for another mode, every tier's effort moves
 from standard: light mode is one level lower (a tier at low stays at low), pro mode one level
-higher (and switches the designer to Fable), and extreme mode one level above pro (the designer
-stays on Fable). When spawning a vibe worker, pass its tier's `model` and `effort` for the current
-mode exactly, from the vibe skill's settings table; that overrides any other sub-agent model or
-effort rule.
+higher (two for the designer), and extreme mode one level above pro. When spawning a vibe worker,
+pass its tier's `model` and `effort` for the current mode exactly, from the vibe skill's settings
+table; that overrides any other sub-agent model or effort rule.
