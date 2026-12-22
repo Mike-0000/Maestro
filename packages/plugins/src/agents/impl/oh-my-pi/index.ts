@@ -13,6 +13,7 @@ import { createNativeAcpBehavior } from '../../helpers/acp-stdio';
 import {
   MAESTRO_CONDUCTOR_POLICY,
   MAESTRO_FILE_TOOLS_POLICY,
+  MAESTRO_OMP_PEERS_POLICY,
 } from '../../helpers/maestro-guidance';
 import { ompAuthStatus } from './auth';
 import { icon } from './icon';
@@ -21,7 +22,7 @@ import { OH_MY_PI_EXTENSION_CONTENT } from './plugin-file';
 const OH_MY_PI_EXTENSION_PATH = 'extensions/emdash-hook.ts';
 
 /** Everything Maestro appends to Oh My Pi's system prompt. */
-export const OMP_SYSTEM_PROMPT_APPEND = `${MAESTRO_CONDUCTOR_POLICY} ${MAESTRO_FILE_TOOLS_POLICY}`;
+export const OMP_SYSTEM_PROMPT_APPEND = `${MAESTRO_CONDUCTOR_POLICY} ${MAESTRO_OMP_PEERS_POLICY} ${MAESTRO_FILE_TOOLS_POLICY}`;
 
 const SYSTEM_PROMPT_FLAG = /^--(append-)?system-prompt(-template)?(=|$)/;
 

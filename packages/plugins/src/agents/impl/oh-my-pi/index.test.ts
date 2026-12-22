@@ -75,6 +75,7 @@ describe('oh-my-pi Maestro guidance', () => {
     expect(OMP_SYSTEM_PROMPT_APPEND).not.toMatch(/[\r\n"%^&|<>!@]/);
     expect(OMP_SYSTEM_PROMPT_APPEND).toMatch(/conductor_request/);
     expect(OMP_SYSTEM_PROMPT_APPEND).toMatch(/If you get stuck/);
+    expect(OMP_SYSTEM_PROMPT_APPEND).toMatch(/agent:\/\/peers/);
     expect(OMP_SYSTEM_PROMPT_APPEND).toMatch(/open_file/);
     expect(OMP_SYSTEM_PROMPT_APPEND).toMatch(/show_markdown/);
     expect(OMP_SYSTEM_PROMPT_APPEND).toMatch(/chorus-browser/);

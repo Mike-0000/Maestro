@@ -36,6 +36,11 @@ export interface FrontConductorSource {
    * ("Act on my behalf"): what goes wrong there is that conductor's to handle first.
    */
   actsFor?(conversationId: string): boolean;
+  /**
+   * Whether the developer directs this chat's task themselves: "Act on my behalf" and YOLO are
+   * both off there, so nothing may be decided in their place.
+   */
+  developerDirects?(conversationId: string): boolean;
 }
 
 /** How the HUD names the chat conductor it addresses. */

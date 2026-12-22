@@ -139,6 +139,27 @@ describe('a deleted task', () => {
   });
 });
 
+describe('a task the developer directs themselves', () => {
+  it('is one whose switch is off; a task never opened follows the default', async () => {
+    const { manager, login, setReady } = setup();
+    // Never opened: the default from settings lets the conductor act.
+    expect(manager.developerDirects('conv-atlas')).toBe(false);
+    await login.attach();
+    expect(manager.developerDirects('conv-atlas')).toBe(false);
+    login.setAutonomy(false);
+    expect(manager.developerDirects('conv-atlas')).toBe(true);
+    expect(manager.developerDirects('conv-bravo')).toBe(true);
+    expect(manager.developerDirects('conv-cid')).toBe(false);
+    login.setYolo(true);
+    expect(manager.developerDirects('conv-atlas')).toBe(false);
+    login.setYolo(false);
+    login.setAutonomy(false);
+    setReady(false);
+    expect(manager.developerDirects('conv-atlas')).toBe(false);
+    expect(manager.developerDirects('conv-gone')).toBe(false);
+  });
+});
+
 describe('the chats whose conductor decides what the developer is told', () => {
   it('are the chats of followed tasks, while conductors run and the setting is on', async () => {
     const { manager, login, setReady } = setup();
