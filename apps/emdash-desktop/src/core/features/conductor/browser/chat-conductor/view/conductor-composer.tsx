@@ -235,7 +235,8 @@ export function ComposerTools({
         <Tooltip.Content side="top" align="start" className="max-w-xs">
           On: when the agent finishes or asks something while you are away, the conductor may prompt
           it, answer it or interrupt it, within what you asked for. Off: it only tells you what
-          happened and what it would do. What you ask for directly is always done.
+          happened and what it would do, and answers no agent in your place. What you ask for
+          directly is always done, and agents always message each other directly.
         </Tooltip.Content>
       </Tooltip.Root>
       <Tooltip.Root>

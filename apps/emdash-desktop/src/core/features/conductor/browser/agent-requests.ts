@@ -12,6 +12,7 @@ import {
   deniedContextLines,
   requestContextLines,
   requestReplyText,
+  DEVELOPER_DIRECTS_MESSAGE,
   validateAgentRequest,
   type AgentRequest,
   type AgentRequestAck,
@@ -67,6 +68,11 @@ export interface AgentRequestHost {
   installedProviders(): Promise<readonly { id: string; name: string }[]>;
   /** True when the conductor can take a model turn now: idle, nothing pending or queued. */
   free(): boolean;
+  /**
+   * Whether the conductor may decide for the developer in this agent's task ("Act on my behalf",
+   * or YOLO). False: the developer directs it themselves, and no model answers in their place.
+   */
+  actsFor(conversationId: string): boolean;
   /** Whether a model is configured to decide requests. */
   canDecide(): boolean;
   /**
@@ -88,8 +94,11 @@ export interface AgentRequestHost {
    * conductor can then deliver it as that agent's call, and bind the developer's answer to it.
    */
   say(text: string, about?: RequestSayContext, options?: RequestSayOptions): void;
-  /** Types text into a running agent's terminal, once that is safe. */
-  send(conversationId: string, text: string): Promise<void>;
+  /**
+   * Types text into a running agent's terminal, once that is safe. `quiet`: the developer is not
+   * told while it waits (one agent's message to another is not the conductor's news).
+   */
+  send(conversationId: string, text: string, options?: { readonly quiet?: boolean }): Promise<void>;
   /**
    * Whether the developer wrote to this agent themselves after `since` (epoch ms): a prompt of
    * their own words, typed in its terminal or chat input. Never what Maestro sent it.
@@ -155,6 +164,11 @@ type Watch = { readonly requestId: string; readonly requesterId: string; readonl
 export const MAX_OPEN_REQUESTS_PER_AGENT = 3;
 /** Requests one agent may send inside the window below, whatever becomes of them. */
 export const MAX_REQUESTS_PER_WINDOW = 8;
+/**
+ * Messages one agent may send straight to others inside the window. They cost no model turn and
+ * leave nothing open, so this only stops agents answering each other in a loop.
+ */
+export const MAX_MESSAGES_PER_WINDOW = 30;
 const RATE_WINDOW_MS = 10 * 60_000;
 /** How long an open request waits before the agent is told to carry on. */
 export const DEVELOPER_ANSWER_MS = 10 * 60_000;
@@ -217,10 +231,13 @@ export function newlyCompleted(
  * Holds the requests agents sent the conductor until they are settled. Every request is checked
  * and accepted or refused the moment it arrives; what happens next depends on who decides its
  * kind. A report is spoken and closed. A question for the developer is spoken and waits for them.
+ * A message to another agent in the same project is delivered as written, with no decision.
  * Anything the conductor may decide gets one model turn when the conductor is free, and that turn
- * settles it: the developer is not asked, because they are often away. Only when no model is
- * configured does such a request wait for the developer. Whatever the ending, the asking agent
- * gets one reply typed into its terminal.
+ * settles it: the developer is not asked, because they are often away. That holds only where the
+ * developer lets the conductor act for them. In a task they direct themselves, a question for the
+ * conductor is refused at once and any other request waits for the developer, as it does when no
+ * model is configured. Whatever the ending, the asking agent gets one reply typed into its
+ * terminal, except for a delivered message, which needs none.
  */
 export class AgentRequestDesk {
   private readonly open = new Map<string, OpenRequest>();
@@ -294,16 +311,21 @@ export class AgentRequestDesk {
       await acknowledge(admitted.ack).catch(() => false);
       return;
     }
-    const { valid, targetId, slot } = admitted;
+    const { valid, targetId, slot, direct } = admitted;
     const from = request.from.conversationId;
     try {
       const unavailable = await this.missingProvider(valid);
-      const ack = unavailable ? refuse(unavailable) : { accepted: true, message: accepted(valid) };
+      const ack = unavailable
+        ? refuse(unavailable)
+        : { accepted: true, message: this.acceptedText(valid, direct) };
       if (unavailable) this.noteRefused(request, unavailable);
       const delivered = await acknowledge(ack).catch(() => false);
-      if (delivered && ack.accepted) this.accept(valid, targetId);
+      if (delivered && ack.accepted) {
+        if (direct && targetId) this.passOn(valid, targetId);
+        else this.accept(valid, targetId);
+      }
       // Maestro's own refusal, or a verdict the agent never got, does not count against it.
-      else this.refund(from, slot);
+      else this.refund(windowKey(from, direct), slot);
     } finally {
       const left = (this.admitting.get(from) ?? 1) - 1;
       if (left > 0) this.admitting.set(from, left);
@@ -354,17 +376,19 @@ export class AgentRequestDesk {
   }
 
   /** Gives back the window slot a request took. */
-  private refund(from: string, slot: number): void {
-    const attempts = this.attempts.get(from);
+  private refund(key: string, slot: number): void {
+    const attempts = this.attempts.get(key);
     const at = attempts?.indexOf(slot) ?? -1;
     if (!attempts || at < 0) return;
     attempts.splice(at, 1);
-    if (attempts.length === 0) this.attempts.delete(from);
+    if (attempts.length === 0) this.attempts.delete(key);
   }
 
   private admit(
     request: AgentRequest
-  ): { ack: AgentRequestAck } | { valid: ValidAgentRequest; targetId?: string; slot: number } {
+  ):
+    | { ack: AgentRequestAck }
+    | { valid: ValidAgentRequest; targetId?: string; slot: number; direct: boolean } {
     if (!this.host.enabled()) {
       return {
         ack: refuse(
@@ -376,7 +400,8 @@ export class AgentRequestDesk {
     if (!validated.ok) return { ack: refuse(validated.error) };
     const valid = validated.value;
     const from = request.from.conversationId;
-    if (!this.host.entryFor(from)) {
+    const asking = this.host.entryFor(from);
+    if (!asking) {
       return {
         ack: refuse(
           'Maestro does not list this conversation among its agents, so the conductor cannot answer it.'
@@ -385,6 +410,10 @@ export class AgentRequestDesk {
     }
     if (this.open.has(request.id)) {
       return { ack: refuse(`Request ${request.id} is already open.`) };
+    }
+    // Checked before the limits: a refusal that is no fault of the agent's uses up nothing.
+    if (valid.spec.decidedBy === 'conductor' && !valid.spec.action && !this.host.actsFor(from)) {
+      return { ack: refuse(DEVELOPER_DIRECTS_MESSAGE) };
     }
     const named = valid.spec.target?.(valid.payload);
     const target = named ? this.host.agentNamed(named) : undefined;
@@ -399,11 +428,17 @@ export class AgentRequestDesk {
     if (target?.conversationId === from) {
       return { ack: refuse(`"${named}" is you. Name another agent.`) };
     }
+    // Another project is another trust boundary: a message there is still decided on.
+    const direct = valid.spec.direct === true && target?.projectId === asking.projectId;
     const mine = [...this.open.values()].filter(
       (other) => other.valid.request.from.conversationId === from
     );
     const pending = this.admitting.get(from) ?? 0;
-    if (valid.spec.decidedBy !== 'nobody' && mine.length + pending >= MAX_OPEN_REQUESTS_PER_AGENT) {
+    if (
+      !direct &&
+      valid.spec.decidedBy !== 'nobody' &&
+      mine.length + pending >= MAX_OPEN_REQUESTS_PER_AGENT
+    ) {
       return {
         ack: refuse(
           `You already have ${mine.length + pending} open requests${mine.length > 0 ? ` (${mine.map((other) => other.valid.request.id).join(', ')})` : ''}. Wait for their answers.`
@@ -411,17 +446,18 @@ export class AgentRequestDesk {
       };
     }
     const cutoff = this.now() - RATE_WINDOW_MS;
-    const recent = (this.attempts.get(from) ?? []).filter((at) => at > cutoff);
-    if (recent.length >= MAX_REQUESTS_PER_WINDOW) {
-      this.attempts.set(from, recent);
+    const key = windowKey(from, direct);
+    const recent = (this.attempts.get(key) ?? []).filter((at) => at > cutoff);
+    if (recent.length >= (direct ? MAX_MESSAGES_PER_WINDOW : MAX_REQUESTS_PER_WINDOW)) {
+      this.attempts.set(key, recent);
       return {
         ack: refuse('Too many requests in a short time. Wait a few minutes before asking again.'),
       };
     }
     const slot = this.now();
-    this.attempts.set(from, [...recent, slot]);
+    this.attempts.set(key, [...recent, slot]);
     this.admitting.set(from, pending + 1);
-    return { valid, slot, ...(target ? { targetId: target.conversationId } : {}) };
+    return { valid, slot, direct, ...(target ? { targetId: target.conversationId } : {}) };
   }
 
   /** Why the provider a request needs cannot be used, or null. */
@@ -434,6 +470,70 @@ export class AgentRequestDesk {
       return null;
     }
     return `Provider "${provider}" is not installed. Installed: ${installed.map((candidate) => `${candidate.id} (${candidate.name})`).join(', ')}.`;
+  }
+
+  /** Whether only the developer can settle a request of this kind from this agent. */
+  private forDeveloper(valid: ValidAgentRequest): boolean {
+    return (
+      valid.spec.decidedBy === 'developer' ||
+      (valid.spec.decidedBy === 'conductor' &&
+        !this.host.actsFor(valid.request.from.conversationId))
+    );
+  }
+
+  private acceptedText(valid: ValidAgentRequest, direct: boolean): string {
+    const { id } = valid.request;
+    if (direct) {
+      const replies = valid.spec.reportBack?.(valid.payload)
+        ? ' Its final reply will arrive in this conversation.'
+        : '';
+      return `Message ${id} is on its way straight to that agent. You hear back only if it cannot be delivered.${replies} Carry on; do not poll.`;
+    }
+    if (valid.spec.decidedBy === 'nobody') {
+      return `Request ${id}: the conductor is telling the developer. No reply follows.`;
+    }
+    return this.forDeveloper(valid)
+      ? `Request ${id} accepted: the conductor is asking the developer. ${ACCEPTED_TAIL}`
+      : `Request ${id} accepted: the conductor will decide it. ${ACCEPTED_TAIL}`;
+  }
+
+  /**
+   * Delivers one agent's message to another as written: no model turn, nothing said to the
+   * developer, and nothing left open. The asking agent hears of it again only when it fails.
+   */
+  private passOn(valid: ValidAgentRequest, targetId: string): void {
+    const { request, spec, payload } = valid;
+    const from = request.from.conversationId;
+    const entry = this.host.entryFor(from);
+    const target = this.host.entryFor(targetId);
+    if (!entry) return;
+    const sender = this.host.sender(entry);
+    const targetName = target ? this.host.sender(target).name : undefined;
+    const action = spec.action?.(payload, {
+      sender,
+      id: request.id,
+      ...(targetName ? { target: targetName } : {}),
+    });
+    const note = (outcome: string, reply: string) =>
+      this.host.record({
+        said: `[request ${request.id}] ${sender.name}: ${request.kind}`,
+        tool: 'agent_request',
+        outcome,
+        reply,
+        request: spec.body(payload, targetName),
+      });
+    void this.host
+      .send(targetId, String(action?.input.text ?? ''), { quiet: true })
+      .then(() => {
+        if (spec.reportBack?.(payload)) {
+          this.watch(targetId, { requestId: request.id, requesterId: from, at: this.now() });
+        }
+        note('delivered', `Delivered to ${targetName ?? 'the agent'} as written.`);
+      })
+      .catch((error: unknown) => {
+        note('undelivered', reason(error));
+        this.tell(request, sender.name, { status: 'undelivered', detail: reason(error) });
+      });
   }
 
   private accept(valid: ValidAgentRequest, targetId?: string): void {
@@ -480,8 +580,14 @@ export class AgentRequestDesk {
     };
     this.open.set(request.id, open);
     this.arm(open);
-    if (spec.decidedBy === 'developer') {
-      const spoken = spec.spoken(sender.name, valid.payload);
+    if (this.forDeveloper(valid)) {
+      const target = targetId ? this.host.entryFor(targetId) : undefined;
+      const asks = spec.spoken(
+        sender.name,
+        valid.payload,
+        target ? this.host.sender(target).name : undefined
+      );
+      const spoken = spec.action ? `${asks} Say yes to allow it, or no.` : asks;
       this.ask(open, spoken);
       this.host.record({
         said,
@@ -1077,15 +1183,19 @@ export class AgentRequestDesk {
   }
 
   private reply(open: OpenRequest, outcome: RequestOutcome): void {
-    const { request } = open.valid;
     open.ended = outcome.status;
+    this.tell(open.valid.request, open.senderName, outcome);
+  }
+
+  /** Types how a request ended into the agent that sent it. */
+  private tell(request: AgentRequest, senderName: string, outcome: RequestOutcome): void {
     void this.host
       .send(request.from.conversationId, requestReplyText(request, outcome))
       .catch((error: unknown) => {
         log.warn('conductor: replying to an agent request failed', { error, id: request.id });
         // Said even when the agent has left Maestro: that is often why it did not arrive.
         const entry = this.host.entryFor(request.from.conversationId);
-        const name = entry ? this.host.sender(entry).name : open.senderName;
+        const name = entry ? this.host.sender(entry).name : senderName;
         this.host.say(`${name} did not get my answer to its request: ${reason(error)}`, undefined, {
           source: 'failure',
           agent: request.from.conversationId,
@@ -1166,14 +1276,9 @@ export class AgentRequestDesk {
   }
 }
 
-function accepted(valid: ValidAgentRequest): string {
-  const { id } = valid.request;
-  if (valid.spec.decidedBy === 'nobody') {
-    return `Request ${id}: the conductor is telling the developer. No reply follows.`;
-  }
-  return valid.spec.decidedBy === 'developer'
-    ? `Request ${id} accepted: the conductor is asking the developer. ${ACCEPTED_TAIL}`
-    : `Request ${id} accepted: the conductor will decide it. ${ACCEPTED_TAIL}`;
+/** Messages that go straight to an agent are counted apart from requests to the conductor. */
+function windowKey(from: string, direct: boolean): string {
+  return direct ? `${from}:messages` : from;
 }
 
 /** The developer could have heard the question by now (see `ask`). */

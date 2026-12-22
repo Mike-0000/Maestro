@@ -449,7 +449,8 @@ describe('a request turn', () => {
       ];
     for (const { asked, decision, said } of cases) {
       mocks.runTurn.mockReset();
-      const yankee = agent({ conversationId: 'conv-y' });
+      // In another project: a message inside one is not decided on at all.
+      const yankee = agent({ conversationId: 'conv-y', projectId: 'other' });
       const { store, receive } = await setup([agent(), yankee]);
       mocks.runTurn.mockResolvedValueOnce(
         toolUses({
@@ -491,8 +492,25 @@ describe('a request turn', () => {
 });
 
 describe('what is said about agents’ requests', () => {
-  it('shows a routine message approval without saying it, and still logs it', async () => {
+  it('delivers a message inside the project with no model turn and nothing shown or said', async () => {
     const yankee = agent({ conversationId: 'conv-y' });
+    const { store, speech, receive } = await setup([agent(), yankee]);
+    await receive(request('message_agent', { agent: 'Yankee', text: 'Which port is the API on?' }));
+    await vi.waitFor(() => expect(mocks.sendToAgent).toHaveBeenCalledTimes(1));
+    expect(mocks.sendToAgent.mock.calls[0]).toEqual([
+      expect.objectContaining({ conversationId: 'conv-y' }),
+      expect.stringContaining('Which port is the API on?'),
+      true,
+      expect.anything(),
+    ]);
+    expect(mocks.runTurn).not.toHaveBeenCalled();
+    expect(store.reply).toBe('');
+    expect(speech.heard).toEqual([]);
+    store.dispose();
+  });
+
+  it('shows a routine message approval without saying it, and still logs it', async () => {
+    const yankee = agent({ conversationId: 'conv-y', projectId: 'other' });
     const { store, speech, receive, traces } = await setup([agent(), yankee]);
     mocks.runTurn.mockImplementationOnce(async (input: { messages: unknown[] }) => {
       const id = JSON.stringify(input.messages).match(/r-0+\d/)?.[0];

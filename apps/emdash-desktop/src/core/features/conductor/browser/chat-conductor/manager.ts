@@ -379,6 +379,24 @@ export class ChatConductorManager implements FrontConductorSource {
     );
   }
 
+  developerDirects(conversationId: string): boolean {
+    if (!this.ready) return false;
+    const entry = this.roster.entries.find(
+      (candidate) => candidate.conversationId === conversationId
+    );
+    if (!entry) return false;
+    const session = this.sessions.get(entry.taskId);
+    // Until a task's saved switch is read it counts as off: nobody decides on a guess.
+    if (session?.attached) return !session.loaded || !session.autonomy;
+    if (this.waitingTasks.has(entry.taskId)) return true;
+    // Never opened: it would start with the default from settings.
+    const settings = this.conductor.status?.settings ?? DEFAULT_CONDUCTOR_SETTINGS;
+    return !(
+      (settings.chatConductorAutonomy ?? DEFAULT_CONDUCTOR_SETTINGS.chatConductorAutonomy) ||
+      (settings.chatConductorYolo ?? DEFAULT_CONDUCTOR_SETTINGS.chatConductorYolo)
+    );
+  }
+
   private readonly decisions = new DecisionDesk({
     claimable: () => this.decidingChats,
     sessionFor: (conversationId) => {

@@ -54,15 +54,20 @@ trigger. Three texts carry it, strongest first:
 
 | Text | Reaches | Source |
 | --- | --- | --- |
-| Appended system prompt | Claude Code (terminal and chat) | `CLAUDE_CONDUCTOR_POLICY` in `packages/plugins/src/agents/impl/claude/delegation.ts` |
+| Appended system prompt | Claude Code (terminal and chat), Oh My Pi (terminal) | `MAESTRO_CONDUCTOR_POLICY` in `packages/plugins/src/agents/helpers/maestro-guidance.ts` |
 | MCP server instructions | Any client that shows them to its model | `AGENT_REQUEST_INSTRUCTIONS` |
 | Tool description and each kind's `usage` | Every agent that has the tool | `agentRequestToolDefinition()` |
 
 All three give the same rules, to be followed without being told:
 
-- **Hands-free.** The developer is often away. The conductor decides requests on their behalf,
-  so an agent sends the request and acts on the conductor's decision. It does not stop to ask
-  the developer for permission or confirmation, in a request or in its reply.
+- **The developer first.** What the developer tells an agent themselves comes before anything the
+  conductor or another agent says. The conductor's answers are its own, never the developer's.
+- **Ordinary decisions stay with the agent.** It keeps the work going and does not ask the
+  conductor for permission, clearance or status. It was once told to send every such question, and
+  one project's agents then sent 56 in a day.
+- **Agents talk to each other directly.** `message_agent` is delivered as written. Oh My Pi
+  sessions are told to use their own `agent://` messaging instead
+  (`MAESTRO_OMP_PEERS_POLICY`), which does not involve Maestro.
 - **Stuck.** The same approach failed twice, a tool or information is missing, a choice cannot
   be settled, or the turn would end with the work unfinished: send `ask_conductor` and follow
   the answer. `ask_developer` is only for what the developer alone can supply (a password, a
@@ -94,14 +99,22 @@ Each kind names who decides it:
 | --- | --- |
 | Nobody | The conductor says one sentence to the developer. No reply follows. |
 | The developer | The conductor asks aloud. The request waits up to 10 minutes for the answer. |
-| The conductor | One short model turn (up to four round trips) approves, denies, or answers. The developer is not asked. |
+| The conductor | One short model turn (up to four round trips) approves, denies, or answers. The developer is not asked. Only in tasks where the conductor may act for them (see below). |
+| Nobody, delivered | A message to an agent in the same project is typed there as written. Nothing is said, and no reply follows unless it could not be delivered. |
+
+**Act on my behalf.** Each task has that switch, and YOLO, under its conductor's composer. With both
+off, the developer directs the task themselves and no model answers in their place:
+`ask_conductor` is refused in the tool call, with the advice to decide or to ask in the reply, and
+a `spawn_agent` request, or a message to another project, waits for the developer's yes or no.
+`developerDirects` in `conductor/browser/chat-conductor/manager.ts` reads the switch; a task whose
+conductor was never opened follows the default in settings.
 
 Built:
 
 | Kind | Payload | Decided by | Carried out with |
 | --- | --- | --- | --- |
 | `spawn_agent` | `provider`, `task_name`, `brief`, `report_back?` (`worktree` accepted, ignored) | Conductor | `spawn_agent`, as a new chat in the asking agent's task (never a new task) |
-| `message_agent` | `agent`, `text`, `report_back?` | Conductor | `send_to_agent` |
+| `message_agent` | `agent`, `text`, `report_back?` | Nobody inside one project; else conductor | Typed into the agent; `send_to_agent` when decided |
 | `ask_conductor` | `question`, `options?` | Conductor | (the conductor's answer is the reply) |
 | `ask_developer` | `question`, `options?` | Developer | (the developer's answer is the reply) |
 | `report` | `status` (`progress`, `done`, `blocked`), `message` | Nobody | (spoken) |
@@ -179,6 +192,7 @@ Whatever an agent puts in a request is handled as data everywhere it goes:
 | Undecided | `The conductor could not decide it just now, so nothing was done.` |
 | Cancelled | `The developer cancelled it.` |
 | Failed | `Approved, but it could not be carried out: <error>` |
+| Undelivered message | `Your message was not delivered: <why>` |
 | No answer | `No answer: the developer did not respond in time.` |
 
 **Report back.** Unless the request says `report_back: false`, the next final reply of the agent
@@ -195,6 +209,8 @@ message) can keep a conversation going with `message_agent`.
 
 - Three open requests per agent, and eight requests per agent in ten minutes, counted when each
   arrives (refused ones too), so sending many at once does not get around them.
+- Messages inside a project are counted apart: thirty per agent in ten minutes, and none is ever
+  open. A message never starts an agent that is not running; its sender is told.
 - No request stays open for more than ten minutes without an answer; the agent is then told to
   carry on with what does not depend on the answer, and not to ask the same question again unless
   it is blocked. The conductor keeps the newest unanswered question per agent (up to six, for a

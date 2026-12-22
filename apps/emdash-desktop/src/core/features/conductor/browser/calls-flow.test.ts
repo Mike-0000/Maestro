@@ -1803,8 +1803,8 @@ describe('words after a pick-up never reach the window in front', () => {
         id: 'r-9',
         at: new Date().toISOString(),
         from: { conversationId: 'conv-bravo', taskId: 'task-bravo', projectId: 'proj' },
-        kind: 'message_agent',
-        payload: { agent: 'Atlas', text: 'please rebase' },
+        kind: 'ask_conductor',
+        payload: { question: 'Rebase or merge?' },
       },
       async () => true
     );

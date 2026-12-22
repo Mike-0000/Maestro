@@ -806,6 +806,7 @@ export class ConductorStore {
         !this.isView && !this.busy && !this.pending && !this.queued && !this.developerSpeaking(),
       // Only the brain decides and acts; a demoted page leaves requests to the new brain.
       canDecide: () => this.configured && !this.isView,
+      actsFor: (conversationId) => !(this.chats?.developerDirects?.(conversationId) ?? false),
       decide: (open) => this.onOwnScreen(() => this.decideAgentRequest(open)),
       act: (action, context) =>
         this.onOwnScreen(() =>
@@ -818,7 +819,8 @@ export class ConductorStore {
           })
         ),
       say: (text, about, options) => this.sayForRequest(text, about, options),
-      send: (conversationId, text) => this.sendWhenSafe(conversationId, text),
+      send: (conversationId, text, options) =>
+        this.sendWhenSafe(conversationId, text, options?.quiet),
       developerWroteSince: (conversationId, since) => developerPromptedSince(conversationId, since),
       // Terminal keys and a chat agent's own input both land here; Maestro's sends never do. A
       // chat transcript cannot tell the developer's prompts from relayed ones, so it is not read.
@@ -6026,14 +6028,15 @@ export class ConductorStore {
    * agent. Typing at a prompt could answer it, so the message waits for the prompt to clear. It
    * never starts an agent: one the developer stopped stays stopped, and the caller is told.
    */
-  private async sendWhenSafe(conversationId: string, text: string): Promise<void> {
+  private async sendWhenSafe(conversationId: string, text: string, quiet = false): Promise<void> {
     const startedAt = Date.now();
     const deadline = startedAt + REQUEST_REPLY_WAIT_MS;
     // Its own trace id: by the time it is typed, another turn may be the conductor's current one.
     const interactionId = crypto.randomUUID();
     this.sendTraceIds.set(conversationId, interactionId);
-    // The developer hears once that the conductor's message waits, and why.
-    let told = false;
+    // The developer hears once that the conductor's message waits, and why; never of a message
+    // one agent sends another (`quiet`).
+    let told = quiet;
     const tellHeld = (entry: AgentEntry, reason: HoldReason) => {
       if (told) return;
       told = true;

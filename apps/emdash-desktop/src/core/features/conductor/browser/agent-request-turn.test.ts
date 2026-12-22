@@ -587,6 +587,15 @@ describe('agent requests in the conductor', () => {
     expect(mocks.sendToAgent).toHaveBeenCalledTimes(1);
   });
 
+  it('leaves a task the developer directs to them, by its own switch', async () => {
+    const { store, receive, acks } = setup();
+    store.setChatConductors({ front: null, developerDirects: (id) => id === 'conv-z' });
+    await receive(request('ask_conductor', { question: 'May I run the build?' }));
+    expect(acks[0]).toMatchObject({ accepted: false });
+    expect(mocks.runTurn).not.toHaveBeenCalled();
+    expect(mocks.sendToAgent).not.toHaveBeenCalled();
+  });
+
   it('refuses requests while the setting is off', async () => {
     const { speech, receive, acks } = setup({ agentRequests: false });
     await receive(spawnRequest());

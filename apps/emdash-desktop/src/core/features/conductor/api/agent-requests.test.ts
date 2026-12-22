@@ -159,6 +159,14 @@ describe('agent request kinds', () => {
     }
   });
 
+  it('sends agents to each other, not to the conductor, for coordination and go-aheads', () => {
+    for (const text of [agentRequestToolDefinition().description, AGENT_REQUEST_INSTRUCTIONS]) {
+      expect(text).toMatch(/permission, clearance or status/);
+      expect(text).toMatch(/it goes straight t(?:o that agent|here), word for word/);
+      expect(text).toContain('What the developer tells you themselves always comes first');
+    }
+  });
+
   it('keeps agents on their own sub-agents unless the developer asks for a separate agent', () => {
     for (const text of [agentRequestToolDefinition().description, AGENT_REQUEST_INSTRUCTIONS]) {
       expect(text).toContain('with your own sub-agents');

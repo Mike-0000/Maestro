@@ -23,6 +23,7 @@ import {
   atBlockingPrompt,
   DEVELOPER_ANSWER_MS,
   HEARD_MS,
+  MAX_MESSAGES_PER_WINDOW,
   MAX_OPEN_REQUESTS_PER_AGENT,
   MAX_REQUESTS_PER_WINDOW,
   newlyCompleted,
@@ -85,7 +86,14 @@ function setup(options: { free?: boolean; canDecide?: boolean; showLater?: boole
   const entries = new Map(
     ['atlas', 'bravo', 'carol', 'echo'].map((id) => [id, entry(id)] as [string, AgentEntry])
   );
-  const state = { free: options.free ?? true, now: 1_000_000, enabled: true, sendFails: '' };
+  const state = {
+    free: options.free ?? true,
+    now: 1_000_000,
+    enabled: true,
+    sendFails: '',
+    /** "Act on my behalf" in the asking agent's task. */
+    acts: true,
+  };
   const said: string[] = [];
   const told: { text: string; options: RequestSayOptions }[] = [];
   /** Sentences handed over but not shown yet (`showLater`): calling one shows it. */
@@ -115,6 +123,7 @@ function setup(options: { free?: boolean; canDecide?: boolean; showLater?: boole
       { id: 'codex', name: 'Codex' },
     ],
     free: () => state.free,
+    actsFor: () => state.acts,
     canDecide: () => options.canDecide ?? true,
     decide: vi.fn((open: OpenRequestView) => onDecide(open)),
     act: vi.fn(async (action, context) => {
@@ -936,6 +945,121 @@ describe('message_agent', () => {
     await Promise.resolve();
     expect(sent).toEqual([]);
     expect(desk.watching('echo')).toBe(false);
+  });
+});
+
+describe('message_agent inside one project', () => {
+  const message = (overrides: Record<string, unknown> = {}, from = 'atlas') =>
+    request(
+      'message_agent',
+      { agent: 'Echo', text: 'Which port is the API on?', ...overrides },
+      from
+    );
+  function sameProject(options: Parameters<typeof setup>[0] = {}) {
+    const desk = setup(options);
+    for (const [id, agent] of desk.entries) desk.entries.set(id, { ...agent, projectId: 'shop' });
+    return desk;
+  }
+
+  it.each([true, false])(
+    'goes straight to the agent as written, whoever decides in the task (acts: %s)',
+    async (acts) => {
+      // The conductor is busy, too: a message does not wait for it.
+      const { receive, state, host, sent, acts: ran, said, desk } = sameProject({ free: false });
+      state.acts = acts;
+      const ack = await receive(message());
+
+      expect(ack.accepted).toBe(true);
+      expect(ack.message).toContain('straight to that agent');
+      expect(sent).toHaveLength(1);
+      expect(sent[0]!.to).toBe('echo');
+      expect(sent[0]!.text).toContain('[Message from agent Atlas');
+      expect(sent[0]!.text).toContain('Which port is the API on?');
+      expect(host.decide).not.toHaveBeenCalled();
+      expect(ran).toEqual([]);
+      expect(said).toEqual([]);
+      expect(desk.contextLines()).toEqual([]);
+      expect(host.record).toHaveBeenCalledWith(expect.objectContaining({ outcome: 'delivered' }));
+    }
+  );
+
+  it('passes the reply back, unless the agent said it does not need one', async () => {
+    const { receive, desk, sent, entries } = sameProject();
+    const reply = { text: 'Port 8080.', truncated: false, appUrls: [] };
+    await receive(message({ report_back: false }));
+    expect(desk.watching('echo')).toBe(false);
+    await receive(message());
+    sent.length = 0;
+    desk.relayFinished(entries.get('echo')!, reply);
+    await Promise.resolve();
+    expect(sent).toEqual([{ to: 'atlas', text: expect.stringContaining('Port 8080.') }]);
+  });
+
+  it('tells the asking agent, and nobody else, when it could not be delivered', async () => {
+    const { receive, host, said, desk } = sameProject();
+    const typed: { to: string; text: string }[] = [];
+    host.send = async (to, text) => {
+      if (to === 'echo') throw new Error('it is not running.');
+      typed.push({ to, text });
+    };
+    await receive(message());
+    await vi.waitFor(() => expect(typed).toHaveLength(1));
+    expect(typed[0]!.to).toBe('atlas');
+    expect(typed[0]!.text).toContain('Your message was not delivered: it is not running.');
+    expect(said).toEqual([]);
+    expect(desk.watching('echo')).toBe(false);
+  });
+
+  it('is not held to the limits of requests to the conductor, but stops a loop', async () => {
+    const { receive, sent } = sameProject({ free: false });
+    for (let index = 0; index < MAX_MESSAGES_PER_WINDOW; index++) {
+      expect((await receive(message())).accepted).toBe(true);
+    }
+    expect((await receive(message())).message).toContain('Too many requests');
+    expect(sent).toHaveLength(MAX_MESSAGES_PER_WINDOW);
+    // Messages use up nothing of what the agent may ask the conductor.
+    expect((await receive(spawn())).accepted).toBe(true);
+  });
+});
+
+describe('a task the developer directs themselves', () => {
+  it('refuses a question for the conductor at once, without a model turn', async () => {
+    const { receive, state, host, sent, said } = setup();
+    state.acts = false;
+    const ack = await receive(request('ask_conductor', { question: 'May I run the build?' }));
+    expect(ack.accepted).toBe(false);
+    expect(ack.message).toContain('the developer directs this task themselves');
+    expect(ack.message).toContain('message_agent');
+    expect(host.decide).not.toHaveBeenCalled();
+    expect(sent).toEqual([]);
+    expect(said).toEqual([]);
+  });
+
+  it('puts a new agent, or a message to another project, to the developer', async () => {
+    const { receive, state, host, said, acts, say, sent } = setup();
+    state.acts = false;
+    const ack = await receive(spawn());
+    expect(ack.message).toContain('asking the developer');
+    expect(said.at(-1)).toContain('Say yes to allow it, or no.');
+    expect(host.decide).not.toHaveBeenCalled();
+    expect(acts).toEqual([]);
+    await say('approve', 'yes');
+    expect(acts).toHaveLength(1);
+    expect(sent[0]!.text).toContain('Approved by the developer.');
+
+    await receive(request('message_agent', { agent: 'Bravo', text: 'Hello.' }));
+    expect(said.at(-1)).toBe('Atlas asks to send Bravo a message. Say yes to allow it, or no.');
+    expect(acts).toHaveLength(1);
+  });
+
+  it('still takes a question for the developer and a report', async () => {
+    const { receive, state, said } = setup();
+    state.acts = false;
+    expect((await receive(question())).accepted).toBe(true);
+    expect(
+      (await receive(request('report', { status: 'done', message: 'shipped' }))).accepted
+    ).toBe(true);
+    expect(said).toHaveLength(2);
   });
 });
 
