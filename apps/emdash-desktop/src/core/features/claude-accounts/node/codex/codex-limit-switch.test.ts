@@ -110,7 +110,7 @@ describe('the limit switch for Codex', () => {
     codex.service.handleAgentEvent(event('start', 'codex'));
     codex.service.handleAgentEvent(event('stop', 'codex'));
     await codex.service.idle();
-    expect(codex.logger.info).toHaveBeenCalledWith(
+    expect(codex.logger.warn).toHaveBeenCalledWith(
       'CodexAccounts: limit message without usage at the limit',
       expect.anything()
     );

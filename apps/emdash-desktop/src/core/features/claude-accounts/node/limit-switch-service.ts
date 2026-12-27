@@ -55,6 +55,11 @@ export type ClaudeLimitSwitchDeps = {
   terminalTail(conversationId: string): Promise<string | null>;
   /** The final assistant reply of a chat session's latest turn, or null. */
   lastChatReply(conversationId: string): Promise<string | null>;
+  /**
+   * A limit line when the session's transcript says the agent wrapped its turn up because of a
+   * usage limit, else null (see `claude-transcript-limit.ts`). Such a turn ends like any other.
+   */
+  wrappedUpLimitLine?(conversationId: string): Promise<string | null>;
   move(input: {
     conversationId: string;
     accountId: string;
@@ -79,10 +84,10 @@ export type ClaudeLimitSwitchDeps = {
 /**
  * Moves a Claude conversation that stopped on a usage limit to another signed-in account.
  *
- * The rule: a conversation that was working ends its turn (a stop, an error, or the idle
- * reminder a terminal agent sends when a turn ended without one), AND the session itself said
- * it hit a usage limit (Claude Code's own limit message as the turn's last reply, or as the
- * last lines in its terminal), AND a forced usage refresh shows that account at
+ * The rule: a conversation ends its turn (a stop, an error, or the idle reminder a terminal
+ * agent sends when a turn ended without one), AND the session itself said it hit a usage limit
+ * (Claude Code's own limit message as the turn's last reply or as the last lines in its
+ * terminal, or its transcript's note that the turn was wrapped up for a limit), AND a forced usage refresh shows that account at
  * `LIMIT_REACHED_PERCENT` or more on its five-hour, weekly or a model's weekly window. Any one
  * of these alone is not enough: an ordinary stop or error carries no limit message, a 429 or
  * overload retries with other text, and the message alone could be quoted text on screen.
@@ -121,8 +126,11 @@ export class ClaudeLimitSwitchService {
       return;
     }
     if (!endsTurn(event)) return;
-    // Only a conversation that was working when the turn ended can have been cut off.
-    if (!this.working.delete(id)) return;
+    const wasWorking = this.working.delete(id);
+    // A stop or an error ends a turn whether or not its start was seen: after a restart of the
+    // app, a conversation restored as working starts its next turn without a new start event.
+    // The idle reminder also comes long after a turn, so it counts only for one still open.
+    if (event.type === 'notification' && !wasWorking) return;
     if (this.pending.has(id)) return;
     this.pending.add(id);
     this.queue = this.queue
@@ -161,7 +169,9 @@ export class ClaudeLimitSwitchService {
     const resetAt = exhaustedUntil(current, now);
     if (resetAt === null) {
       // The session said so, but the account's figures do not: not switching on that alone.
-      this.deps.logger.info(`${this.logPrefix}: limit message without usage at the limit`, {
+      // Warn, here and in `unhandled`: the app's file log drops info, and without these lines
+      // nothing shows why a stopped conversation stayed on its account.
+      this.deps.logger.warn(`${this.logPrefix}: limit message without usage at the limit`, {
         conversationId: conversation.conversationId,
         accountId: conversation.accountId,
         usage: current?.status ?? 'missing',
@@ -224,6 +234,10 @@ export class ClaudeLimitSwitchService {
       usageLimitLineInReply(event.payload.lastAssistantMessage) ??
       usageLimitLineInReply(event.payload.message);
     if (fromEvent) return fromEvent;
+    if (event.type !== 'error') {
+      const wrappedUp = await this.deps.wrappedUpLimitLine?.(conversation.conversationId);
+      if (wrappedUp) return wrappedUp;
+    }
     if (conversation.type === 'acp') {
       // A chat turn that ran into a limit fails; its transcript ends with the CLI's message.
       if (event.type !== 'error') return null;
@@ -267,7 +281,7 @@ export class ClaudeLimitSwitchService {
     reason: ClaudeLimitUnhandledReason,
     message?: string
   ): void {
-    this.deps.logger.info(`${this.logPrefix}: usage limit hit, conversation not moved`, {
+    this.deps.logger.warn(`${this.logPrefix}: usage limit hit, conversation not moved`, {
       conversationId: conversation.conversationId,
       accountId: conversation.accountId,
       reason,
