@@ -122,6 +122,7 @@ describe('TuiConversationProvider', () => {
         ANTHROPIC_BASE_URL: 'https://proxy',
         PROJECT_ONLY: 'project',
         CLAUDE_CONFIG_DIR: '/data/claude-accounts/account-1',
+        CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG: '1',
       });
       // Also removed from what the session would inherit from the user's shell.
       expect(input.unsetEnv).toEqual([
@@ -131,7 +132,7 @@ describe('TuiConversationProvider', () => {
       ]);
     });
 
-    it('changes nothing for the primary account', async () => {
+    it('only answers the account check for a conversation recorded on the primary account', async () => {
       const claudeAccounts = accounts(null);
       const withAccounts = await startedWith(
         { ...sessionEnv, claudeAccounts },
@@ -140,12 +141,18 @@ describe('TuiConversationProvider', () => {
       start.mockClear();
       const withoutAccounts = await startedWith(sessionEnv);
 
-      expect(withAccounts).toEqual(withoutAccounts);
+      expect(withAccounts).toEqual({
+        ...withoutAccounts,
+        providerVars: {
+          ...withoutAccounts.providerVars,
+          CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG: '1',
+        },
+        unsetEnv: [],
+      });
       expect(withAccounts.providerVars).toMatchObject({
         ANTHROPIC_API_KEY: 'sk-settings',
         CLAUDE_CONFIG_DIR: '/user/config',
       });
-      expect(withAccounts).not.toHaveProperty('unsetEnv');
       expect(claudeAccounts.prepare).not.toHaveBeenCalled();
     });
 
@@ -168,6 +175,7 @@ describe('TuiConversationProvider', () => {
 
       expect(claudeAccounts.resolve).toHaveBeenCalledWith(undefined);
       expect(input.providerVars.CLAUDE_CONFIG_DIR).toBe('/user/config');
+      expect(input.providerVars).not.toHaveProperty('CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG');
       expect(input).not.toHaveProperty('unsetEnv');
     });
 
@@ -234,6 +242,7 @@ describe('TuiConversationProvider', () => {
           ANTHROPIC_BASE_URL: 'https://proxy',
           PROJECT_ONLY: 'project',
           CLAUDE_CONFIG_DIR: '/data/claude-accounts/account-1',
+          CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG: '1',
         },
         unsetEnv: ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'CLAUDE_CODE_OAUTH_TOKEN'],
       });

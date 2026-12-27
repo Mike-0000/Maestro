@@ -19,7 +19,7 @@ import {
   type CodexAccountLaunchResolver,
 } from '@core/features/claude-accounts/api/node/codex-launch';
 import {
-  applyClaudeAccountEnv,
+  claudeConversationEnv,
   CLAUDE_ACCOUNTS_PROVIDER_ID,
   type ClaudeAccountLaunch,
   type ClaudeAccountLaunchResolver,
@@ -859,10 +859,11 @@ async function resolveConversationRuntimeTarget(
   }
   // An extra account's folder is on this computer, so only local sessions can use one.
   const localAcp = row.type === 'acp' && identity !== null && isLocalHostRef(identity.host);
-  const claudeAccount =
-    localAcp && row.providerId === CLAUDE_ACCOUNTS_PROVIDER_ID && claudeAccounts
-      ? ((await claudeAccounts.resolve(acpConfig?.claudeAccountId)) ?? undefined)
-      : undefined;
+  const usesClaudeAccounts =
+    localAcp && row.providerId === CLAUDE_ACCOUNTS_PROVIDER_ID && claudeAccounts !== undefined;
+  const claudeAccount = usesClaudeAccounts
+    ? ((await claudeAccounts.resolve(acpConfig?.claudeAccountId)) ?? undefined)
+    : undefined;
   const codexAccount =
     localAcp && row.providerId === CODEX_ACCOUNTS_PROVIDER_ID && codexAccounts
       ? ((await codexAccounts.resolve(acpConfig?.codexAccountId)) ?? undefined)
@@ -875,11 +876,13 @@ async function resolveConversationRuntimeTarget(
     ...(providerEnv ?? {}),
     ...(launchContext?.success ? launchContext.data.env : {}),
   };
-  // Primary account: the environment is left exactly as it was. `unsetEnv` keeps the user's
-  // inherited API keys away from the agent process (the ACP spawn removes them from the
+  // Primary account: the environment is left as it was, except that a Claude conversation recorded
+  // on it may have started on another account (see `claudeConversationEnv`). `unsetEnv` keeps the
+  // user's inherited API keys away from the agent process (the ACP spawn removes them from the
   // allowlisted environment it builds).
-  const accountEnv = claudeAccount
-    ? applyClaudeAccountEnv(sessionEnv, claudeAccount)
+  const accountEnv = usesClaudeAccounts
+    ? (claudeConversationEnv(sessionEnv, acpConfig?.claudeAccountId, claudeAccount ?? null) ??
+      undefined)
     : codexAccount
       ? applyCodexAccountEnv(sessionEnv, codexAccount)
       : ompAccount
