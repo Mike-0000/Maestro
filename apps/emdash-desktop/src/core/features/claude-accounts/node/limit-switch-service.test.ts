@@ -86,6 +86,7 @@ function setup(
   );
   const terminalTail = vi.fn(async (id: string) => screens.get(id) ?? null);
   const lastChatReply = vi.fn(async (id: string) => replies.get(id) ?? null);
+  const wrappedUp = new Set<string>();
   const service = new ClaudeLimitSwitchService({
     enabled: async () => options.enabled ?? true,
     accounts: async () => ({ accounts, defaultAccountId: 'primary' }),
@@ -93,6 +94,7 @@ function setup(
     describe: async (id) => conversations.get(id) ?? null,
     terminalTail,
     lastChatReply,
+    wrappedUpLimitLine: async (id) => (wrappedUp.has(id) ? 'Usage limit reached' : null),
     move: (input) => move(input),
     emit: (event) => events.push(event),
     logger: { info: vi.fn(), warn: vi.fn() },
@@ -126,6 +128,7 @@ function setup(
     setAccounts: (next: ClaudeAccount[]) => (accounts = next),
     setUsage: (next: typeof figures) => (figures = next),
     showOnScreen: (id: string, text: string) => screens.set(id, text),
+    wrapUp: (id: string) => wrappedUp.add(id),
     replyWith: (id: string, text: string) => replies.set(id, text),
     send: (...args: Parameters<typeof event>) => service.handleAgentEvent(event(...args)),
     /** A terminal turn that runs into the limit: started, then the idle reminder. */
@@ -301,7 +304,42 @@ describe('ClaudeLimitSwitchService', () => {
       expect(harness.move).toHaveBeenCalledTimes(1);
     });
 
-    it('only looks at conversations that were working when the turn ended', async () => {
+    it('moves a conversation that wrapped its turn up on the grace allowance', async () => {
+      const harness = setup();
+      harness.wrapUp('c1');
+      harness.showOnScreen('c1', '● Your usage limit was reached, so I paused.\r\n> ');
+
+      // Nothing in the reply or on screen is Claude Code's own limit message.
+      harness.send('c1', 'start');
+      harness.send('c1', 'stop', { lastAssistantMessage: 'Your usage limit was reached.' });
+      await harness.service.idle();
+
+      expect(harness.move).toHaveBeenCalledTimes(1);
+    });
+
+    it('leaves a wrapped-up conversation alone when its account has usage left', async () => {
+      const harness = setup({
+        usage: { primary: { five: 60, week: 40 }, work: { five: 0, week: 0 } },
+      });
+      harness.wrapUp('c1');
+
+      harness.send('c1', 'start');
+      harness.send('c1', 'stop', { lastAssistantMessage: 'Done.' });
+      await harness.service.idle();
+
+      expect(harness.move).not.toHaveBeenCalled();
+    });
+
+    it('moves a conversation whose turn start was not seen, as after an app restart', async () => {
+      const harness = setup();
+
+      harness.send('c1', 'error', { lastAssistantMessage: LIMIT_REPLY });
+      await harness.service.idle();
+
+      expect(harness.move).toHaveBeenCalledTimes(1);
+    });
+
+    it('ignores an idle reminder outside a turn', async () => {
       const harness = setup();
       harness.showOnScreen('c1', LIMIT_SCREEN);
 

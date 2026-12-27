@@ -5,6 +5,8 @@ import { eq } from 'drizzle-orm';
 import { providerTokenRegistry } from '@core/features/account/api/node/provider-token-registry';
 import type { EmdashAccountService } from '@core/features/account/node/services/emdash-account-service';
 import { CODEX_ACCOUNTS_PROVIDER_ID } from '@core/features/claude-accounts/api/node/codex-launch';
+import { primaryClaudeDir } from '@core/features/claude-accounts/node/account-folder';
+import { wrappedUpLimitLine } from '@core/features/claude-accounts/node/claude-transcript-limit';
 import {
   diagnoseCodexConversation,
   type DiagnosedConversation,
@@ -290,6 +292,14 @@ function createClaudeAccountSwitching(
     describe: (conversationId) => mover.describe(conversationId),
     terminalTail: (conversationId) => signals.terminalTail(conversationId).catch(() => null),
     lastChatReply: (conversationId) => signals.lastChatReply(conversationId).catch(() => null),
+    wrappedUpLimitLine: async (conversationId) => {
+      try {
+        const sessionId = (await describeConversationRow(database, conversationId))?.sessionId;
+        return sessionId ? await wrappedUpLimitLine(sessionId, primaryClaudeDir(homedir())) : null;
+      } catch {
+        return null;
+      }
+    },
     move: (input) => mover.move(input),
     emit: (event) => claudeAccountsEvents.emit(undefined, event),
     logger: log,
