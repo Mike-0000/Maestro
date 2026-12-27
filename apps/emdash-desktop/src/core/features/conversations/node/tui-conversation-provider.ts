@@ -8,7 +8,7 @@ import {
   type CodexAccountLaunchResolver,
 } from '@core/features/claude-accounts/api/node/codex-launch';
 import {
-  applyClaudeAccountEnv,
+  claudeConversationEnv,
   CLAUDE_ACCOUNTS_PROVIDER_ID,
   type ClaudeAccountLaunchResolver,
 } from '@core/features/claude-accounts/api/node/launch';
@@ -226,7 +226,7 @@ export class TuiConversationProvider implements ConversationProvider {
       ...launchContext.data.env,
       ...sessionMcp?.env,
     };
-    // Primary account: the variables are left exactly as they were.
+    // No account chosen in Maestro: the variables are left exactly as they were.
     const accountEnv = (await this.prepareAccountEnv(conversation, sessionVars)) ?? undefined;
     // The account's folder is on this computer. A session asked to run inside WSL2 keeps the
     // distro's own sign-in there, and gets the account only if it starts natively after all;
@@ -269,9 +269,10 @@ export class TuiConversationProvider implements ConversationProvider {
 
   /**
    * The session variables for the extra account (Claude or ChatGPT) this session runs under
-   * (for Oh My Pi, prefers), with the account's folder or overlay brought up to date, or null for
-   * the primary account. These files are on this computer, so sessions on another host keep that
-   * host's own sign-in.
+   * (for Oh My Pi, prefers), with the account's folder or overlay brought up to date, or null when
+   * they stay as they are: the primary account, except for a Claude conversation recorded on it
+   * (see `claudeConversationEnv`). These files are on this computer, so sessions on another host
+   * keep that host's own sign-in.
    */
   private async prepareAccountEnv(
     conversation: Conversation,
@@ -283,9 +284,8 @@ export class TuiConversationProvider implements ConversationProvider {
         const accounts = this.dependencies.claudeAccounts;
         if (!accounts) return null;
         const launch = await accounts.resolve(conversation.claudeAccountId);
-        if (!launch) return null;
-        await accounts.prepare(launch);
-        return applyClaudeAccountEnv(sessionVars, launch);
+        if (launch) await accounts.prepare(launch);
+        return claudeConversationEnv(sessionVars, conversation.claudeAccountId, launch);
       }
       case CODEX_ACCOUNTS_PROVIDER_ID: {
         const accounts = this.dependencies.codexAccounts;

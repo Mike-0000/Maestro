@@ -19,6 +19,14 @@ export const CLAUDE_AUTH_OVERRIDE_ENV = [
   'CLAUDE_CODE_OAUTH_TOKEN',
 ] as const;
 
+/**
+ * Claude Code's own switch for its "This session belongs to another account" check. A session
+ * stays marked with the account it started on, so without this every start on another account
+ * stops to ask: a terminal waits on a dialog whose first choice exits, and a chat session refuses
+ * to resume. Choosing an account in Maestro (or its automatic switch) already answers that.
+ */
+export const CLAUDE_DISABLE_ACCOUNT_DIALOG_ENV = 'CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG';
+
 export type ClaudeAccountLaunch = {
   accountId: string;
   /** The account's configuration directory on this computer. */
@@ -62,4 +70,22 @@ export function applyClaudeAccountEnv(
   );
   env[CLAUDE_CONFIG_DIR_ENV] = launch.configDir;
   return { env, unsetEnv: [...CLAUDE_AUTH_OVERRIDE_ENV] };
+}
+
+/**
+ * The variables of a conversation's session: those of its extra account, or for the primary
+ * account (`launch` null) the session's own, which only gain the account check switch, since a
+ * conversation can be moved back to it. Null when no account is recorded: Maestro never chose one
+ * for that conversation, so its variables are left alone and Claude Code still asks.
+ */
+export function claudeConversationEnv(
+  sessionEnv: Readonly<Record<string, string>>,
+  recordedAccountId: string | undefined,
+  launch: ClaudeAccountLaunch | null
+): ClaudeAccountSessionEnv | null {
+  if (!launch && recordedAccountId === undefined) return null;
+  const { env, unsetEnv } = launch
+    ? applyClaudeAccountEnv(sessionEnv, launch)
+    : { env: sessionEnv, unsetEnv: [] };
+  return { env: { ...env, [CLAUDE_DISABLE_ACCOUNT_DIALOG_ENV]: '1' }, unsetEnv };
 }

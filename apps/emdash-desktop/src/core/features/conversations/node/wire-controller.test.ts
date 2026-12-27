@@ -239,6 +239,7 @@ describe('createConversationsWireController', () => {
         ANTHROPIC_BASE_URL: 'https://proxy',
         PROJECT_ONLY: 'project',
         CLAUDE_CONFIG_DIR: '/data/claude-accounts/account-1',
+        CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG: '1',
       });
       expect(input.unsetEnv).toEqual([
         'ANTHROPIC_API_KEY',
@@ -247,7 +248,7 @@ describe('createConversationsWireController', () => {
       ]);
     });
 
-    it('changes nothing for the primary account', async () => {
+    it('only answers the account check for a conversation recorded on the primary account', async () => {
       const { attached, attachedWith, claudeAccounts } = attachWith({
         launch: null,
         config: { version: '1', type: 'acp', claudeAccountId: 'primary' },
@@ -261,8 +262,9 @@ describe('createConversationsWireController', () => {
         ANTHROPIC_BASE_URL: 'https://proxy',
         ANTHROPIC_AUTH_TOKEN: 'project-token',
         PROJECT_ONLY: 'project',
+        CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG: '1',
       });
-      expect(input).not.toHaveProperty('unsetEnv');
+      expect(input.unsetEnv).toEqual([]);
       expect(claudeAccounts.prepare).not.toHaveBeenCalled();
     });
 
@@ -280,6 +282,7 @@ describe('createConversationsWireController', () => {
 
       expect(unstamped.claudeAccounts.resolve).toHaveBeenCalledWith(undefined);
       expect(unstamped.attachedWith().env?.CLAUDE_CONFIG_DIR).toBe('/user/config');
+      expect(unstamped.attachedWith().env).not.toHaveProperty('CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG');
       expect(unstamped.claudeAccounts.prepare).not.toHaveBeenCalled();
       expect(removed.claudeAccounts.resolve).toHaveBeenCalledWith('removed');
       expect(removed.attachedWith().env?.CLAUDE_CONFIG_DIR).toBe(extra.configDir);
